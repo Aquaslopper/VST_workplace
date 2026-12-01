@@ -1,5 +1,5 @@
 #pragma once
 #include "pluginterfaces/base/funknown.h"
 
-static const Steinberg::FUID processorID (0xFA8B48A7, 0x51384C30, 0x9EC23368, 0x46A317D1);
-static const Steinberg::FUID controllerID (0x3D34D926, 0x1382471A, 0xB6E9ED20, 0x8BA28945);
+static const Steinberg::FUID processorID (0x5200291F, 0x397247ED, 0xBEFD0BA7, 0xE7D32004);
+static const Steinberg::FUID controllerID (0xC13D7743, 0xBCFE49CB, 0x982026ED, 0x3ECF02DE);

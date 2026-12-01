@@ -14,16 +14,16 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        run: cmake --build build --config Release --target PassThrough validator
+        run: cmake --build build --config Release --target ReverbPlugin1 validator
       - name: Validate
         shell: pwsh
         run: |
-          & 'build/bin/Release/validator.exe' 'build/VST3/Release/PassThrough.vst3'
+          & 'build/bin/Release/validator.exe' 'build/VST3/Release/ReverbPlugin1.vst3'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package bundle
-        run: cmake -E chdir build/VST3/Release cmake -E tar czf ../../../PassThrough.tar.gz PassThrough.vst3
+        run: cmake -E chdir build/VST3/Release cmake -E tar czf ../../../ReverbPlugin1.tar.gz ReverbPlugin1.vst3
       - uses: actions/upload-artifact@v4
         with:
-          name: PassThrough-windows
-          path: PassThrough.tar.gz
+          name: ReverbPlugin1-windows
+          path: ReverbPlugin1.tar.gz
           if-no-files-found: error
