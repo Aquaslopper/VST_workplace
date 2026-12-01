@@ -3,5 +3,9 @@
 
 class Controller : public Steinberg::Vst::EditController {
 public:
-    static Steinberg::FUnknown* createInstance(void*) { return static_cast<Steinberg::Vst::IEditController*>(new Controller); }
+    static Steinberg::FUnknown* createInstance (void*) { return static_cast<Steinberg::Vst::IEditController*> (new Controller); }
+
+    Steinberg::tresult PLUGIN_API initialize (Steinberg::FUnknown* context) override;
+    // Reads the processor's state so the UI follows preset/project loads.
+    Steinberg::tresult PLUGIN_API setComponentState (Steinberg::IBStream* state) override;
 };

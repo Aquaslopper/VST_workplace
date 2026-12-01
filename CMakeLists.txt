@@ -23,8 +23,8 @@ FetchContent_MakeAvailable(vst3sdk)
 set(public_sdk_SOURCE_DIR "${vst3sdk_SOURCE_DIR}/public.sdk")
 
 smtg_add_vst3plugin(ReverbPlugin1
-    source/factory.cpp source/processor.cpp source/controller.cpp
-    source/version.h source/plugids.h source/processor.h source/controller.h
+    source/factory.cpp source/processor.cpp source/controller.cpp source/reverb.cpp
+    source/version.h source/plugids.h source/processor.h source/controller.h source/params.h source/reverb.h
 )
 target_link_libraries(ReverbPlugin1 PRIVATE sdk)
 target_include_directories(ReverbPlugin1 PRIVATE ${vst3sdk_SOURCE_DIR})
