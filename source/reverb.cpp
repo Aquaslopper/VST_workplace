@@ -11,11 +11,14 @@ constexpr float kSuperMax     = 10.f;    // SUPER SIZE 100 % -> x10
 constexpr float kPreDelayMaxS = 0.5;     // 500 ms
 constexpr float kInvSqrt8     = 0.35355339f;
 constexpr float kOutTrim      = 1.75f;   // output tap gain: default setting (decay 2 s, size 100 %) sits near 0 dB
-constexpr float kAntiDenormal = 1e-15f;  // keeps decaying states out of the denormal range
+constexpr float kDenormalFloor = 1e-30f; // Freeverb-style flush-to-zero threshold (denormals.h): below this, states are zeroed
 
-// Input diffusion: Dattorro's plate diffusor delays (samples at 44.1 kHz) and gain.
+// Input diffusion: Dattorro's plate diffusor delays (samples at 44.1 kHz) and gains.
+// Delays and the 0.75 / 0.625 gain split follow el-visio/dattorro-verb (verb.c) and
+// khoin/DattorroReverbNode, both faithful to Dattorro's paper: first two allpasses use
+// inputDiffusion1 (0.75), last two use inputDiffusion2 (0.625).
 constexpr float kDiffuserS[4] = { 142.f / 44100.f, 107.f / 44100.f, 379.f / 44100.f, 277.f / 44100.f };
-constexpr float kDiffuserGain = 0.618f;
+constexpr float kDiffuserGain[4] = { 0.75f, 0.75f, 0.625f, 0.625f };
 constexpr float kInHpHz       = 15.f;
 
 constexpr float kPi = 3.14159265f;
@@ -23,6 +26,9 @@ constexpr float kPi = 3.14159265f;
 inline float onePoleCoef (double hz, double sampleRate) { return 1.f - std::exp ((float) (-2.0 * 3.14159265358979 * hz / sampleRate)); }
 inline float smoothCoef (double seconds, double sampleRate) { return 1.f - std::exp ((float) (-1.0 / (seconds * sampleRate))); }
 inline float clamp01 (float v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
+// Freeverb denormals.h equivalent: flush denormal-range values to zero instead of
+// injecting a constant DC offset (which builds up in the feedback loop).
+inline float flushDenormal (float v) { return std::fabs (v) < kDenormalFloor ? 0.f : v; }
 
 // In-place Walsh-Hadamard transform (8x8 +/-1 matrix, lossless feedback mixing).
 inline void hadamard8 (float* v) {
@@ -51,12 +57,15 @@ void Reverb::Delay::clear () {
 }
 
 float Reverb::Delay::read (float delaySamples) const {
-    const float pos = (float) (writePos + size) - delaySamples;   // last written sample sits at writePos-1
-    const int i0 = (int) pos;
-    const float f = pos - (float) i0;
-    const float s0 = buffer[(size_t) (i0 & mask)];
-    const float s1 = buffer[(size_t) ((i0 + 1) & mask)];
-    return s0 + f * (s1 - s0);
+    // Integer delay + fractional interpolation (Airwindows / Dattorro style). Avoids
+    // float32 position rounding, which loses up to ~0.1 sample at large buffers / high rates.
+    const int d0 = (int) delaySamples;
+    const float frac = delaySamples - (float) d0;
+    const int i0 = (writePos + size - d0) & mask;   // delay d0: last written sample sits at writePos-1
+    const int i1 = (i0 - 1) & mask;                  // delay d0+1
+    const float s0 = buffer[(size_t) i0];
+    const float s1 = buffer[(size_t) i1];
+    return flushDenormal (s0 + frac * (s1 - s0));
 }
 
 void Reverb::Delay::write (float x) {
@@ -118,7 +127,7 @@ float Reverb::SubHarmonic::process (float x) {
 void Reverb::setup (double sampleRate) {
     this->sampleRate = sampleRate;
     preDelay.alloc ((int) (kPreDelayMaxS * sampleRate) + 2);
-    for (int i = 0; i < kNumDiffusers; ++i) diffuser[i].setup (kDiffuserS[i], sampleRate, kDiffuserGain);
+    for (int i = 0; i < kNumDiffusers; ++i) diffuser[i].setup (kDiffuserS[i], sampleRate, kDiffuserGain[i]);
     const int maxLine = (int) (kBaseMs[kNumLines - 1] * 1e-3 * kSuperMax * sampleRate) + 8;
     for (int i = 0; i < kNumLines; ++i) line[i].alloc (maxLine);
     sub.setup (sampleRate);
@@ -158,8 +167,10 @@ void Reverb::updateTargets () {
     }
     tail = decay * sizeFactor;
     preDelayTarget = std::max (1.f, std::max (0.f, p.preDelayMs) * 1e-3f * (float) sampleRate);
-    // Absorption one-pole; normalized so that the top of the knob range (20 kHz) is fully open at any sample rate.
-    lpATarget = std::min (1.f, onePoleCoef (std::max ((double) p.lpHz, 20.0), sampleRate) / onePoleCoef (20000.0, sampleRate));
+    // Absorption one-pole, direct coefficient like Freeverb comb damp / Dattorro damping /
+    // Airwindows lowpass. Normalizing by onePoleCoef(20 kHz) made the effective cutoff drift
+    // ~2x between 44.1 kHz and 192 kHz (e.g. 500 Hz knob -> 532 Hz at 44.1 k, 1050 Hz at 192 k).
+    lpATarget = onePoleCoef (std::max ((double) p.lpHz, 20.0), sampleRate);
     hpATarget = onePoleCoef (std::min ((double) std::max (p.hpHz, 10.f), 0.45 * sampleRate), sampleRate);
     const float mix = clamp01 (p.mix) * (0.5f * kPi);
     dryTarget = std::cos (mix);
@@ -191,7 +202,7 @@ void Reverb::process (float** channels, int numChannels, int numSamples) {
         inHpState += inHpA * (x - inHpState);
         x -= inHpState;
         for (int i = 0; i < kNumDiffusers; ++i) x = diffuser[i].process (x);
-        x = x * kInvSqrt8 + kAntiDenormal;
+        x = x * kInvSqrt8;
 
         // tank: read -> absorb (LP) -> tap outputs -> gain -> Hadamard mix -> write
         float damped[kNumLines], fb[kNumLines];
@@ -200,7 +211,7 @@ void Reverb::process (float** channels, int numChannels, int numSamples) {
             lenCur[i] += kLen * (lenTarget[i] - lenCur[i]);
             gainCur[i] += kFast * (gainTarget[i] - gainCur[i]);
             const float y = line[i].read (lenCur[i]);
-            lpState[i] += lpACur * (y - lpState[i]);
+            lpState[i] = flushDenormal (lpState[i] + lpACur * (y - lpState[i]));
             damped[i] = lpState[i];
             fb[i] = damped[i] * gainCur[i];
             wetL = (i & 1) ? wetL - damped[i] : wetL + damped[i];
