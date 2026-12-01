@@ -18,6 +18,8 @@ FetchContent_Declare(vst3sdk
     GIT_SUBMODULES base cmake pluginterfaces public.sdk
 )
 FetchContent_MakeAvailable(vst3sdk)
+# Exact case matters: the SDK's smtg_target_add_library_main() only adds the platform
+# module entry point (dllmain.cpp / linuxmain.cpp / macmain.cpp) when this variable is set.
 set(public_sdk_SOURCE_DIR "${vst3sdk_SOURCE_DIR}/public.sdk")
 
 smtg_add_vst3plugin(PassThrough
