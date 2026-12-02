@@ -61,6 +61,10 @@ tresult PLUGIN_API Controller::initialize (FUnknown* context) {
     return kResultOk;
 }
 
+IPlugView* PLUGIN_API Controller::createView (FIDString name) {
+    return nullptr;   // headless: no custom editor, the host shows its own parameter UI
+}
+
 tresult PLUGIN_API Controller::setComponentState (IBStream* state) {
     IBStreamer streamer (state, kLittleEndian);
     int32 version = 0;
