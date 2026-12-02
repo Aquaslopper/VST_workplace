@@ -30,6 +30,7 @@ private:
         void alloc (int maxDelaySamples);   // rounds the buffer up to a power of two
         void clear ();
         float read (float delaySamples) const;          // y[n] = x[n - delay], delay >= 1
+        float readCubic (float delaySamples) const;     // four-point read for the feedback tank, delay >= 4
         void write (float x);
         std::vector<float> buffer;
         int size = 0, mask = 0, writePos = 0;
