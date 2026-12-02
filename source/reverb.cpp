@@ -59,6 +59,20 @@ float Reverb::Delay::read (float delaySamples) const {
     return s0 + f * (s1 - s0);
 }
 
+float Reverb::Delay::readCubic (float delaySamples) const {
+    const float pos = (float) (writePos + size) - delaySamples;
+    const int i0 = (int) pos;
+    const float f = pos - (float) i0;
+    const float xm1 = buffer[(size_t) ((i0 - 1) & mask)];
+    const float x0 = buffer[(size_t) (i0 & mask)];
+    const float x1 = buffer[(size_t) ((i0 + 1) & mask)];
+    const float x2 = buffer[(size_t) ((i0 + 2) & mask)];
+    const float c1 = 0.5f * (x1 - xm1);
+    const float c2 = xm1 - 2.5f * x0 + 2.f * x1 - 0.5f * x2;
+    const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+    return ((c3 * f + c2) * f + c1) * f + x0;
+}
+
 void Reverb::Delay::write (float x) {
     buffer[(size_t) writePos] = x;
     writePos = (writePos + 1) & mask;
@@ -156,7 +170,7 @@ void Reverb::updateTargets () {
         // Gain per round trip for the base room. With the room scaled, the tail time scales with it.
         gainTarget[i] = std::pow (10.f, -3.f * baseS / decay);
     }
-    tail = decay * sizeFactor;
+    tail = decay * sizeFactor + std::max (0.f, p.preDelayMs) * 1e-3f;
     preDelayTarget = std::max (1.f, std::max (0.f, p.preDelayMs) * 1e-3f * (float) sampleRate);
     // Absorption one-pole; normalized so that the top of the knob range (20 kHz) is fully open at any sample rate.
     lpATarget = std::min (1.f, onePoleCoef (std::max ((double) p.lpHz, 20.0), sampleRate) / onePoleCoef (20000.0, sampleRate));
@@ -199,7 +213,7 @@ void Reverb::process (float** channels, int numChannels, int numSamples) {
         for (int i = 0; i < kNumLines; ++i) {
             lenCur[i] += kLen * (lenTarget[i] - lenCur[i]);
             gainCur[i] += kFast * (gainTarget[i] - gainCur[i]);
-            const float y = line[i].read (lenCur[i]);
+            const float y = line[i].readCubic (lenCur[i]);
             lpState[i] += lpACur * (y - lpState[i]);
             damped[i] = lpState[i];
             fb[i] = damped[i] * gainCur[i];

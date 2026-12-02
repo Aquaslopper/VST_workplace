@@ -14,7 +14,9 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        run: cmake --build build --config Release --target ReverbPlugin1 validator
+        run: cmake --build build --config Release --target ReverbPlugin1 ReverbDspTests validator
+      - name: Test DSP
+        run: ctest --test-dir build -C Release --output-on-failure
       - name: Validate
         shell: pwsh
         run: |
