@@ -18,10 +18,5 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Avoid CPU-heavy DSP operations, unnecessary branching, and redundant per-sample calculations. Optimize for minimal CPU usage and zero latency where possible.
 - Pre-allocate all buffers, delay lines, and state variables during initialization (`initialize()` / `setupProcessing()` / `setActive()`).
 
-## 4. Branching & VST3 Plugin Identity Workflow
-- **`main` is a clean template:** Never implement specific audio effects, instruments, or custom DSP directly on `main`. Keep `main` strictly as a minimal, silent pass-through VST3 skeleton.
-- **Automatic New-Branch Check:** Before making any code changes, always check the current Git branch (`git branch --show-current`). If the branch is **not** `main` and `source/plugids.h` or `CMakeLists.txt` still contains the default template FUIDs or template plugin name:
-  1. Immediately generate brand-new, unique 128-bit `FUID`s for both the Processor and Controller in `source/plugids.h`.
-  2. Update the plugin name, target name, and metadata in `CMakeLists.txt` and `source/version.h` to match the branch/plugin name (ask the user if the plugin name is unclear).
-  3. Do this automatically so DAWs (such as FL Studio) never confuse or overwrite plugins built from this template.
+
 
