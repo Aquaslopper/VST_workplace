@@ -44,3 +44,9 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 ## 7. CODE VERIFICATION:
    - Do not guess JUCE API functions. Refer to JUCE 7/8 standard APIs.
    - Provide minimal, mathematically verified DSP implementations.
+   - 
+## 8. UI RULES:
+   - This is a HEADLESS plugin.
+   - `createView()` in `controller.cpp` MUST return `nullptr`. 
+   - FL Studio must generate the generic host UI.
+   - NEVER include <windows.h>, Win32 window handles, or custom UI classes.
