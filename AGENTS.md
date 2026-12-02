@@ -2,6 +2,10 @@
 
 Strict behavioral and coding rules for all AI agents working in this repository.
 
+## 0. BRANCH INTEGRITY:
+   - YOU MUST WORK ONLY ON THE `Reverb-plugin` BRANCH.
+   - NEVER ATTEMPT TO PUSH TO OR MERGE INTO `main`.
+     
 ## 1. Strict Task Adherence
 - Execute the exact user request without deviation.
 - Never push back against, second-guess, or alter the user's intended functionality.
@@ -25,3 +29,18 @@ Strict behavioral and coding rules for all AI agents working in this repository.
   2. Update the plugin name, target name, and metadata in `CMakeLists.txt` and `source/version.h` to match the branch/plugin name (ask the user if the plugin name is unclear).
   3. Do this automatically so DAWs (such as FL Studio) never confuse or overwrite plugins built from this template.
 
+## 5. REAL-TIME AUDIO SAFETY CONSTRAINTS:
+   - The code inside `processBlock` runs on a high-priority real-time audio thread.
+   - ABSOLUTELY NO dynamic allocations (`new`, `malloc`, `std::vector::resize`, `push_back`).
+   - ABSOLUTELY NO locking primitives (`std::mutex`, semaphores, critical sections).
+   - ABSOLUTELY NO file I/O, console logging (`std::cout`, `DBG`), or UI updates from the audio thread.
+   - BOUND ALL LOOPS: Every loop must have an absolute compile-time upper limit to prevent audio engine deadlocks.
+
+## 6. SIGNAL SANITIZATION:
+   - All IIR/FIR filter coefficients and delay lines must be checked for stability.
+   - Always sanitize output using `std::clamp(x, -1.0f, 1.0f)` and guard against `std::isnan` / `std::isinf`.
+   - Always use `juce::ScopedNoDenormals` at the top of processing functions.
+
+## 7. CODE VERIFICATION:
+   - Do not guess JUCE API functions. Refer to JUCE 7/8 standard APIs.
+   - Provide minimal, mathematically verified DSP implementations.
