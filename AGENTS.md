@@ -18,5 +18,8 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Avoid CPU-heavy DSP operations, unnecessary branching, and redundant per-sample calculations. Optimize for minimal CPU usage and zero latency where possible.
 - Pre-allocate all buffers, delay lines, and state variables during initialization (`initialize()` / `setupProcessing()` / `setActive()`).
 
-
-
+## 4. Platform & UI (Non-Negotiable)
+- Target **Windows only**. Do not add or propose macOS or Linux support.
+- Plugins in this workspace have **no custom UI**: no editor windows, views, controls, graphics, or UI frameworks.
+- **FL Studio provides and manages the user interface.** Plugins only expose parameters for FL Studio to display.
+- Never enable VSTGUI, add editor/view code, or create UI assets unless the user explicitly changes this rule.

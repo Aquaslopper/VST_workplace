@@ -1,10 +1,16 @@
-# Audio Plugin Project
+# Windows VST3 Plugins für FL Studio
 
-This repository contains the source code for an audio plugin built in C++.
-The goal is to develop VST3 plugins that can be used in FL STUDIO (DAWs).
+In diesem Workspace werden **ausschließlich VST3-Plugins für Windows** entwickelt.
 
-The project may include various audio processing features and will evolve
-over time.
+## Plattform
 
-NOGUI, let fl studio handle it itself
+- Zielplattform: **Windows**.
+- macOS und Linux werden nicht unterstützt und sind nicht Teil dieses Projekts.
 
+## Benutzeroberfläche
+
+- Die Plugins haben **keine eigene UI**.
+- Es werden keine eigenen Fenster, Regler, Buttons oder anderen UI-Elemente erstellt.
+- **FL Studio stellt die Benutzeroberfläche bereit und verwaltet sie.**
+- Die Plugins stellen ihre Parameter bereit; FL Studio übernimmt deren Darstellung.
+- Der Plugin-Code beschränkt sich auf Audioverarbeitung, Parameter und die dafür erforderliche Plugin-Logik.
