@@ -17,5 +17,5 @@ Plugins in this workspace have **no custom UI**
 ## Workflow (Adding a Plugin)
 1. Copy `plugins/PassThrough/` to `plugins/<PluginName>/`.
 2. Update `plugins/<PluginName>/CMakeLists.txt` with the new target name, unique 4-character `PLUGIN_CODE`, and `PRODUCT_NAME`.
-3. Implement parameters and single/double-precision DSP in `plugins/<PluginName>/source/PluginProcessor.h` and `plugins/<PluginName>/source/PluginProcessor.cpp`.
+3. Implement parameters and single/double-precision DSP in `plugins/<PluginName>/source/PluginProcessor.h` and `plugins/<PluginName>/source/PluginProcessor.cpp` (return `new juce::GenericAudioProcessorEditor(*this)` from `createEditor()` with `hasEditor() -> true` when exposing parameters in FL Studio's VST3 window without custom UI).
 4. Root `CMakeLists.txt` and CI automatically discover and build every `plugins/<PluginName>/` folder.

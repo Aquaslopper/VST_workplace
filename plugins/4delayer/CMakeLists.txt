@@ -1,0 +1,43 @@
+juce_add_plugin(FourDelayer
+    VERSION 1.0.0
+    COMPANY_NAME "Audio Plugin Project"
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    PLUGIN_MANUFACTURER_CODE Aplp
+    PLUGIN_CODE Fdl4
+    FORMATS VST3
+    PRODUCT_NAME "4delayer"
+    VST3_CATEGORIES Fx Delay
+)
+
+file(GLOB_RECURSE SourceFiles CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/*.h"
+)
+target_sources(FourDelayer PRIVATE ${SourceFiles})
+
+target_compile_definitions(FourDelayer
+    PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+)
+
+if(MSVC)
+    target_compile_options(FourDelayer PRIVATE $<$<CONFIG:Release>:/fp:fast>)
+endif()
+
+target_link_libraries(FourDelayer
+    PRIVATE
+        juce::juce_audio_processors
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)

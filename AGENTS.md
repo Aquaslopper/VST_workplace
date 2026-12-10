@@ -21,7 +21,8 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Note: Release builds enable `/fp:fast` on MSVC; do not rely on `std::isnan`/`std::isinf` checks under `/fp:fast`.
 
 ## 4. Airwindows-Style JUCE & VST3 Plugin Rules
-- Keep plugins strictly GUI-less (`hasEditor()` returns `false`, `createEditor()` returns `nullptr`, no `PluginEditor` files).
+- Keep plugins free of custom UI code: for plugins with parameters, return `true` from `hasEditor()` and `new juce::GenericAudioProcessorEditor(*this)` from `createEditor()` (with no `PluginEditor` files) so controls are displayed inside FL Studio's VST3 window. (Editorless `hasEditor() == false` only works for 0-parameter plugins like `PassThrough` or legacy VST2, as FL Studio does not auto-render knobs in the window for editorless VST3s.)
+- Set `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0` on non-MIDI plugins so JUCE does not expose 2,048 dummy MIDI CC parameters to FL Studio.
 - Place each plugin in `plugins/<PluginName>/` with `CMakeLists.txt` and `source/PluginProcessor.h` + `source/PluginProcessor.cpp`.
 - Support both single-precision (`float`) and double-precision (`double`) `processBlock()`, with `supportsDoublePrecisionProcessing()` returning `true`.
 - Return `"Default"` from `getProgramName()` (required by VST3 validation) and `1` from `getNumPrograms()`.
