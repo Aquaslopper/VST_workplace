@@ -1,0 +1,38 @@
+juce_add_plugin(PassThrough
+    VERSION 1.0.0
+    COMPANY_NAME "Audio Plugin Project"
+    IS_SYNTH FALSE
+    NEEDS_MIDI_INPUT FALSE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
+    PLUGIN_MANUFACTURER_CODE Aplp
+    PLUGIN_CODE Psth
+    FORMATS VST3
+    PRODUCT_NAME "PassThrough"
+    VST3_CATEGORIES Fx
+)
+
+target_sources(PassThrough
+    PRIVATE
+        PluginProcessor.cpp
+        PluginProcessor.h
+)
+
+target_compile_definitions(PassThrough
+    PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+)
+
+target_link_libraries(PassThrough
+    PRIVATE
+        juce::juce_audio_processors
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
+)
