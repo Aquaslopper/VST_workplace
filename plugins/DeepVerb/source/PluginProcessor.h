@@ -41,6 +41,7 @@ private:
     static constexpr int maxChannels = 2;
     static constexpr int numFdnLines = 8;
     static constexpr int numInputDiffusers = 4;
+    static constexpr int numTankDiffusers = 4;
     static constexpr int numErTaps = 8;
     static constexpr double maxPreDelaySeconds = 0.52;
 
@@ -53,6 +54,7 @@ private:
 
         void setLowpass(double freq, double q, double sampleRate) noexcept;
         void setHighpass(double freq, double q, double sampleRate) noexcept;
+        void setFirstOrderAllpass(double freq, double sampleRate) noexcept;
 
         double process(double x) noexcept
         {
@@ -89,21 +91,29 @@ private:
 
     void resetReverbState();
 
-    // Parameters (Space | Tone | DeepVerb)
+    // Parameters: Space
     juce::AudioParameterFloat* preDelayParam = nullptr;
     juce::AudioParameterFloat* roomSizeParam = nullptr;
     juce::AudioParameterFloat* decayParam = nullptr;
     juce::AudioParameterFloat* diffusionParam = nullptr;
 
+    // Parameters: Tone
     juce::AudioParameterFloat* earlyReflParam = nullptr;
     juce::AudioParameterFloat* lowCutParam = nullptr;
     juce::AudioParameterFloat* highCutParam = nullptr;
     juce::AudioParameterFloat* widthParam = nullptr;
 
+    // Parameters: DeepVerb (Low Mono + Sidechain + sub-knobs Attack/Release/Ducking)
     juce::AudioParameterFloat* lowMonoParam = nullptr;
     juce::AudioParameterFloat* sidechainParam = nullptr;
+    juce::AudioParameterFloat* scAttackParam = nullptr;
+    juce::AudioParameterFloat* scReleaseParam = nullptr;
+    juce::AudioParameterFloat* scDuckingParam = nullptr;
+
+    // Parameters: Output
     juce::AudioParameterFloat* dryParam = nullptr;
     juce::AudioParameterFloat* wetParam = nullptr;
+    juce::AudioParameterFloat* volParam = nullptr;
 
     // Pre-allocated delay buffers
     juce::AudioBuffer<double> preDelayBuffer;
@@ -116,8 +126,14 @@ private:
     int erWritePos = 0;
 
     juce::AudioBuffer<double> diffuserBuffers[numInputDiffusers];
-    std::array<int, numInputDiffusers> diffuserLengths {};
-    std::array<int, numInputDiffusers> diffuserWritePos {};
+    int diffuserBufferSize = 0;
+    int diffuserWritePos = 0;
+    std::array<double, numInputDiffusers> currentDiffuserDelays {};
+
+    juce::AudioBuffer<double> tankDiffBuffer;
+    int tankDiffBufferSize = 0;
+    int tankDiffWritePos = 0;
+    std::array<double, numTankDiffusers> currentTankDiffDelays {};
 
     juce::AudioBuffer<double> fdnBuffer;
     int fdnBufferSize = 0;
@@ -126,27 +142,29 @@ private:
     std::array<double, numFdnLines> fdnDampState {};
     std::array<double, 4> lfoPhases {};
 
+    // Gold-plate L/R low-mid dispersion allpasses
+    Biquad dispL1, dispL2, dispR1, dispR2;
+
     // Output tone, crossover & sidechain state
     std::array<Biquad, maxChannels> wetLowCut {};
     std::array<Biquad, maxChannels> wetHighCut {};
     std::array<LR4Crossover, maxChannels> split500Hz {};
     std::array<LR4Crossover, maxChannels> splitLowMono {};
     double scEnvelope = 0.0;
-    double scAttackCoef = 0.0;
-    double scReleaseCoef = 0.0;
 
     // Parameter smoothing & sample rate state
     double currentSampleRate = 44100.0;
     double delaySmoothCoef = 0.001;
-    double fdnDampCoef = 0.5;
     bool stateInitialized = false;
 
     double dryA = 1.0;
     double wetA = 0.35;
     double erA = 0.35;
     double widthA = 1.0;
-    double sidechainA = 0.25;
+    double sidechainA = 0.40;
+    double duckingA = 0.60;
     double diffusionA = 0.78;
+    double volGainA = 1.0;
 
     uint32_t fpdL = 17;
     uint32_t fpdR = 19;

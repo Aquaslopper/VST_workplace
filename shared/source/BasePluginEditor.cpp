@@ -11,11 +11,13 @@ constexpr int kTopPadding = 10;
 constexpr int kBottomPadding = 12;
 constexpr int kColumnWidth = 124;
 constexpr int kControlHeight = 96;
+constexpr int kMiniControlWidth = 54;
+constexpr int kMiniControlHeight = 68;
 constexpr int kMaxFlatColumns = 4;
 
-const juce::Colour kLabelColour { 0xFFD9D4C8 };
-const juce::Colour kSectionColour { 0xFFB8B3A6 };
-const juce::Colour kValueColour { 0xFFA29D90 };
+const juce::Colour kLabelColour      { 0xFFD9D4C8 };
+const juce::Colour kSectionColour    { 0xFFB8B3A6 };
+const juce::Colour kValueColour      { 0xFFA29D90 };
 const juce::Colour kValueHoverColour { 0xFFE3A145 };
 
 class RotarySlider final : public juce::Slider
@@ -63,14 +65,16 @@ class BasePluginEditor::RotaryControl final : public juce::Component,
 public:
     RotaryControl(BasePluginEditor& ownerEditor,
                   juce::AudioProcessorParameter& parameter,
-                  const juce::String& displayLabel)
+                  const juce::String& displayLabel,
+                  bool compactMode)
         : editor(ownerEditor),
           param(parameter),
-          slider([this](const juce::MouseEvent&) { editor.showContextMenuForParameter(param, slider); })
+          slider([this](const juce::MouseEvent&) { editor.showContextMenuForParameter(param, slider); }),
+          isCompact(compactMode)
     {
         nameLabel.setText(displayLabel.toUpperCase(), juce::dontSendNotification);
         nameLabel.setJustificationType(juce::Justification::centred);
-        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(10.5f));
+        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 9.0f : 10.5f));
         nameLabel.setColour(juce::Label::textColourId, kLabelColour);
         nameLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(nameLabel);
@@ -113,7 +117,7 @@ public:
         addAndMakeVisible(slider);
 
         valueLabel.setJustificationType(juce::Justification::centred);
-        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(10.0f));
+        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 8.5f : 10.0f));
         valueLabel.setColour(juce::Label::textColourId, kValueColour);
         valueLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(valueLabel);
@@ -131,8 +135,9 @@ public:
     void resized() override
     {
         auto area = getLocalBounds();
-        nameLabel.setBounds(area.removeFromTop(16));
-        valueLabel.setBounds(area.removeFromBottom(16));
+        const int labelH = isCompact ? 13 : 16;
+        nameLabel.setBounds(area.removeFromTop(labelH));
+        valueLabel.setBounds(area.removeFromBottom(labelH));
         const int knobSide = juce::jmin(area.getWidth(), area.getHeight());
         slider.setBounds(area.withSizeKeepingCentre(knobSide, knobSide));
     }
@@ -185,6 +190,7 @@ private:
     juce::Label nameLabel;
     juce::Label valueLabel;
     std::atomic<bool> dirty { false };
+    bool isCompact = false;
     bool isDragging = false;
     bool isHovered = false;
 
@@ -197,17 +203,20 @@ BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef)
     setLookAndFeel(&lookAndFeel);
     buildControls();
 
-    const int numCols = std::max(1, static_cast<int>(sections.size()));
     const bool hasSectionHeaders = sections.size() > 1 || (!sections.empty() && sections[0].title.isNotEmpty());
+
+    int totalColsWidth = 0;
+    for (const auto& s : sections)
+        totalColsWidth += s.width;
 
     const int width = sections.empty()
         ? 380
-        : (kSidePadding * 2 + numCols * kColumnWidth);
+        : (kSidePadding * 2 + totalColsWidth);
 
     const int height = sections.empty()
         ? 110
         : (kHeaderHeight + kTopPadding + (hasSectionHeaders ? kSectionHeaderHeight : 0)
-           + maxRowsInSection * kControlHeight + kBottomPadding);
+           + maxSectionHeight + kBottomPadding);
 
     setOpaque(true);
     setSize(width, height);
@@ -232,21 +241,55 @@ void BasePluginEditor::buildControls()
         {
             ColumnSection section;
             section.title = group->getName();
+            section.width = kColumnWidth;
+            int sectionHeight = 0;
 
-            for (auto* param : group->getParameters(true))
+            for (auto* node : *group)
             {
-                if (param->isAutomatable())
+                if (auto* param = node->getParameter())
                 {
-                    const auto label = stripSectionPrefix(param->getName(128), section.title);
-                    auto ctrl = std::make_unique<RotaryControl>(*this, *param, label);
-                    addAndMakeVisible(*ctrl);
-                    section.controls.push_back(std::move(ctrl));
+                    if (param->isAutomatable())
+                    {
+                        ControlRow row;
+                        row.isCompactRow = false;
+                        row.rowHeight = kControlHeight;
+                        const auto label = stripSectionPrefix(param->getName(128), section.title);
+                        auto ctrl = std::make_unique<RotaryControl>(*this, *param, label, false);
+                        addAndMakeVisible(*ctrl);
+                        row.controls.push_back(std::move(ctrl));
+                        sectionHeight += row.rowHeight;
+                        section.rows.push_back(std::move(row));
+                    }
+                }
+                else if (auto* subGroup = node->getGroup())
+                {
+                    ControlRow row;
+                    row.isCompactRow = true;
+                    row.rowHeight = kMiniControlHeight;
+                    for (auto* subParam : subGroup->getParameters(true))
+                    {
+                        if (subParam->isAutomatable())
+                        {
+                            const auto label = stripSectionPrefix(subParam->getName(128), section.title);
+                            auto ctrl = std::make_unique<RotaryControl>(*this, *subParam, label, true);
+                            addAndMakeVisible(*ctrl);
+                            row.controls.push_back(std::move(ctrl));
+                        }
+                    }
+
+                    if (!row.controls.empty())
+                    {
+                        const int neededWidth = static_cast<int>(row.controls.size()) * kMiniControlWidth + 12;
+                        section.width = std::max(section.width, neededWidth);
+                        sectionHeight += row.rowHeight;
+                        section.rows.push_back(std::move(row));
+                    }
                 }
             }
 
-            if (!section.controls.empty())
+            if (!section.rows.empty())
             {
-                maxRowsInSection = std::max(maxRowsInSection, static_cast<int>(section.controls.size()));
+                maxSectionHeight = std::max(maxSectionHeight, sectionHeight);
                 sections.push_back(std::move(section));
             }
         }
@@ -270,13 +313,17 @@ void BasePluginEditor::buildControls()
             {
                 auto* param = flatParams[i];
                 const size_t colIdx = i % static_cast<size_t>(numCols);
-                auto ctrl = std::make_unique<RotaryControl>(*this, *param, param->getName(128));
+                ControlRow row;
+                row.isCompactRow = false;
+                row.rowHeight = kControlHeight;
+                auto ctrl = std::make_unique<RotaryControl>(*this, *param, param->getName(128), false);
                 addAndMakeVisible(*ctrl);
-                sections[colIdx].controls.push_back(std::move(ctrl));
+                row.controls.push_back(std::move(ctrl));
+                sections[colIdx].rows.push_back(std::move(row));
             }
 
             for (const auto& s : sections)
-                maxRowsInSection = std::max(maxRowsInSection, static_cast<int>(s.controls.size()));
+                maxSectionHeight = std::max(maxSectionHeight, static_cast<int>(s.rows.size()) * kControlHeight);
         }
     }
 }
@@ -295,9 +342,10 @@ void BasePluginEditor::paint(juce::Graphics& g)
     const int dividerTop = kHeaderHeight + 10;
     const int dividerBottom = getHeight() - 12;
 
+    int colX = kSidePadding;
     for (size_t col = 0; col < sections.size(); ++col)
     {
-        const int colX = kSidePadding + static_cast<int>(col) * kColumnWidth;
+        const int colW = sections[col].width;
 
         if (col > 0)
             lookAndFeel.drawSectionDivider(g, colX, dividerTop, dividerBottom);
@@ -307,9 +355,11 @@ void BasePluginEditor::paint(juce::Graphics& g)
             g.setColour(kSectionColour);
             g.setFont(lookAndFeel.makeBoldFont(11.5f));
             g.drawText(sections[col].title.toUpperCase(),
-                       colX + 4, contentTop, kColumnWidth - 8, kSectionHeaderHeight - 4,
+                       colX + 4, contentTop, colW - 8, kSectionHeaderHeight - 4,
                        juce::Justification::centred, true);
         }
+
+        colX += colW;
     }
 }
 
@@ -321,24 +371,43 @@ void BasePluginEditor::resized()
     const bool hasSectionHeaders = sections.size() > 1 || sections[0].title.isNotEmpty();
     const int startY = kHeaderHeight + kTopPadding + (hasSectionHeaders ? kSectionHeaderHeight : 0);
 
+    int colX = kSidePadding;
     for (size_t col = 0; col < sections.size(); ++col)
     {
-        const int colX = kSidePadding + static_cast<int>(col) * kColumnWidth;
-        const auto& controls = sections[col].controls;
+        const int colW = sections[col].width;
+        int curY = startY;
 
-        for (size_t row = 0; row < controls.size(); ++row)
+        for (const auto& row : sections[col].rows)
         {
-            const int ctrlY = startY + static_cast<int>(row) * kControlHeight;
-            controls[row]->setBounds(colX + 8, ctrlY, kColumnWidth - 16, kControlHeight - 4);
+            if (!row.isCompactRow && row.controls.size() == 1)
+            {
+                row.controls[0]->setBounds(colX + 8, curY, colW - 16, row.rowHeight - 4);
+            }
+            else if (!row.controls.empty())
+            {
+                const int count = static_cast<int>(row.controls.size());
+                const int itemW = (colW - 8) / count;
+                const int startRowX = colX + (colW - itemW * count) / 2;
+                for (int k = 0; k < count; ++k)
+                {
+                    row.controls[static_cast<size_t>(k)]->setBounds(
+                        startRowX + k * itemW, curY, itemW, row.rowHeight - 2);
+                }
+            }
+
+            curY += row.rowHeight;
         }
+
+        colX += colW;
     }
 }
 
 void BasePluginEditor::timerCallback()
 {
     for (auto& section : sections)
-        for (auto& ctrl : section.controls)
-            ctrl->syncIfDirty();
+        for (auto& row : section.rows)
+            for (auto& ctrl : row.controls)
+                ctrl->syncIfDirty();
 }
 
 void BasePluginEditor::showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target)
