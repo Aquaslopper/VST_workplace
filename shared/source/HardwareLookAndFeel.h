@@ -1,0 +1,43 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+class HardwareLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    HardwareLookAndFeel();
+    ~HardwareLookAndFeel() override = default;
+
+    juce::Font makeRegularFont(float height) const;
+    juce::Font makeMediumFont(float height) const;
+    juce::Font makeBoldFont(float height) const;
+
+    void drawHardwarePanel(juce::Graphics& g, juce::Rectangle<int> bounds) const;
+    void drawHeaderBar(juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& title) const;
+    void drawSectionDivider(juce::Graphics& g, int x, int topY, int bottomY) const;
+
+    void drawRotarySlider(juce::Graphics& g,
+                          int x, int y, int width, int height,
+                          float sliderPosProportional,
+                          float rotaryStartAngle,
+                          float rotaryEndAngle,
+                          juce::Slider& slider) override;
+
+    juce::Font getPopupMenuFont() override;
+    void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
+    void drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,
+                           bool isSeparator, bool isActive, bool isHighlighted,
+                           bool isTicked, bool hasSubMenu,
+                           const juce::String& text, const juce::String& shortcutKeyText,
+                           const juce::Drawable* icon, const juce::Colour* textColour) override;
+
+private:
+    static juce::Image createBrushedPanelTexture();
+
+    juce::Typeface::Ptr regularTypeface;
+    juce::Typeface::Ptr mediumTypeface;
+    juce::Typeface::Ptr boldTypeface;
+    juce::Image panelTexture;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(HardwareLookAndFeel)
+};

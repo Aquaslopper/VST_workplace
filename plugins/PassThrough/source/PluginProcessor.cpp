@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "BasePluginEditor.h"
 #include <cstring>
 #include <memory>
 
@@ -159,12 +160,12 @@ void PluginProcessor::processBlock(juce::AudioBuffer<double>& buffer, juce::Midi
 
 bool PluginProcessor::hasEditor() const
 {
-    return false;
+    return true;
 }
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
 {
-    return nullptr;
+    return new BasePluginEditor(*this);
 }
 
 void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)

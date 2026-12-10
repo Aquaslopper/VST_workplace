@@ -1,21 +1,14 @@
 # Audio Plugin Project
 
 This repository contains the source code for JUCE-based VST3 audio plugins built in C++.
-The goal is to develop VST3 plugins that can be used in FL STUDIO (DAWs).
-
-The project may include various audio processing features and will evolve
-over time.
-
-NOGUI, let fl studio handle it itself
+The goal is to develop VST3 plugins that can be used in FL Studio and other Windows VST3 hosts.
 
 Target **Windows only**
 
-Plugins in this workspace have **no custom UI**
-
-**FL Studio provides and manages the user interface.** Plugins only expose parameters for FL Studio to display.
+Plugins in this workspace share a default hardware-style UI base set (`shared/` -> `PluginUI` with `BasePluginEditor`, `HardwareLookAndFeel`, fluted rotary knobs, brushed charcoal panel texture, and embedded `Satoshi` typography) so every plugin ships with a consistent, real-time-safe rotary interface automatically.
 
 ## Workflow (Adding a Plugin)
 1. Copy `plugins/PassThrough/` to `plugins/<PluginName>/`.
-2. Update `plugins/<PluginName>/CMakeLists.txt` with the new target name, unique 4-character `PLUGIN_CODE`, and `PRODUCT_NAME`.
-3. Implement parameters and single/double-precision DSP in `plugins/<PluginName>/source/PluginProcessor.h` and `plugins/<PluginName>/source/PluginProcessor.cpp` (return `new juce::GenericAudioProcessorEditor(*this)` from `createEditor()` with `hasEditor() -> true` when exposing parameters in FL Studio's VST3 window without custom UI).
+2. Update `plugins/<PluginName>/CMakeLists.txt` with the new target name, unique 4-character `PLUGIN_CODE`, and `PRODUCT_NAME` (keeping `PluginUI` linked).
+3. Implement parameters (optionally grouped with `juce::AudioProcessorParameterGroup` for column sections) and single/double-precision DSP in `plugins/<PluginName>/source/PluginProcessor.h` and `plugins/<PluginName>/source/PluginProcessor.cpp`, keeping `hasEditor() -> true` and `createEditor() -> new BasePluginEditor(*this)`.
 4. Root `CMakeLists.txt` and CI automatically discover and build every `plugins/<PluginName>/` folder.

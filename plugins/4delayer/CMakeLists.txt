@@ -35,6 +35,7 @@ endif()
 
 target_link_libraries(FourDelayer
     PRIVATE
+        PluginUI
         juce::juce_audio_processors
     PUBLIC
         juce::juce_recommended_config_flags

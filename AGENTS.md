@@ -20,8 +20,9 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Always guard `processBlock()` with `juce::ScopedNoDenormals` and check bus enablement (`getBus(false, 0)->isEnabled() && getBus(true, 0)->isEnabled()`) before accessing bus buffers.
 - Note: Release builds enable `/fp:fast` on MSVC; do not rely on `std::isnan`/`std::isinf` checks under `/fp:fast`.
 
-## 4. Airwindows-Style JUCE & VST3 Plugin Rules
-- Keep plugins free of custom UI code: for plugins with parameters, return `true` from `hasEditor()` and `new juce::GenericAudioProcessorEditor(*this)` from `createEditor()` (with no `PluginEditor` files) so controls are displayed inside FL Studio's VST3 window. (Editorless `hasEditor() == false` only works for 0-parameter plugins like `PassThrough` or legacy VST2, as FL Studio does not auto-render knobs in the window for editorless VST3s.)
+## 4. Shared Default UI & JUCE VST3 Plugin Rules
+- Ship every plugin with the shared hardware UI base set in `shared/` (`PluginUI`, `BasePluginEditor`, `HardwareLookAndFeel`, embedded `Satoshi` fonts): link `PluginUI` in `CMakeLists.txt`, return `true` from `hasEditor()`, and return `new BasePluginEditor(*this)` from `createEditor()` (do not create per-plugin `PluginEditor` boilerplate unless custom controls beyond rotary knobs are explicitly requested).
+- Organize related parameters into `juce::AudioProcessorParameterGroup` columns when appropriate so `BasePluginEditor` renders grouped hardware columns automatically; ungrouped parameters are arranged automatically in a balanced rotary grid.
 - Set `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0` on non-MIDI plugins so JUCE does not expose 2,048 dummy MIDI CC parameters to FL Studio.
 - Place each plugin in `plugins/<PluginName>/` with `CMakeLists.txt` and `source/PluginProcessor.h` + `source/PluginProcessor.cpp`.
 - Support both single-precision (`float`) and double-precision (`double`) `processBlock()`, with `supportsDoublePrecisionProcessing()` returning `true`.
