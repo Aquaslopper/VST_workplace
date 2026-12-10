@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include <cstring>
 #include <memory>
 
 PluginProcessor::PluginProcessor()
@@ -65,7 +66,8 @@ void PluginProcessor::setCurrentProgram(int index)
 const juce::String PluginProcessor::getProgramName(int index)
 {
     juce::ignoreUnused(index);
-    return {};
+    // Steinberg's VST3 validator fails plugins whose single default program has no name
+    return "Default";
 }
 
 void PluginProcessor::changeProgramName(int index, const juce::String& newName)
@@ -110,6 +112,21 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
     for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
         buffer.clear(i, 0, numSamples);
+
+    if (!(getBus(false, 0)->isEnabled() && getBus(true, 0)->isEnabled()))
+        return;
+
+    auto mainOutput = getBusBuffer(buffer, false, 0);
+    auto mainInput = getBusBuffer(buffer, true, 0);
+    const auto numChannels = juce::jmin(mainInput.getNumChannels(), mainOutput.getNumChannels());
+
+    for (int channel = 0; channel < numChannels; ++channel)
+    {
+        auto* out = mainOutput.getWritePointer(channel);
+        const auto* in = mainInput.getReadPointer(channel);
+        if (out != in)
+            std::memcpy(out, in, static_cast<size_t>(numSamples) * sizeof(float));
+    }
 }
 
 void PluginProcessor::processBlock(juce::AudioBuffer<double>& buffer, juce::MidiBuffer& midiMessages)
@@ -123,6 +140,21 @@ void PluginProcessor::processBlock(juce::AudioBuffer<double>& buffer, juce::Midi
 
     for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
         buffer.clear(i, 0, numSamples);
+
+    if (!(getBus(false, 0)->isEnabled() && getBus(true, 0)->isEnabled()))
+        return;
+
+    auto mainOutput = getBusBuffer(buffer, false, 0);
+    auto mainInput = getBusBuffer(buffer, true, 0);
+    const auto numChannels = juce::jmin(mainInput.getNumChannels(), mainOutput.getNumChannels());
+
+    for (int channel = 0; channel < numChannels; ++channel)
+    {
+        auto* out = mainOutput.getWritePointer(channel);
+        const auto* in = mainInput.getReadPointer(channel);
+        if (out != in)
+            std::memcpy(out, in, static_cast<size_t>(numSamples) * sizeof(double));
+    }
 }
 
 bool PluginProcessor::hasEditor() const
