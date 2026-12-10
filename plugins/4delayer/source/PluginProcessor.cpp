@@ -375,12 +375,12 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
 
 bool PluginProcessor::hasEditor() const
 {
-    return false;
+    return true;
 }
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
 {
-    return nullptr;
+    return new juce::GenericAudioProcessorEditor(*this);
 }
 
 void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
