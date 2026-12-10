@@ -14,11 +14,11 @@ juce_add_plugin(PassThrough
     VST3_CATEGORIES Fx
 )
 
-target_sources(PassThrough
-    PRIVATE
-        PluginProcessor.cpp
-        PluginProcessor.h
+file(GLOB_RECURSE SourceFiles CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/source/*.h"
 )
+target_sources(PassThrough PRIVATE ${SourceFiles})
 
 target_compile_definitions(PassThrough
     PUBLIC
@@ -27,6 +27,10 @@ target_compile_definitions(PassThrough
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_DISPLAY_SPLASH_SCREEN=0
 )
+
+if(MSVC)
+    target_compile_options(PassThrough PRIVATE $<$<CONFIG:Release>:/fp:fast>)
+endif()
 
 target_link_libraries(PassThrough
     PRIVATE
