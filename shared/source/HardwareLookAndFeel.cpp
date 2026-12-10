@@ -281,15 +281,16 @@ void HardwareLookAndFeel::drawRotarySlider(juce::Graphics& g,
     const float pInner = capRadius * 0.24f;
     const float pOuter = skirtRadius * 0.88f;
 
+    const float pointerWidth = juce::jmax(1.4f, outerRadius * 0.08f);
     g.setColour(juce::Colours::black.withAlpha(0.55f));
-    g.drawLine(cx + pInner * sinP, cy + pInner * cosP + 0.9f,
-               cx + pOuter * sinP, cy + pOuter * cosP + 0.9f, 2.4f);
+    g.drawLine(cx + pInner * sinP, cy + pInner * cosP + 0.8f,
+               cx + pOuter * sinP, cy + pOuter * cosP + 0.8f, pointerWidth + 0.4f);
 
     juce::Path pointer;
     pointer.startNewSubPath(cx + pInner * sinP, cy + pInner * cosP);
     pointer.lineTo(cx + pOuter * sinP, cy + pOuter * cosP);
     g.setColour(kTextPrimary);
-    g.strokePath(pointer, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(pointer, juce::PathStrokeType(pointerWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
 juce::Font HardwareLookAndFeel::getPopupMenuFont()

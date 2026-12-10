@@ -19,10 +19,18 @@ public:
 private:
     class RotaryControl;
 
+    struct ControlRow
+    {
+        bool isCompactRow = false;
+        int rowHeight = 96;
+        std::vector<std::unique_ptr<RotaryControl>> controls;
+    };
+
     struct ColumnSection
     {
         juce::String title;
-        std::vector<std::unique_ptr<RotaryControl>> controls;
+        int width = 124;
+        std::vector<ControlRow> rows;
     };
 
     void buildControls();
@@ -31,7 +39,7 @@ private:
 
     HardwareLookAndFeel lookAndFeel;
     std::vector<ColumnSection> sections;
-    int maxRowsInSection = 0;
+    int maxSectionHeight = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BasePluginEditor)
 };

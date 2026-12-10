@@ -10,21 +10,22 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kButterworthQ = 0.70710678118654752440;
 constexpr double kInvSqrt8 = 0.35355339059327376220;
 
-// Prime diffuser lengths at 44.1 kHz (Jon Dattorro / classic plate spacing)
-constexpr std::array<int, 4> kBaseDiffuserLengths { 142, 107, 379, 277 };
+// Prime diffuser lengths at 44.1 kHz (longer spacing for clear 0%->100% diffusion sweep)
+constexpr std::array<double, 4> kBaseInputDiffuserLengths { 149.0, 223.0, 379.0, 563.0 };
+constexpr std::array<double, 4> kBaseTankDiffuserLengths  { 241.0, 353.0, 467.0, 613.0 };
 
-// Mutually prime FDN line lengths at 44.1 kHz (29.7 ms - 72.4 ms)
+// Mutually prime FDN line lengths at 44.1 kHz (29.7 ms - 72.4 ms base plate)
 constexpr std::array<double, 8> kBaseFdnDelays {
     1310.0, 1523.0, 1759.0, 2017.0, 2293.0, 2579.0, 2879.0, 3191.0
 };
 
-// Prime-spaced stereo early reflection tap offsets at 44.1 kHz
-constexpr std::array<double, 8> kErTapDelaysL { 199.0, 353.0, 541.0, 773.0, 1019.0, 1289.0, 1601.0, 1931.0 };
-constexpr std::array<double, 8> kErTapDelaysR { 223.0, 389.0, 587.0, 821.0, 1069.0, 1361.0, 1667.0, 2003.0 };
-constexpr std::array<double, 8> kErTapGains   { 0.32, -0.27, 0.23, -0.19, 0.16, -0.13, 0.11, -0.09 };
+// Prime-spaced stereo early reflection taps at 44.1 kHz (staggered L/R pickups)
+constexpr std::array<double, 8> kErTapDelaysL { 173.0, 331.0, 521.0, 757.0, 1013.0, 1289.0, 1601.0, 1931.0 };
+constexpr std::array<double, 8> kErTapDelaysR { 211.0, 389.0, 587.0, 823.0, 1069.0, 1361.0, 1667.0, 2003.0 };
+constexpr std::array<double, 8> kErTapGains   { 0.38, -0.32, 0.27, -0.22, 0.18, -0.15, 0.12, -0.09 };
 
 // Slow plate modulation frequencies (Hz)
-constexpr std::array<double, 4> kLfoRatesHz { 0.31, 0.43, 0.57, 0.71 };
+constexpr std::array<double, 4> kLfoRatesHz { 0.29, 0.41, 0.53, 0.67 };
 
 inline double readCircularLinear(const double* buf, int bufferSize, int writePos, double delaySamples) noexcept
 {
@@ -68,6 +69,18 @@ void PluginProcessor::Biquad::setHighpass(double freq, double q, double sampleRa
     b2 = (1.0 - k / q + k * k) * norm;
 }
 
+void PluginProcessor::Biquad::setFirstOrderAllpass(double freq, double sampleRate) noexcept
+{
+    const double clampedFreq = std::clamp(freq, 20.0, 0.42 * sampleRate);
+    const double t = std::tan(kPi * clampedFreq / sampleRate);
+    const double c = (t - 1.0) / (t + 1.0);
+    a0 = c;
+    a1 = 1.0;
+    a2 = 0.0;
+    b1 = c;
+    b2 = 0.0;
+}
+
 void PluginProcessor::LR4Crossover::setFrequency(double freq, double sampleRate) noexcept
 {
     lp1.setLowpass(freq, kButterworthQ, sampleRate);
@@ -98,6 +111,16 @@ PluginProcessor::PluginProcessor()
         .withStringFromValueFunction([](float v, int)
         {
             return juce::String(v, 1) + " ms";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            return text.trim().getFloatValue();
+        });
+
+    const auto dbAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            return (v > 0.05f ? "+" : "") + juce::String(v, 1) + " dB";
         })
         .withValueFromStringFunction([](const juce::String& text)
         {
@@ -137,10 +160,10 @@ PluginProcessor::PluginProcessor()
             juce::NormalisableRange<float>(0.0f, 500.0f, 0.0f, 0.5f), 18.0f, msAttrs);
         auto roomSize = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("roomsize", 1), "Room Size",
-            juce::NormalisableRange<float>(1.0f, 999.0f, 1.0f, 0.7f), 280.0f, space999Attrs);
+            juce::NormalisableRange<float>(1.0f, 999.0f, 1.0f, 0.65f), 220.0f, space999Attrs);
         auto decay = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("decay", 1), "Decay",
-            juce::NormalisableRange<float>(1.0f, 999.0f, 1.0f, 0.65f), 340.0f, space999Attrs);
+            juce::NormalisableRange<float>(1.0f, 999.0f, 1.0f, 0.6f), 280.0f, space999Attrs);
         auto diffusion = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("diffusion", 1), "Diffusion",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.78f, pctAttrs);
@@ -185,7 +208,7 @@ PluginProcessor::PluginProcessor()
         addParameterGroup(std::move(toneGroup));
     }
 
-    // Column 3: DeepVerb
+    // Column 3: DeepVerb (Low Mono + Sidechain + 3 compact sub-knobs Attack, Release, Ducking)
     auto deepGroup = std::make_unique<juce::AudioProcessorParameterGroup>("deepverb", "DeepVerb", "|");
     {
         auto lowMono = std::make_unique<juce::AudioParameterFloat>(
@@ -193,24 +216,56 @@ PluginProcessor::PluginProcessor()
             juce::NormalisableRange<float>(0.0f, 200.0f, 0.0f, 0.8f), 120.0f, freqAttrs);
         auto sidechain = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("sidechain", 1), "Sidechain",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.25f, pctAttrs);
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.40f, pctAttrs);
+
+        auto scSubGroup = std::make_unique<juce::AudioProcessorParameterGroup>("scdetail", "Sidechain Detail", "|");
+        auto scAttack = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("attack", 1), "Attack",
+            juce::NormalisableRange<float>(0.5f, 100.0f, 0.0f, 0.45f), 8.0f, msAttrs);
+        auto scRelease = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("release", 1), "Release",
+            juce::NormalisableRange<float>(20.0f, 1000.0f, 0.0f, 0.45f), 140.0f, msAttrs);
+        auto scDucking = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("ducking", 1), "Ducking",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.60f, pctAttrs);
+
+        lowMonoParam = lowMono.get();
+        sidechainParam = sidechain.get();
+        scAttackParam = scAttack.get();
+        scReleaseParam = scRelease.get();
+        scDuckingParam = scDucking.get();
+
+        scSubGroup->addChild(std::move(scAttack));
+        scSubGroup->addChild(std::move(scRelease));
+        scSubGroup->addChild(std::move(scDucking));
+
+        deepGroup->addChild(std::move(lowMono));
+        deepGroup->addChild(std::move(sidechain));
+        deepGroup->addChild(std::move(scSubGroup));
+        addParameterGroup(std::move(deepGroup));
+    }
+
+    // Column 4: Output (Dry, Wet, Vol)
+    auto outGroup = std::make_unique<juce::AudioProcessorParameterGroup>("output", "Output", "|");
+    {
         auto dry = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("dry", 1), "Dry",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 1.0f, pctAttrs);
         auto wet = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("wet", 1), "Wet",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.35f, pctAttrs);
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.45f, pctAttrs);
+        auto vol = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("vol", 1), "Vol",
+            juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f, 1.0f), 0.0f, dbAttrs);
 
-        lowMonoParam = lowMono.get();
-        sidechainParam = sidechain.get();
         dryParam = dry.get();
         wetParam = wet.get();
+        volParam = vol.get();
 
-        deepGroup->addChild(std::move(lowMono));
-        deepGroup->addChild(std::move(sidechain));
-        deepGroup->addChild(std::move(dry));
-        deepGroup->addChild(std::move(wet));
-        addParameterGroup(std::move(deepGroup));
+        outGroup->addChild(std::move(dry));
+        outGroup->addChild(std::move(wet));
+        outGroup->addChild(std::move(vol));
+        addParameterGroup(std::move(outGroup));
     }
 
     resetReverbState();
@@ -286,6 +341,7 @@ void PluginProcessor::resetReverbState()
 {
     preDelayBuffer.clear();
     erBuffer.clear();
+    tankDiffBuffer.clear();
     fdnBuffer.clear();
 
     for (auto& buf : diffuserBuffers)
@@ -293,10 +349,16 @@ void PluginProcessor::resetReverbState()
 
     preDelayWritePos = 0;
     erWritePos = 0;
+    diffuserWritePos = 0;
+    tankDiffWritePos = 0;
     fdnWritePos = 0;
-    diffuserWritePos.fill(0);
     fdnDampState.fill(0.0);
     lfoPhases = { 0.0, 0.25, 0.5, 0.75 };
+
+    dispL1.reset();
+    dispL2.reset();
+    dispR1.reset();
+    dispR2.reset();
 
     for (int ch = 0; ch < maxChannels; ++ch)
     {
@@ -314,9 +376,13 @@ void PluginProcessor::resetReverbState()
     erA = static_cast<double>(earlyReflParam->get());
     widthA = static_cast<double>(widthParam->get());
     sidechainA = static_cast<double>(sidechainParam->get());
+    duckingA = static_cast<double>(scDuckingParam->get());
     diffusionA = static_cast<double>(diffusionParam->get());
+    volGainA = std::pow(10.0, static_cast<double>(volParam->get()) / 20.0);
     currentPreDelaySamples = 0.0;
-    currentFdnDelaySamples.fill(1000.0);
+    currentDiffuserDelays = kBaseInputDiffuserLengths;
+    currentTankDiffDelays = kBaseTankDiffuserLengths;
+    currentFdnDelaySamples = kBaseFdnDelays;
 }
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -327,25 +393,29 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     const double overallscale = currentSampleRate / 44100.0;
 
     delaySmoothCoef = 1.0 - std::exp(-1.0 / (0.030 * currentSampleRate));
-    fdnDampCoef = 1.0 - std::exp(-2.0 * kPi * std::min(7800.0, 0.42 * currentSampleRate) / currentSampleRate);
-    scAttackCoef = 1.0 - std::exp(-1.0 / (0.008 * currentSampleRate));
-    scReleaseCoef = 1.0 - std::exp(-1.0 / (0.140 * currentSampleRate));
 
     preDelayBufferSize = std::max(8, static_cast<int>(std::ceil(maxPreDelaySeconds * currentSampleRate)) + 8);
     preDelayBuffer.setSize(maxChannels, preDelayBufferSize, false, true, false);
 
-    erBufferSize = std::max(16, static_cast<int>(std::ceil(2200.0 * 2.5 * overallscale)) + 16);
+    erBufferSize = std::max(16, static_cast<int>(std::ceil(2200.0 * 3.5 * overallscale)) + 16);
     erBuffer.setSize(maxChannels, erBufferSize, false, true, false);
 
+    diffuserBufferSize = std::max(16, static_cast<int>(std::ceil(kBaseInputDiffuserLengths.back() * 2.8 * overallscale)) + 16);
     for (int d = 0; d < numInputDiffusers; ++d)
-    {
-        diffuserLengths[static_cast<size_t>(d)] = std::max(8, static_cast<int>(std::round(static_cast<double>(kBaseDiffuserLengths[static_cast<size_t>(d)]) * overallscale)));
-        diffuserBuffers[d].setSize(maxChannels, diffuserLengths[static_cast<size_t>(d)] + 4, false, true, false);
-    }
+        diffuserBuffers[d].setSize(maxChannels, diffuserBufferSize, false, true, false);
 
-    // Room Size 999 reaches 3.2x base delay + modulation headroom
-    fdnBufferSize = std::max(64, static_cast<int>(std::ceil(kBaseFdnDelays.back() * 3.35 * overallscale)) + 32);
+    tankDiffBufferSize = std::max(16, static_cast<int>(std::ceil(kBaseTankDiffuserLengths.back() * 3.2 * overallscale)) + 16);
+    tankDiffBuffer.setSize(numTankDiffusers, tankDiffBufferSize, false, true, false);
+
+    // Room Size 999 reaches 8.5x base delay + modulation headroom
+    fdnBufferSize = std::max(64, static_cast<int>(std::ceil(kBaseFdnDelays.back() * 8.8 * overallscale)) + 32);
     fdnBuffer.setSize(numFdnLines, fdnBufferSize, false, true, false);
+
+    // Subtle EMT 240 staggered L/R low-mid dispersion allpasses (3D behind-speaker depth)
+    dispL1.setFirstOrderAllpass(320.0, currentSampleRate);
+    dispL2.setFirstOrderAllpass(690.0, currentSampleRate);
+    dispR1.setFirstOrderAllpass(245.0, currentSampleRate);
+    dispR2.setFirstOrderAllpass(530.0, currentSampleRate);
 
     for (int ch = 0; ch < maxChannels; ++ch)
         split500Hz[ch].setFrequency(500.0, currentSampleRate);
@@ -414,37 +484,65 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
 
     const double overallscale = currentSampleRate / 44100.0;
 
-    // Room Size 1..999 -> smooth tank scale 0.35x .. 3.20x (280 ~ 1.0x)
+    // Room Size 1..999: 0.18x (tight small foil) -> 1.0x (~220 studio plate) -> 8.50x (999 monumental space)
     const double roomNorm = std::clamp((static_cast<double>(roomSizeParam->get()) - 1.0) / 998.0, 0.0, 1.0);
-    const double sizeScale = 0.35 + 2.85 * std::pow(roomNorm, 1.18);
-    const double erScale = 0.45 + 1.85 * roomNorm;
+    const double sizeScale = 0.18 * std::pow(8.50 / 0.18, roomNorm);
+    const double diffScale = 0.45 + 2.05 * roomNorm;
+    const double erScale = 0.35 + 2.65 * roomNorm;
 
-    // Decay 1..999 -> perceptual RT60 from 0.16 s up to 42.0 s space tail
+    // Decay 1..999: 0.12 s -> ~2.0 s (~280) -> ~240 s near-infinite space tail (999)
     const double decayNorm = std::clamp((static_cast<double>(decayParam->get()) - 1.0) / 998.0, 0.0, 1.0);
-    const double rt60 = 0.16 * std::pow(262.5, decayNorm);
+    const double rt60 = 0.12 * std::pow(2000.0, decayNorm);
+
+    // EMT 240 HF absorption: plate absorbs highs faster on normal decay, opens luminously for 700..999 space tails
+    const double plateDampHz = std::min(6200.0 * std::pow(2.5, decayNorm), 0.42 * currentSampleRate);
+    const double fdnDampCoef = 1.0 - std::exp(-2.0 * kPi * plateDampHz / currentSampleRate);
+    const double dampAmount = 0.68 - 0.42 * std::pow(decayNorm, 1.6);
 
     const double targetPreDelaySamples = std::clamp(
         static_cast<double>(preDelayParam->get()) * 0.001 * currentSampleRate,
         0.0, static_cast<double>(preDelayBufferSize - 4));
 
+    std::array<double, numInputDiffusers> targetInputDiffDelays {};
+    for (int d = 0; d < numInputDiffusers; ++d)
+    {
+        const size_t idx = static_cast<size_t>(d);
+        targetInputDiffDelays[idx] = std::clamp(
+            kBaseInputDiffuserLengths[idx] * overallscale * diffScale,
+            4.0, static_cast<double>(diffuserBufferSize - 4));
+    }
+
+    const double lfoExcursion = 0.00042 * currentSampleRate;
+
+    std::array<double, numTankDiffusers> targetTankDiffDelays {};
+    for (int d = 0; d < numTankDiffusers; ++d)
+    {
+        const size_t idx = static_cast<size_t>(d);
+        targetTankDiffDelays[idx] = std::clamp(
+            kBaseTankDiffuserLengths[idx] * overallscale * (0.55 + 2.15 * roomNorm),
+            8.0, static_cast<double>(tankDiffBufferSize - 4) - lfoExcursion);
+    }
+
     std::array<double, numFdnLines> targetFdnDelays {};
     std::array<double, numFdnLines> fdnGains {};
     const double maxFdnDelay = static_cast<double>(fdnBufferSize - 16);
-    const double lfoExcursion = 0.00035 * currentSampleRate;
 
     for (int l = 0; l < numFdnLines; ++l)
     {
-        const double dSamples = std::clamp(kBaseFdnDelays[static_cast<size_t>(l)] * overallscale * sizeScale,
-                                           16.0, maxFdnDelay - lfoExcursion - 2.0);
-        targetFdnDelays[static_cast<size_t>(l)] = dSamples;
+        const size_t idx = static_cast<size_t>(l);
+        const double dSamples = std::clamp(kBaseFdnDelays[idx] * overallscale * sizeScale,
+                                           12.0, maxFdnDelay - lfoExcursion - 2.0);
+        targetFdnDelays[idx] = dSamples;
 
         const double delaySec = dSamples / currentSampleRate;
-        fdnGains[static_cast<size_t>(l)] = std::clamp(std::pow(10.0, -3.0 * delaySec / rt60), 0.0, 0.9992);
+        fdnGains[idx] = std::clamp(std::pow(10.0, -3.0 * delaySec / rt60), 0.0, 0.99992);
     }
 
     if (!stateInitialized)
     {
         currentPreDelaySamples = targetPreDelaySamples;
+        currentDiffuserDelays = targetInputDiffDelays;
+        currentTankDiffDelays = targetTankDiffDelays;
         currentFdnDelaySamples = targetFdnDelays;
         stateInitialized = true;
     }
@@ -454,7 +552,14 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
     const double erB = static_cast<double>(earlyReflParam->get());
     const double widthB = static_cast<double>(widthParam->get());
     const double sidechainB = static_cast<double>(sidechainParam->get());
+    const double duckingB = static_cast<double>(scDuckingParam->get());
     const double diffusionB = static_cast<double>(diffusionParam->get());
+    const double volGainB = std::pow(10.0, static_cast<double>(volParam->get()) / 20.0);
+
+    const double attackMs = std::max(0.5, static_cast<double>(scAttackParam->get()));
+    const double releaseMs = std::max(5.0, static_cast<double>(scReleaseParam->get()));
+    const double scAttackCoef = 1.0 - std::exp(-1.0 / (attackMs * 0.001 * currentSampleRate));
+    const double scReleaseCoef = 1.0 - std::exp(-1.0 / (releaseMs * 0.001 * currentSampleRate));
 
     const double lowCutHz = static_cast<double>(lowCutParam->get());
     const double highCutHz = static_cast<double>(highCutParam->get());
@@ -489,6 +594,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
     double* erL = erBuffer.getWritePointer(0);
     double* erR = erBuffer.getWritePointer(1);
 
+    std::array<double*, numTankDiffusers> tankDiffPtrs {};
+    for (int d = 0; d < numTankDiffusers; ++d)
+        tankDiffPtrs[static_cast<size_t>(d)] = tankDiffBuffer.getWritePointer(d);
+
     std::array<double*, numFdnLines> fdnPtrs {};
     for (int l = 0; l < numFdnLines; ++l)
         fdnPtrs[static_cast<size_t>(l)] = fdnBuffer.getWritePointer(l);
@@ -502,8 +611,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
         const double wetMix = wetA + (wetB - wetA) * ramp;
         const double erMix = erA + (erB - erA) * ramp;
         const double width = widthA + (widthB - widthA) * ramp;
-        const double sidechainAmt = sidechainA + (sidechainB - sidechainA) * ramp;
+        const double sidechainSens = sidechainA + (sidechainB - sidechainA) * ramp;
+        const double duckDepth = duckingA + (duckingB - duckingA) * ramp;
         const double diffusion = diffusionA + (diffusionB - diffusionA) * ramp;
+        const double masterVol = volGainA + (volGainB - volGainA) * ramp;
 
         const double drySampleL = static_cast<double>(inL[i]);
         const double drySampleR = static_cast<double>(inR[i]);
@@ -525,7 +636,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
         if (++preDelayWritePos >= preDelayBufferSize)
             preDelayWritePos = 0;
 
-        // 2. Stereo Early Reflections (8 prime taps scaled by Room Size)
+        // 2. Stereo Early Reflections (8 staggered prime taps scaled by Room Size)
         erL[erWritePos] = pdL;
         erR[erWritePos] = pdR;
         double earlyL = 0.0;
@@ -541,47 +652,48 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
         if (++erWritePos >= erBufferSize)
             erWritePos = 0;
 
-        // 3. 4-Stage Cascaded Input Allpass Diffusers
+        // 3. 4-Stage Variable-Length Input Allpass Diffusers
         double diffL = pdL;
         double diffR = pdR;
-        const double diffGain1 = 0.72 * diffusion;
-        const double diffGain2 = 0.60 * diffusion;
+        const double diffGain1 = 0.74 * diffusion;
+        const double diffGain2 = 0.62 * diffusion;
 
         for (int d = 0; d < numInputDiffusers; ++d)
         {
+            const size_t idx = static_cast<size_t>(d);
+            currentDiffuserDelays[idx] += (targetInputDiffDelays[idx] - currentDiffuserDelays[idx]) * delaySmoothCoef;
+
             const double g = (d < 2) ? diffGain1 : diffGain2;
-            const int len = diffuserLengths[static_cast<size_t>(d)];
-            int pos = diffuserWritePos[static_cast<size_t>(d)];
             double* dBufL = diffuserBuffers[d].getWritePointer(0);
             double* dBufR = diffuserBuffers[d].getWritePointer(1);
 
-            const double delL = dBufL[pos];
+            const double delL = readCircularLinear(dBufL, diffuserBufferSize, diffuserWritePos, currentDiffuserDelays[idx]);
             const double vL = diffL + delL * (-g);
-            dBufL[pos] = vL;
+            dBufL[diffuserWritePos] = vL;
             diffL = delL + vL * g;
 
-            const double delR = dBufR[pos];
+            const double delR = readCircularLinear(dBufR, diffuserBufferSize, diffuserWritePos, currentDiffuserDelays[idx]);
             const double vR = diffR + delR * (-g);
-            dBufR[pos] = vR;
+            dBufR[diffuserWritePos] = vR;
             diffR = delR + vR * g;
-
-            if (++pos >= len)
-                pos = 0;
-            diffuserWritePos[static_cast<size_t>(d)] = pos;
         }
+        if (++diffuserWritePos >= diffuserBufferSize)
+            diffuserWritePos = 0;
 
-        // 4. 8-Channel Modulated Gold-Plate Hadamard FDN Tank
+        // 4. Quadrature LFOs for Gold-Plate Shimmer & Mode Breakup
         std::array<double, 8> lfoValues {};
         for (int k = 0; k < 4; ++k)
         {
-            const double phase = lfoPhases[static_cast<size_t>(k)] * 2.0 * kPi;
+            const size_t idx = static_cast<size_t>(k);
+            const double phase = lfoPhases[idx] * 2.0 * kPi;
             lfoValues[static_cast<size_t>(k * 2)] = std::sin(phase) * lfoExcursion;
             lfoValues[static_cast<size_t>(k * 2 + 1)] = std::cos(phase) * lfoExcursion;
-            lfoPhases[static_cast<size_t>(k)] += lfoInc[static_cast<size_t>(k)];
-            if (lfoPhases[static_cast<size_t>(k)] >= 1.0)
-                lfoPhases[static_cast<size_t>(k)] -= 1.0;
+            lfoPhases[idx] += lfoInc[idx];
+            if (lfoPhases[idx] >= 1.0)
+                lfoPhases[idx] -= 1.0;
         }
 
+        // 5. 8-Channel Gold-Plate Tank with In-Loop Modulated Decay Diffusion
         std::array<double, numFdnLines> lineOut {};
         for (int l = 0; l < numFdnLines; ++l)
         {
@@ -590,10 +702,28 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
             const double readDelay = std::max(4.0, currentFdnDelaySamples[idx] + lfoValues[idx]);
             const double rawSample = readCircularLinear(fdnPtrs[idx], fdnBufferSize, fdnWritePos, readDelay);
 
-            // Gentle gold-plate HF damping inside the feedback loop
+            // Proportional gold-plate HF damping inside the loop
             fdnDampState[idx] += fdnDampCoef * (rawSample - fdnDampState[idx]);
-            lineOut[idx] = (0.72 * fdnDampState[idx] + 0.28 * rawSample) * fdnGains[idx];
+            const double damped = rawSample + dampAmount * (fdnDampState[idx] - rawSample);
+            lineOut[idx] = damped * fdnGains[idx];
         }
+
+        // In-tank decay diffusion allpasses on 4 of the 8 lines (crucial for audible Diffusion sweep)
+        const double tankDiffGain = 0.66 * diffusion;
+        for (int d = 0; d < numTankDiffusers; ++d)
+        {
+            const size_t dIdx = static_cast<size_t>(d);
+            const size_t lineIdx = static_cast<size_t>(d * 2);
+            currentTankDiffDelays[dIdx] += (targetTankDiffDelays[dIdx] - currentTankDiffDelays[dIdx]) * delaySmoothCoef;
+
+            const double readDel = std::max(4.0, currentTankDiffDelays[dIdx] + lfoValues[dIdx] * 0.6);
+            const double delayed = readCircularLinear(tankDiffPtrs[dIdx], tankDiffBufferSize, tankDiffWritePos, readDel);
+            const double v = lineOut[lineIdx] + delayed * (-tankDiffGain);
+            tankDiffPtrs[dIdx][tankDiffWritePos] = v;
+            lineOut[lineIdx] = delayed + v * tankDiffGain;
+        }
+        if (++tankDiffWritePos >= tankDiffBufferSize)
+            tankDiffWritePos = 0;
 
         // Fast orthonormal 8x8 Walsh-Hadamard feedback mixing
         std::array<double, numFdnLines> h {};
@@ -606,42 +736,60 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
         h2[0] = h[0] + h[2]; h2[1] = h[1] + h[3]; h2[2] = h[0] - h[2]; h2[3] = h[1] - h[3];
         h2[4] = h[4] + h[6]; h2[5] = h[5] + h[7]; h2[6] = h[4] - h[6]; h2[7] = h[5] - h[7];
 
-        std::array<double, numFdnLines> mixed {};
-        mixed[0] = (h2[0] + h2[4]) * kInvSqrt8;
-        mixed[1] = (h2[1] + h2[5]) * kInvSqrt8;
-        mixed[2] = (h2[2] + h2[6]) * kInvSqrt8;
-        mixed[3] = (h2[3] + h2[7]) * kInvSqrt8;
-        mixed[4] = (h2[0] - h2[4]) * kInvSqrt8;
-        mixed[5] = (h2[1] - h2[5]) * kInvSqrt8;
-        mixed[6] = (h2[2] - h2[6]) * kInvSqrt8;
-        mixed[7] = (h2[3] - h2[7]) * kInvSqrt8;
+        std::array<double, numFdnLines> hadamard {};
+        hadamard[0] = (h2[0] + h2[4]) * kInvSqrt8;
+        hadamard[1] = (h2[1] + h2[5]) * kInvSqrt8;
+        hadamard[2] = (h2[2] + h2[6]) * kInvSqrt8;
+        hadamard[3] = (h2[3] + h2[7]) * kInvSqrt8;
+        hadamard[4] = (h2[0] - h2[4]) * kInvSqrt8;
+        hadamard[5] = (h2[1] - h2[5]) * kInvSqrt8;
+        hadamard[6] = (h2[2] - h2[6]) * kInvSqrt8;
+        hadamard[7] = (h2[3] - h2[7]) * kInvSqrt8;
 
-        // Stereo-decorrelated injection into all 8 modes
+        // Crossfade between discrete plate echo pairs (0% diffusion) and dense Hadamard mixing (100% diffusion)
+        const double mixBlend = std::clamp(diffusion * 1.35, 0.0, 1.0);
+        std::array<double, numFdnLines> paired {};
+        paired[0] =  lineOut[2];
+        paired[1] =  lineOut[3];
+        paired[2] = -lineOut[0];
+        paired[3] = -lineOut[1];
+        paired[4] =  lineOut[6];
+        paired[5] =  lineOut[7];
+        paired[6] = -lineOut[4];
+        paired[7] = -lineOut[5];
+
+        // Unity-calibrated stereo injection across all 8 lines
         const std::array<double, numFdnLines> inputInj {
-            ( 0.85 * diffL + 0.15 * diffR) * kInvSqrt8,
-            ( 0.85 * diffR + 0.15 * diffL) * kInvSqrt8,
-            ( 0.70 * diffL - 0.30 * diffR) * kInvSqrt8,
-            ( 0.70 * diffR - 0.30 * diffL) * kInvSqrt8,
-            (-0.85 * diffL + 0.15 * diffR) * kInvSqrt8,
-            (-0.85 * diffR + 0.15 * diffL) * kInvSqrt8,
-            ( 0.60 * diffL + 0.40 * diffR) * kInvSqrt8,
-            (-0.60 * diffR - 0.40 * diffL) * kInvSqrt8
+            ( 0.85 * diffL + 0.15 * diffR) * 0.50,
+            ( 0.85 * diffR + 0.15 * diffL) * 0.50,
+            ( 0.70 * diffL - 0.30 * diffR) * 0.50,
+            ( 0.70 * diffR - 0.30 * diffL) * 0.50,
+            (-0.85 * diffL + 0.15 * diffR) * 0.50,
+            (-0.85 * diffR + 0.15 * diffL) * 0.50,
+            ( 0.60 * diffL + 0.40 * diffR) * 0.50,
+            (-0.60 * diffR - 0.40 * diffL) * 0.50
         };
 
         for (int l = 0; l < numFdnLines; ++l)
-            fdnPtrs[static_cast<size_t>(l)][fdnWritePos] = mixed[static_cast<size_t>(l)] + inputInj[static_cast<size_t>(l)];
+        {
+            const size_t idx = static_cast<size_t>(l);
+            const double fbSample = paired[idx] + mixBlend * (hadamard[idx] - paired[idx]);
+            fdnPtrs[idx][fdnWritePos] = fbSample + inputInj[idx];
+        }
 
         if (++fdnWritePos >= fdnBufferSize)
             fdnWritePos = 0;
 
-        // Orthogonal stereo tank tap readout
-        const double lateL = (lineOut[0] + lineOut[2] - lineOut[4] + lineOut[6] + 0.5 * (lineOut[1] - lineOut[5])) * 0.42;
-        const double lateR = (lineOut[1] - lineOut[3] + lineOut[5] + lineOut[7] + 0.5 * (lineOut[0] - lineOut[4])) * 0.42;
+        // Energy-calibrated orthogonal stereo tank tap readout + EMT 240 pickup dispersion
+        double lateL = (lineOut[0] + lineOut[2] - lineOut[4] + lineOut[6] + 0.5 * (lineOut[1] - lineOut[5])) * 0.65;
+        double lateR = (lineOut[1] - lineOut[3] + lineOut[5] + lineOut[7] + 0.5 * (lineOut[0] - lineOut[4])) * 0.65;
+        lateL = dispL2.process(dispL1.process(lateL));
+        lateR = dispR2.process(dispR1.process(lateR));
 
         double wetL = lateL + earlyL * erMix;
         double wetR = lateR + earlyR * erMix;
 
-        // 5. Wet Low Cut & High Cut
+        // 6. Wet Low Cut & High Cut
         if (useLowCut)
         {
             wetL = wetLowCut[0].process(wetL);
@@ -653,8 +801,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
             wetR = wetHighCut[1].process(wetR);
         }
 
-        // 6. DeepVerb Sidechain: Wet > 500 Hz ducks Wet <= 500 Hz
-        if (sidechainAmt > 0.0001)
+        // 7. DeepVerb Sidechain: Wet > 500 Hz ducks Wet <= 500 Hz with Attack, Release, Ducking
+        if (sidechainSens > 0.0001 && duckDepth > 0.0001)
         {
             double low500L = 0.0, high500L = 0.0;
             double low500R = 0.0, high500R = 0.0;
@@ -665,7 +813,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
             const double envCoef = (detector > scEnvelope) ? scAttackCoef : scReleaseCoef;
             scEnvelope += envCoef * (detector - scEnvelope);
 
-            const double duckGain = 1.0 / (1.0 + sidechainAmt * scEnvelope * 14.0);
+            const double sensDrive = 1.0 + sidechainSens * 44.0;
+            const double rawReduction = 1.0 / (1.0 + sensDrive * scEnvelope);
+            const double duckGain = std::clamp(1.0 - duckDepth * (1.0 - rawReduction), 0.03, 1.0);
+
             wetL = low500L * duckGain + high500L;
             wetR = low500R * duckGain + high500R;
         }
@@ -674,7 +825,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
             scEnvelope *= (1.0 - scReleaseCoef);
         }
 
-        // 7. DeepVerb Low Mono (0-200 Hz -> Mid) + Width above
+        // 8. DeepVerb Low Mono (0-200 Hz -> Mid) + Width above
         double subL = 0.0, upperL = wetL;
         double subR = 0.0, upperR = wetR;
         if (lowMonoBlend > 0.0)
@@ -692,8 +843,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
         const double finalWetL = subL + (upperMid + upperSide);
         const double finalWetR = subR + (upperMid - upperSide);
 
-        const double mixedL = drySampleL * dryMix + finalWetL * wetMix;
-        const double mixedR = drySampleR * dryMix + finalWetR * wetMix;
+        const double mixedL = (drySampleL * dryMix + finalWetL * wetMix) * masterVol;
+        const double mixedR = (drySampleR * dryMix + finalWetR * wetMix) * masterVol;
 
         if (numChannels > 1)
         {
@@ -718,7 +869,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
     erA = erB;
     widthA = widthB;
     sidechainA = sidechainB;
+    duckingA = duckingB;
     diffusionA = diffusionB;
+    volGainA = volGainB;
 }
 
 bool PluginProcessor::hasEditor() const
