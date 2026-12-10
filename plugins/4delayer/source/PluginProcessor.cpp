@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "BasePluginEditor.h"
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -38,22 +39,67 @@ PluginProcessor::PluginProcessor()
 {
     const auto freqRange = juce::NormalisableRange<float>(20.0f, 20000.0f, 0.0f, 0.25f);
 
+    const auto pctAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            return juce::String(juce::roundToInt(v * 100.0f)) + "%";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            const auto trimmed = text.trim();
+            if (trimmed.endsWithChar('%'))
+                return trimmed.dropLastCharacters(1).trim().getFloatValue() / 100.0f;
+            return trimmed.getFloatValue();
+        });
+
+    const auto freqAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            if (v >= 1000.0f)
+                return juce::String(v / 1000.0f, 1) + " kHz";
+            return juce::String(juce::roundToInt(v)) + " Hz";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            const auto trimmed = text.trim();
+            if (trimmed.endsWithIgnoreCase("kHz"))
+                return trimmed.dropLastCharacters(3).trim().getFloatValue() * 1000.0f;
+            return trimmed.getFloatValue();
+        });
+
     for (int t = 0; t < numTaps; ++t)
     {
         const auto idx = static_cast<size_t>(t);
         const auto num = juce::String(t + 1);
-        addParameter(volParams[idx] = new juce::AudioParameterFloat(
+
+        auto group = std::make_unique<juce::AudioProcessorParameterGroup>(
+            "delay" + num, "Delay " + num, "|");
+
+        auto vol = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vol" + num, 1), "Delay " + num + " Vol",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f));
-        addParameter(tactParams[idx] = new juce::AudioParameterChoice(
-            juce::ParameterID("tact" + num, 1), "Delay " + num + " Tact", kTactChoices, 6));
-        addParameter(lpParams[idx] = new juce::AudioParameterFloat(
-            juce::ParameterID("lp" + num, 1), "Delay " + num + " Lowpass", freqRange, 20000.0f));
-        addParameter(hpParams[idx] = new juce::AudioParameterFloat(
-            juce::ParameterID("hp" + num, 1), "Delay " + num + " Highpass", freqRange, 20.0f));
-        addParameter(fbParams[idx] = new juce::AudioParameterFloat(
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f, pctAttrs);
+        auto tact = std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID("tact" + num, 1), "Delay " + num + " Tact", kTactChoices, 6);
+        auto lp = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("lp" + num, 1), "Delay " + num + " Lowpass", freqRange, 20000.0f, freqAttrs);
+        auto hp = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("hp" + num, 1), "Delay " + num + " Highpass", freqRange, 20.0f, freqAttrs);
+        auto fb = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("fb" + num, 1), "Delay " + num + " Feedback",
-            juce::NormalisableRange<float>(0.0f, 0.95f, 0.0f), 0.0f));
+            juce::NormalisableRange<float>(0.0f, 0.95f, 0.0f), 0.0f, pctAttrs);
+
+        volParams[idx] = vol.get();
+        tactParams[idx] = tact.get();
+        lpParams[idx] = lp.get();
+        hpParams[idx] = hp.get();
+        fbParams[idx] = fb.get();
+
+        group->addChild(std::move(vol));
+        group->addChild(std::move(tact));
+        group->addChild(std::move(lp));
+        group->addChild(std::move(hp));
+        group->addChild(std::move(fb));
+        addParameterGroup(std::move(group));
     }
 
     resetDelayState();
@@ -380,7 +426,7 @@ bool PluginProcessor::hasEditor() const
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
 {
-    return new juce::GenericAudioProcessorEditor(*this);
+    return new BasePluginEditor(*this);
 }
 
 void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
