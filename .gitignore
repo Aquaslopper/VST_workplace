@@ -70,6 +70,10 @@ Testing/
 # VST and IDE artifacts
 _deps/
 *.vst3
+JuceLibraryCode/
+dist/
+pluginval/
+pluginval_Windows.zip
 .vs/
 .vscode/
 .DS_Store

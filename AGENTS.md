@@ -13,10 +13,10 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Prefer straightforward, standard C++ implementations over clever or complex patterns.
 
 ## 3. Real-Time Audio & CPU Performance (Zero CPU Hogs)
-- Treat the audio processing thread (`process()` / real-time audio thread) as strictly real-time safe.
+- Treat the audio processing thread (`processBlock()` / real-time audio thread) as strictly real-time safe.
 - Strictly forbid dynamic memory allocations (`new`, `malloc`, `std::vector::push_back`, `std::string`, etc.), locks/mutexes, file I/O, exceptions, or system calls inside the audio thread.
 - Avoid CPU-heavy DSP operations, unnecessary branching, and redundant per-sample calculations. Optimize for minimal CPU usage and zero latency where possible.
-- Pre-allocate all buffers, delay lines, and state variables during initialization (`initialize()` / `setupProcessing()` / `setActive()`).
+- Pre-allocate all buffers, delay lines, and state variables during initialization (`prepareToPlay()`).
 
 
 
