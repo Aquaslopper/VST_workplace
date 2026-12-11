@@ -70,6 +70,8 @@ private:
         double springVel = 0.0;
         double fmLag = 0.0;
         double fmAmp2 = 0.0;
+        double drivePk = 0.0;      // peak tracker that normalises the model input level
+        bool  driveInit = false;   // seeding the peak so the first samples are not over-driven
         double shapeDcX1 = 0.0;
         double shapeDcY1 = 0.0;
         double holdSample = 0.0;
@@ -101,6 +103,8 @@ private:
             springVel = 0.0;
             fmLag = 0.0;
             fmAmp2 = 0.0;
+            drivePk = 0.0;
+            driveInit = false;
             shapeDcX1 = 0.0;
             shapeDcY1 = 0.0;
             holdSample = 0.0;

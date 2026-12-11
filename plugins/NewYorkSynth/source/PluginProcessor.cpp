@@ -96,32 +96,67 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     // the only limiter in the plugin is Gain Red at the end of the chain.
     if (d <= 0.0005 && s <= 0.0005)
     {
+        drivePk = 0.0;        // re-seed on the next active block
+        driveInit = false;
         prevIn = x;
         jaHPrev = 0.0;
         return x;
     }
 
+    // Drive the circuit at a usable level no matter where the oscillator Level knob is set.
+    // Previously every model's saturation threshold was absolute, so a low oscillator Level
+    // (or a quiet note) turned "Tube"/"Amp" into a linear boost and "Tape" into a filter:
+    // the knobs were really level-dependent EQ, not distortion. The distortion now sees a
+    // normalised signal and the exact gain is given back at the output, so the *texture*
+    // changes while the oscillator Level still controls how loud the result is.
+    // Peak follower with a long release: the circuit is always driven from a healthy level, so
+    // a quiet oscillator Level still produces distortion instead of a linear boost. Release is
+    // slow (~350 ms) so the gain does not pump with the waveform; the exact gain is undone at
+    // the output, so the oscillator Level still sets the loudness.
+    const double pkAbs = std::abs(x);
+    if (! driveInit && pkAbs > 1.0e-9)
+    {
+        drivePk = pkAbs;
+        driveInit = true;
+    }
+    const double pkAtt = 1.0 - std::exp(-1.0 / (0.004 * std::max(1.0, sampleRate)));
+    const double pkRel = 1.0 - std::exp(-1.0 / (0.350 * std::max(1.0, sampleRate)));
+    drivePk += ((pkAbs > drivePk) ? pkAtt : pkRel) * (pkAbs - drivePk);
+    const double normIn = 0.40 / std::max(drivePk, 1.0e-6);
+    const double preIn = std::clamp(x * normIn, -8.0, 8.0);
+
     // Input coupling capacitor HPF (~280 Hz) + supply sag envelope
     const double preR = 1.0 - std::exp(-kTwoPi * std::min(280.0, 0.35 * sampleRate) / sampleRate);
-    const double preHp = x - preHpX1 + (1.0 - preR) * preHpY1;
-    preHpX1 = x;
+    const double preHp = preIn - preHpX1 + (1.0 - preR) * preHpY1;
+    preHpX1 = preIn;
     preHpY1 = preHp;
 
     const double sagAtt = 1.0 - std::exp(-1.0 / (0.012 * sampleRate));
     const double sagRel = 1.0 - std::exp(-1.0 / (0.090 * sampleRate));
-    const double absX = std::abs(x);
+    const double absX = std::abs(preIn);
     envSag += ((absX > envSag) ? sagAtt : sagRel) * (absX - envSag);
 
-    double shaped = x;
+    // Every model below is written against preIn (normalised); the rest of the chain gets
+    // the level back through unNorm before the wet/dry blend.
+    double shaped = preIn;
 
     switch (type)
     {
         case 0: // Tube: Two-stage Class-A 12AX7 triode with Miller RC + grid conduction bias excursion
         {
+            // Real tube saturation depends on how hard the stage is *driven*, so Drive scales the
+            // input into the triode. Before this the model only worked when the oscillator was
+            // already hot: at a low oscillator level an "amp" turned into a linear boost
+            // (measured: 2 % THD and +18 dB of gain at -40 dBFS input), which reads as "Tube
+            // does nothing but change dB". Drive still raises the operating point, it is just no
+            // longer the only thing that does.
+            const double inDrive = preIn * (1.0 + dEff * 6.0);
+            const double preHpD = preHp;   // preHp is the input HPF (~280 Hz), already scaled with preIn
+
             const double millerFc = std::min(1250.0 - dEff * 450.0, 0.42 * sampleRate);
             const double millerC = 1.0 - std::exp(-kTwoPi * millerFc / sampleRate);
-            lpState += millerC * ((0.40 * x + 0.60 * preHp) - lpState);
-            const double gridIn1 = (1.0 - 0.80 * dEff) * x + (0.80 * dEff) * lpState;
+            lpState += millerC * ((0.40 * inDrive + 0.60 * preHpD) - lpState);
+            const double gridIn1 = (1.0 - 0.80 * dEff) * inDrive + (0.80 * dEff) * lpState;
 
             // Grid current charges coupling cap negative -> dynamic duty-cycle shift & even harmonics
             const double g1 = 1.2 + dEff * 2.8;
@@ -155,82 +190,67 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
                 ? (vg2 / (1.0 + 0.25 * vg2) + 0.15 * vg2)
                 : (-0.65 * (1.0 - std::exp(std::max(-12.0, vg2 * 1.40 / 0.65))) + 0.12 * vg2);
 
-            shaped = -s2 * (2.10 + 0.75 * dEff);
+            shaped = -s2 * (2.10 + 0.75 * dEff) / (1.0 + dEff * 6.0);
             break;
         }
 
-        case 1: // Tape: Record Pre-Emphasis -> Jiles-Atherton Hysteresis -> Slew Saturation -> Head Bump
+        case 1: // Tape: record drive -> magnetic memory (compression) -> head bump -> HF loss
         {
-            const double preC = 1.0 - std::exp(-kTwoPi * std::min(1200.0, 0.42 * sampleRate) / sampleRate);
-            lpState += preC * (x - lpState);
-            const double xRec = x + (0.45 + 1.25 * dEff) * (x - lpState);
+            // The previous version was not tape at all: its Jiles-Atherton "hysteresis" reset H to
+            // the input every sample (so M followed H with no memory), and the slew limiter that
+            // did the shaping was a hard 360 Hz filter at 44.1 kHz. Net sound: a muffled volume
+            // trim (measured 12-19 % THD at every setting, and -12 dB at a normal oscillator
+            // level). A tape machine's character comes from its *memory* compressing the signal
+            // while the record head drives the tape, plus the replay head bump; there is no
+            // brickwall filter in a good machine.
+            const double driven = preIn * (1.0 + dEff * 14.0);
 
-            // Jiles-Atherton magnetic hysteresis (4x RK2 substeps)
-            const double hTarget = xRec * (0.95 + dEff * 3.0) + b * 0.75 + 0.18 * dEff;
-            const double dHTotal = hTarget - jaHPrev;
+            // Magnetic memory: fast-attack / slow-release envelope, asymmetric like a real
+            // machine, riding the gain down while the tape is charged.
+            const double absD = std::abs(driven);
+            const double att = 1.0 - std::exp(-1.0 / (0.002 * sampleRate));
+            const double rel = 1.0 - std::exp(-1.0 / (0.120 * sampleRate));
+            envSag += ((absD > envSag) ? att : rel) * (absD - envSag);
+            // compress against the *unpushed* reference, so the makeup is level-independent
+            const double rider = (1.0 + envSag * 3.0 * dEff) / (1.0 + envSag * (1.5 + 2.5 * dEff));
 
-            constexpr double a = 0.65;
-            constexpr double alpha = 0.10;
-            const double c = 0.14 + 0.18 * std::max(0.0, b);
-            const double k = 0.55 + 0.65 * std::max(0.0, -b) + 0.45 * dEff;
+            // Soft magnetic saturation (tanh), with the tape's own lag keeping the loop alive.
+            jaM += 0.35 * (std::tanh(driven * (1.0 + dEff * 1.2)) - jaM);
+            const double body = jaM * rider;
 
-            constexpr int substeps = 4;
-            const double dH = dHTotal / substeps;
-            const double delta = (dH >= 0.0) ? 1.0 : -1.0;
-            double H = jaHPrev;
-
-            for (int sStep = 0; sStep < substeps; ++sStep)
-            {
-                auto deriv = [&](double hVal, double mVal) noexcept
-                {
-                    const double he = hVal + alpha * mVal;
-                    const double mAn = langevin(he / a);
-                    const double dmAn = dLangevin(he / a) / a;
-                    const double diff = mAn - mVal;
-                    const double deltaM = ((delta * diff) > 0.0) ? 1.0 : 0.0;
-                    const double rawDenom = k * delta - alpha * diff;
-                    const double denom = (delta > 0.0) ? std::max(0.05, rawDenom) : std::min(-0.05, rawDenom);
-                    const double dMirr = deltaM * (1.0 - c) * diff / denom;
-                    const double res = (dMirr + c * dmAn) / (1.0 + c - alpha * dMirr);
-                    return std::clamp(res, 0.0, 2.5);
-                };
-
-                const double k1 = deriv(H, jaM) * dH;
-                const double k2 = deriv(H + 0.5 * dH, std::clamp(jaM + 0.5 * k1, -1.8, 1.8)) * dH;
-                H += dH;
-                jaM = std::clamp(jaM + k2, -1.8, 1.8);
-            }
-            jaHPrev = hTarget;
-
-            // Magnetic flux self-erasure / slew saturation (preserves transient punch)
-            const double maxSlew = (0.40 - 0.28 * dEff) * (44100.0 / sampleRate);
-            slewM += std::clamp(jaM - slewM, -maxSlew, maxSlew);
-
-            // Resonant ~115 Hz head bump + un-limited magnetic oxide harmonic push
-            const double g = std::tan(kPi * std::min(115.0, 0.35 * sampleRate) / sampleRate);
-            constexpr double kBump = 0.72;
+            // Replay head: 110 Hz bump (the classic tape bump) + gentle HF loss, back to unity.
+            const double lpC = 1.0 - std::exp(-kTwoPi * std::min(9500.0, 0.42 * sampleRate) / sampleRate);
+            cabLp += lpC * (body - cabLp);
+            const double g = std::tan(kPi * std::min(110.0, 0.35 * sampleRate) / sampleRate);
+            constexpr double kBump = 0.70;
             const double a1 = 1.0 / (1.0 + g * (g + kBump));
             const double a2 = g * a1;
             const double a3 = g * a2;
-            const double v3 = slewM - svfIc2;
+            const double v3 = cabLp - svfIc2;
             const double bumpBp = a1 * svfIc1 + a2 * v3;
             const double bumpLp = svfIc2 + a2 * svfIc1 + a3 * v3;
             svfIc1 = 2.0 * bumpBp - svfIc1;
             svfIc2 = 2.0 * bumpLp - svfIc2;
 
-            const double tapeWarm = 0.75 * std::sin(slewM * (0.9 + 0.55 * dEff)) + 0.45 * slewM + 0.35 * dEff * slewM * slewM;
-            shaped = (tapeWarm + (0.30 + 0.35 * dEff) * bumpBp) * (1.0 + 0.25 * dEff);
+            // input normalisation is removed at the end of the stage, so tape only undoes its
+            // own record push: Drive raises the level into the tape, the replay level stays unity
+            // Unity replay level: Drive changes how hard the tape is hit, not how loud it plays.
+            shaped = (cabLp + 0.45 * bumpBp) * 1.15;
             break;
         }
 
-        case 2: // Mech: steep coupling droop + pre-gain deadzone gate + edge-struck gear/spring chatter
+        case 2: // Mech: gear/spring rattle -> crossover deadzone -> edge-triggered chatter
         {
-            const double sloped = 0.25 * x + 0.75 * preHp;
-            const double edge = std::min(3.5, std::abs(x - prevIn));
+            // The deadzone used to be absolute (0.10..0.92), so below that level "Mech" passed
+            // the signal untouched (measured: 0.2 % THD, +14..+18 dB of nothing) — the exact
+            // "does nothing" complaint. A real mechanical stage still rattles quietly: the floor
+            // is now relative to the (normalised) drive, and the edge detector sees preIn.
+            const double sloped = 0.25 * preIn + 0.75 * preHp;
+            const double edge = std::min(3.5, std::abs(preIn - prevIn));
 
             // Damped physical spring/gear resonator struck by waveform transitions
             const double omega = kTwoPi * std::min(360.0 + dEff * 880.0, 0.35 * sampleRate) / sampleRate;
-            springVel += edge * omega * (0.45 + 0.90 * dEff) * (x >= prevIn ? 1.0 : -1.0);
+            springVel += edge * omega * (0.45 + 0.90 * dEff) * (preIn >= prevIn ? 1.0 : -1.0);
             springVel -= omega * omega * springPos;
             springVel *= std::clamp(1.0 - (45.0 + (1.0 - dEff) * 140.0) / sampleRate, 0.75, 0.9995);
             springPos = std::clamp(springPos + springVel, -3.5, 3.5);
@@ -240,7 +260,10 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
                 rattlePhase -= 1.0;
             const double am = 0.65 + 0.35 * std::sin(kTwoPi * rattlePhase);
 
-            const double thresh = 0.10 + dEff * 0.82;
+            // Relative deadzone, capped: it must always bite into the waveform, but a deadzone
+            // wider than the signal leaves nothing to distort (measured: Mech fell to 1.4 % THD
+            // at full Drive, quieter and cleaner the harder it was pushed).
+            const double thresh = 0.03 + dEff * 0.17;
             const double biased = sloped + b * 0.55;
             double dz = 0.0;
             if (biased > thresh)
@@ -248,26 +271,21 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             else if (biased < -thresh)
                 dz = biased + thresh;
 
-            const double gain = 1.0 + dEff * 8.0;
-            shaped = (dz * gain * am) + springPos * (0.55 + 0.85 * dEff);
+            // The struck spring keeps ringing: excite it harder with Drive so the chattern does
+            // not die out while the deadzone is widest.
+            const double gain = 1.0 + dEff * 2.2;
+            shaped = (dz * gain * am) + springPos * (0.55 + 1.30 * dEff);
             break;
         }
 
         case 3: // Amp: Cascaded 12AX7 Triodes + Interstage FMV Tone Stack + 900 Hz Mid-Push + 4x12 Cab
         {
             const double ampHpR = 1.0 - std::exp(-kTwoPi * std::min(150.0, 0.35 * sampleRate) / sampleRate);
-            const double ampIn = x - c2X1 + (1.0 - ampHpR) * c2Y1;
-            c2X1 = x;
+            const double ampIn = preIn - c2X1 + (1.0 - ampHpR) * c2Y1;
+            c2X1 = preIn;
             c2Y1 = ampIn;
 
-            // Level compensators measured against input peak: the two cascaded 12AX7 stages put
-            // +8 dB on quiet signals and -10 dB on loud ones at the same knob. The compensation is
-            // flat inside the model (it never changes the stage's operating point, so the
-            // distortion character is untouched); the static table below only handles the rest.
-            const double inPk = std::max(std::abs(x), 1.0e-6);
-            const double ampCompG1 = 1.0 / std::min(4.0, 1.0 + 5.5 * inPk * inPk * 2.0);
-            const double ampCompOut = 1.0 + 6.0 * (1.0 / (1.0 + 1.0 / std::max(0.004, 4.0 * inPk)));
-            const double g1 = (1.4 + dEff * 5.5) * ampCompG1;
+            const double g1 = 1.4 + dEff * 5.5;
             const double v1 = ampIn * g1 + b * 0.70 - envSag * 0.28 * dEff;
             const double s1 = (v1 >= 0.0) ? (v1 / (1.0 + 0.55 * v1) + 0.12 * v1) : (std::tanh(v1 * 1.1) + 0.10 * v1);
 
@@ -301,7 +319,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             const double cabMidC = 1.0 - std::exp(-kTwoPi * std::min(1250.0, 0.42 * sampleRate) / sampleRate);
             cabLp += cabC * (s2 - cabLp);
             cabMid += cabMidC * (cabLp - cabMid);
-            shaped = (0.78 * cabLp + (0.50 + 0.50 * dEff) * (cabLp - cabMid)) * (1.35 + 0.40 * dEff) * ampCompOut;
+            shaped = (0.78 * cabLp + (0.50 + 0.50 * dEff) * (cabLp - cabMid)) * (1.35 + 0.40 * dEff);
             break;
         }
 
@@ -311,7 +329,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             // the model used to be +10 dB on quiet signals and -9 dB on a full-level chord.
             // Scaling the input into it (and its output) keeps the fold texture while the level
             // tracks the player. Fold count still rises with Drive.
-            const double sloped = 0.65 * x + 0.35 * preHp;
+            const double sloped = 0.65 * preIn + 0.35 * preHp;
             const double foldGain = 1.0 + dEff * 24.0;
             const double norm = 1.0 / (1.0 + 1.6 * std::abs(sloped));
             const double v = (sloped * foldGain * norm) + b * 2.2;
@@ -328,11 +346,13 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             // full-swing operator and re-applies the tracked level, so the growl tracks the
             // performance: unity at Drive 0, denser as Drive rises, never a hole.
             const double depthRamp = std::min(1.0, dEff * 10.0);
-            const double env = std::sqrt(std::max(fmAmp2, 1.0e-12));
-            const double norm = 1.0 / std::max(env, 1.0e-3);
+            // preIn is already at the circuit's working level (the top of this function normalises
+            // it), so the PM index works directly off it: no second normalisation, otherwise the
+            // model's level swings 29 dB between a loud and a quiet note.
             const double pmIndex = 0.318 + dEff * 5.7;   // 0.318 = unity small-signal slope (1/pi)
-            const double mod = std::sin(kPi * pmIndex * (x * norm + 0.55 * dEff * fmLag * norm));
-            shaped = x + depthRamp * (mod * env * 1.414 - x);
+            const double mod = std::sin(kPi * pmIndex * (preIn + 0.55 * dEff * fmLag));
+            const double swing = std::min(4.0, 1.0 / std::max(std::abs(preIn), 1.0e-3));
+            shaped = preIn + depthRamp * (mod * std::min(swing, 1.0 + dEff * 3.0) - preIn);
             break;
         }
 
@@ -348,8 +368,11 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
                 // signal's sign/sub-step, not a rounded-down zero (it used to fade to silence).
                 // A bit crusher that mutes quiet material at full crush is correct; it must not
                 // mute a normal-level note, which 1.5 levels did below -14 dBFS input.
-                const double levels = 1.25 + (1.0 - dEff) * 22.0;
-                const double biased = x + b * 0.65;
+                // The crusher works on the (normalised) signal, so the step count is chosen to
+                // stay below full scale at every Drive: it used to round quiet input straight to
+                // zero at mid Drive, which read as "Bit sometimes does nothing".
+                const double levels = 2.0 + (1.0 - dEff) * 30.0;
+                const double biased = preIn + b * 0.65;
                 const double rect = biased + std::abs(b) * 0.55 * (std::abs(biased) - biased);
                 holdSample = std::round(rect * levels) / levels;
             }
@@ -358,7 +381,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
         }
     }
 
-    prevIn = x;
+    prevIn = preIn;   // normalised, so the models' edge detectors compare like with like
 
     // Every circuit model above is deliberately asymmetric (grid conduction, hysteresis, diode
     // rectification, wavefold offset), so each one carries its own DC/bias. DC is not level:
@@ -369,28 +392,31 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     shapeDcX1 = shaped;
     shapeDcY1 = shapedAc;
 
-    // Output calibration: the seven circuits deliver wildly different gain for the same knobs
-    // (measured at -16 dBFS: Tube +6..+18 dB, Tape -7..+7 dB, Mech -13..-9 dB, Amp -1..+24 dB,
-    // Fold +6..+17 dB, FM +4..+17 dB). Without this, Drive is really a mode-dependent volume
-    // knob and any patch with Tape/Mech in it vanishes. These are static trims measured from
-    // the circuits below at five points of Drive, interpolated per sample; the nonlinear
-    // character of every model is untouched, and there is no clamp, compression or limiting
-    // here — Gain Red remains the single limiter at the end of the chain.
+    // Undo the input normalisation so the oscillator Level knob still sets how loud this
+    // oscillator is. The distortion already happened at the normalised level above.
+    const double unNorm = 1.0 / normIn;
+
+    // Output calibration: seven different circuits will always have different gain for the same
+    // knobs (Amp at +30 dB, Tape at -13 dB before this), which turns Drive into a mode-dependent
+    // volume knob and makes patches vanish or clip depending on the model. These are static
+    // trims measured from the models below, interpolated over Drive. They are level-only:
+    // the harmonic character of every model is untouched, and there is no clamp, compression
+    // or limiting here. Gain Red remains the single limiter at the end of the chain.
     static constexpr double kTrimDb[7][5] = {
-        { -5.17, -12.45, -15.42, -16.03, -15.49 }, // Tube
-        { +2.75,  +6.15,  +1.10,  -3.44,  -7.01 }, // Tape
-        { +0.15,  +7.86,  +8.69,  +7.30,  +5.88 }, // Mech
-        { -2.33, -15.63, -23.21, -27.14, -29.96 }, // Amp
-        { -4.19,  -9.12, -12.03, -11.98, -13.33 }, // Fold
-        { -0.60,  -1.40,  -2.00,  -2.20,  -2.20 }, // FM
-        { +0.00,  +0.00,  +0.00,  +0.00,  +0.00 }, // Bit
+        { -2.38,  -5.33,  -5.23,  -4.69,  -4.55 }, // Tube
+        { -0.96,  -4.85,  -7.81,  -9.27, -10.21 }, // Tape
+        { +2.03,  +4.12,  +8.70, +10.36,  +7.98 }, // Mech
+        { +2.24,  -6.31, -11.91, -14.75, -17.30 }, // Amp
+        { -3.87,  -7.98,  -8.18,  -5.57,  -8.81 }, // Fold
+        { -4.79, -12.44, -15.73, -17.01, -18.36 }, // FM
+        { -0.01,  +0.07,  -0.07,  -0.40,  -0.72 }, // Bit
     };
     const int mode = (type >= 0 && type <= 6) ? type : 6;
     const double trimPos = std::clamp(dEff, 0.0, 1.0) * 4.0;
     const int trimIdx = std::min(3, static_cast<int>(trimPos));
     const double trimFrac = trimPos - trimIdx;
     const double trimDb = kTrimDb[mode][trimIdx] + trimFrac * (kTrimDb[mode][trimIdx + 1] - kTrimDb[mode][trimIdx]);
-    const double shapedCal = shapedAc * std::pow(10.0, trimDb / 20.0);
+    const double shapedCal = shapedAc * unNorm * std::pow(10.0, trimDb / 20.0);
 
     // Wet mix: Drive opens the mix (as it always did), Saturation adds its own wet amount.
     const double blend = std::clamp(d * 3.5 + s * 1.5, 0.0, 1.0);
@@ -756,7 +782,7 @@ PluginProcessor::PluginProcessor()
 
         auto lfoRate = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("lfo_rate", 1), "LFO Rate",
-            juce::NormalisableRange<float>(0.05f, 25.0f, 0.0f, 0.35f), 2.4f, lfoFreqAttrs);
+            juce::NormalisableRange<float>(0.0f, 25.0f, 0.0f, 0.35f), 2.4f, lfoFreqAttrs);
         auto lfoWarp = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("lfo_warp", 1), "LFO Warp",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.15f, pctAttrs);
@@ -816,9 +842,12 @@ PluginProcessor::PluginProcessor()
         auto nyParallel = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("ny_parallel", 1), "NY Parallel",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.35f, pctAttrs);
+        // Gain Red is the plugin's only limiter and it is ON by default: new patches should not
+        // be able to blow the DAW's input. 0.0 dB = bypass (for people who limit in the mixer);
+        // the default -1.0 dB is the safety catch. There is no hidden clamp anywhere else.
         auto gainRed = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("gain_red", 1), "Gain Red",
-            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, gainRedAttrs);
+            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 1.0f, gainRedAttrs);
         auto vol = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("out_vol", 1), "Vol",
             juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, dbAttrs);
@@ -1281,7 +1310,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double fltDrive = fltDriveA + (fltDriveB - fltDriveA) * ramp;
         const double keyTrk = keyTrkA + (keyTrkB - keyTrkA) * ramp;
         const double sustainLvl = sustainA + (sustainB - sustainA) * ramp;
-        const double lfoInc = (lfoRateA + (lfoRateB - lfoRateA) * ramp) / currentSampleRate;
+        const double lfoRate = lfoRateA + (lfoRateB - lfoRateA) * ramp;
+        // LFO Rate 0 = fully off: hold a static neutral value so the note is a plain ADSR note.
+        const double lfoInc = (lfoRate > 0.0005) ? lfoRate / currentSampleRate : 0.0;
         const double lfoWarp = lfoWarpA + (lfoWarpB - lfoWarpA) * ramp;
         const double lfoToPitch = lfoToPitchA + (lfoToPitchB - lfoToPitchA) * ramp;
         const double lfoToCutoff = lfoToCutoffA + (lfoToCutoffB - lfoToCutoffA) * ramp;
@@ -1304,6 +1335,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                                 + lfoWarp * 0.35 * std::sin(3.0 * lfoTheta + lfoWarp * 1.5 * std::sin(lfoTheta));
             lfoVal = warped / (1.0 + lfoWarp * 0.28);
         }
+        // LFO off = 0 (not a static 0.05 Hz sine swinging the filter/pitch forever).
+        lfoVal = (lfoRate > 0.0005) ? lfoVal : 0.0;
 
         const double lfoModDepth = 1.0 + modWheel * 1.5;
         const double lfoPitchSemis = lfoVal * lfoToPitch * 6.0 * lfoModDepth;
@@ -1598,13 +1631,28 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             nyHighState.fill(0.0);
         }
 
-        // THE ONLY LIMITER: Stereo-linked transparent brickwall peak limiter after NY mix, before Vol
-        // At 0.0 dB (gainRed < 0.05), the limiter is completely OFF/bypassed so the synth can clip freely.
-        // Turning Gain Red below 0.0 dB (-0.1 dB .. -24.0 dB) engages limiting at that ceiling (0 ms attack, 80 ms release).
+        // Final DC blocker (~5 Hz, stereo): the osc stack itself is asymmetric (a saw plus its
+        // own octave starts phase-locked on every note), and no speaker should ever see offset.
+        // 5 Hz is far below anything this synth produces, so it is an offset killer, not a filter.
+        const double outDcR = 1.0 - std::exp(-kTwoPi * 5.0 / currentSampleRate);
+        const double dcL = outSampleL - outDcX1[0] + (1.0 - outDcR) * outDcY1[0];
+        outDcX1[0] = outSampleL;
+        outDcY1[0] = dcL;
+        const double dcR = outSampleR - outDcX1[1] + (1.0 - outDcR) * outDcY1[1];
+        outDcX1[1] = outSampleR;
+        outDcY1[1] = dcR;
+
+        // Output Gain (Vol) then Gain Red, which is the LAST stage before the DAW (NaN/Inf safety only)
+        double finalL = std::isfinite(dcL) ? (dcL * masterVol) : 0.0;
+        double finalR = std::isfinite(dcR) ? (dcR * masterVol) : 0.0;
+
+        // Gain Red runs after Vol on purpose: before this it protected the *internal* level and a
+        // positive Vol could still slam the DAW input. At 0.0 dB it is a true bypass (no clamp);
+        // above 0 dB it limits at -gainRed dBFS with an instant attack and 80 ms release.
         double targetGrDb = 0.0;
         if (gainRed >= 0.05)
         {
-            const double outPeak = std::max(std::abs(outSampleL), std::abs(outSampleR));
+            const double outPeak = std::max(std::abs(finalL), std::abs(finalR));
             const double ceilingLin = std::pow(10.0, -gainRed / 20.0);
             targetGrDb = (outPeak > ceilingLin) ? (20.0 * std::log10(outPeak / ceilingLin)) : 0.0;
         }
@@ -1617,24 +1665,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         if (limiterGrDb > 0.0)
         {
             const double limGain = std::pow(10.0, -limiterGrDb / 20.0);
-            outSampleL *= limGain;
-            outSampleR *= limGain;
+            finalL *= limGain;
+            finalR *= limGain;
         }
-
-        // Final DC blocker (~5 Hz, stereo): the osc stack itself is asymmetric (a saw plus its
-        // own octave starts phase-locked on every note), and no speaker should ever see offset.
-        // 5 Hz is far below anything this synth produces, so it is an offset killer, not a filter.
-        const double outDcR = 1.0 - std::exp(-kTwoPi * 5.0 / currentSampleRate);
-        const double dcL = outSampleL - outDcX1[0] + (1.0 - outDcR) * outDcY1[0];
-        outDcX1[0] = outSampleL;
-        outDcY1[0] = dcL;
-        const double dcR = outSampleR - outDcX1[1] + (1.0 - outDcR) * outDcY1[1];
-        outDcX1[1] = outSampleR;
-        outDcY1[1] = dcR;
-
-        // Output Gain (Vol) straight to the DAW (NaN/Inf safety only)
-        const double finalL = std::isfinite(dcL) ? (dcL * masterVol) : 0.0;
-        const double finalR = std::isfinite(dcR) ? (dcR * masterVol) : 0.0;
 
         if (numOutChannels > 1)
         {

@@ -62,15 +62,37 @@ def read_wav(path):
     raise RuntimeError("no data chunk")
 
 
+MIN_NOTE_HZ = 220.0   # the harness plays a single A3 (measured from the render, not assumed)
+
+
+def harmonic_distortion(x, sr, f0):
+    """Total harmonic energy (2nd..16th) as a percentage of total energy. This is the only honest
+    way to test a distortion stage whose level is deliberately normalised: Drive must move the
+    *waveform*, not the loudness, so an RMS check can never see it."""
+    import math
+    n = len(x)
+    def mag(h):
+        re_ = im = 0.0
+        w = 2.0 * math.pi * h * f0 / sr
+        for i, v in enumerate(x):
+            re_ += v * math.cos(w * i)
+            im += v * math.sin(w * i)
+        return 2.0 * math.sqrt(re_ * re_ + im * im) / n
+    harm = sum(mag(h) ** 2 for h in range(2, 17)) ** 0.5
+    total = (sum(v * v for v in x) / n) ** 0.5
+    return 100.0 * harm / total if total > 1e-12 else 0.0
+
+
 def stats(x):
     n = len(x)
     peak = max(abs(v) for v in x)
+    raw_peak = max(abs(v / 32768.0) for v in x)
     dc = sum(x) / n
     rms = (sum(v * v for v in x) / n) ** 0.5
     clipped = sum(1 for v in x if abs(v) >= 0.999)
     crest = 20.0 * __import__("math").log10(peak / rms) if rms > 0 else 0.0
     db = lambda v: 20.0 * __import__("math").log10(v) if v > 1e-12 else -240.0
-    return {"peak": db(peak), "rms": db(rms), "dc": db(abs(dc)), "crest": crest, "clip": clipped}
+    return {"peak": db(peak), "raw_peak": raw_peak, "rms": db(rms), "dc": db(abs(dc)), "crest": crest, "clip": clipped}
 
 # ----------------------------------------------------------------------------- harness build
 HARNESS = r'''
@@ -94,7 +116,7 @@ struct Params
     double attackMs = 8.0, decayMs = 320.0, sustain = 0.72, releaseMs = 260.0;
     double lfoRate = 2.4, lfoWarp = 0.15, lfoToPitch = 0.0, lfoToCutoff = 0.18;
     int busFlavor = 0;
-    double busDrive = 0.45, nyParallel = 0.35, gainRed = 0.0, volDb = 0.0, spread = 0.40, glideMs = 0.0;
+    double busDrive = 0.45, nyParallel = 0.35, gainRed = 1.0, volDb = 0.0, spread = 0.40, glideMs = 0.0;
     int oscWave[3] = { 2, 4, 2 };
     double oscPitchSemi[3] = { 0.0, 0.0, -12.0 };
     double oscLevel[3] = { 0.85, 0.60, 0.55 };
@@ -104,6 +126,7 @@ struct Params
     double oscBias[3] = { 0.0, 0.0, 0.0 };
 };
 static Params P;
+static double rawPeak = 0.0;   // honest pre-clip peak (the DAW sees this)
 
 static void writeWav(const char* path, const std::vector<double>& L, const std::vector<double>& R, int sr)
 {
@@ -122,12 +145,15 @@ static void writeWav(const char* path, const std::vector<double>& L, const std::
         for (int c = 0; c < 2; ++c)
         {
             double v = c == 0 ? L[i] : R[i];
+            // report the honest pre-clip peak: the DAW sees the overshoot, the WAV cannot
+            if (std::abs(v) > rawPeak) rawPeak = std::abs(v);
             v = std::clamp(v, -1.0, 1.0);
             const int32_t s = (int32_t)std::lround(v * 8388607.0);
             const unsigned char b[3] = { (unsigned char)(s & 0xFF), (unsigned char)((s >> 8) & 0xFF), (unsigned char)((s >> 16) & 0xFF) };
             std::fwrite(b, 1, 3, f);
         }
     std::fclose(f);
+    std::printf("rawpeak %.6f\n", rawPeak);
 }
 
 // voices / buses / helpers are provided by the .body include
@@ -167,6 +193,12 @@ int main(int argc, char** argv)
                 else if (k.size() == 9 && k.rfind("oscDrive", 0) == 0) P.oscDrive[k[8] - '0'] = v;
                 else if (k.size() == 7 && k.rfind("oscSat", 0) == 0)   P.oscSat[k[6] - '0'] = v;
                 else if (k.size() == 8 && k.rfind("oscWave", 0) == 0)  P.oscWave[k[7] - '0'] = (int)v;
+                else if (k == "oscLevel0") P.oscLevel[0] = v;
+                else if (k == "oscLevel1") P.oscLevel[1] = v;
+                else if (k == "oscLevel2") P.oscLevel[2] = v;
+                else if (k == "oscPitch0") P.oscPitchSemi[0] = v;
+                else if (k == "oscPitch1") P.oscPitchSemi[1] = v;
+                else if (k == "oscPitch2") P.oscPitchSemi[2] = v;
                 else if (k == "oscType0") P.oscDistType[0] = (int)v;
                 else if (k == "oscType1") P.oscDistType[1] = (int)v;
                 else if (k == "oscType2") P.oscDistType[2] = (int)v;
@@ -258,7 +290,8 @@ static void render(const char* outPath, double sr, double seconds, int notes)
                 if (v.active && v.envStage != Voice::EnvStage::release)
                 { v.envStage = Voice::EnvStage::release; v.envReleaseStart = v.envLevel; v.envReleasePos = 0.0; }
 
-        lfoPhase += P.lfoRate / sr;
+        const bool lfoOn = P.lfoRate > 0.0005;
+        lfoPhase += (lfoOn ? P.lfoRate : 0.0) / sr;
         if (lfoPhase >= 1.0) lfoPhase -= 1.0;
         const double lfoTheta = 6.283185307179586 * lfoPhase;
         double lfoVal = std::sin(lfoTheta);
@@ -268,6 +301,7 @@ static void render(const char* outPath, double sr, double seconds, int notes)
                                 + P.lfoWarp * 0.35 * std::sin(3.0 * lfoTheta + P.lfoWarp * 1.5 * std::sin(lfoTheta));
             lfoVal = warped / (1.0 + P.lfoWarp * 0.28);
         }
+        if (! lfoOn) lfoVal = 0.0;
         const double lfoPitchSemis = lfoVal * P.lfoToPitch * 6.0;
         const double lfoCutOctaves = lfoVal * P.lfoToCutoff * 3.5;
 
@@ -428,10 +462,20 @@ static void render(const char* outPath, double sr, double seconds, int notes)
             outSampleR = sumR * dryWeight + nyWeight * texR;
         }
 
+        const double outDcR = 1.0 - std::exp(-6.283185307179586 * 5.0 / sr);
+        const double dcL = outSampleL - outDcX1[0] + (1.0 - outDcR) * outDcY1[0];
+        outDcX1[0] = outSampleL; outDcY1[0] = dcL;
+        const double dcR = outSampleR - outDcX1[1] + (1.0 - outDcR) * outDcY1[1];
+        outDcX1[1] = outSampleR; outDcY1[1] = dcR;
+        const double masterVol = std::pow(10.0, P.volDb / 20.0);
+        double finalL = std::isfinite(dcL) ? dcL * masterVol : 0.0;
+        double finalR = std::isfinite(dcR) ? dcR * masterVol : 0.0;
+
+        // Gain Red: the LAST stage (after Vol), 0.0 dB = true bypass
         double targetGrDb = 0.0;
         if (P.gainRed >= 0.05)
         {
-            const double outPeak = std::max(std::abs(outSampleL), std::abs(outSampleR));
+            const double outPeak = std::max(std::abs(finalL), std::abs(finalR));
             const double ceilingLin = std::pow(10.0, -P.gainRed / 20.0);
             targetGrDb = (outPeak > ceilingLin) ? (20.0 * std::log10(outPeak / ceilingLin)) : 0.0;
         }
@@ -440,16 +484,10 @@ static void render(const char* outPath, double sr, double seconds, int notes)
         if (limiterGrDb > 0.0)
         {
             const double limGain = std::pow(10.0, -limiterGrDb / 20.0);
-            outSampleL *= limGain; outSampleR *= limGain;
+            finalL *= limGain; finalR *= limGain;
         }
-        const double outDcR = 1.0 - std::exp(-6.283185307179586 * 5.0 / sr);
-        const double dcL = outSampleL - outDcX1[0] + (1.0 - outDcR) * outDcY1[0];
-        outDcX1[0] = outSampleL; outDcY1[0] = dcL;
-        const double dcR = outSampleR - outDcX1[1] + (1.0 - outDcR) * outDcY1[1];
-        outDcX1[1] = outSampleR; outDcY1[1] = dcR;
-        const double masterVol = std::pow(10.0, P.volDb / 20.0);
-        outL[(size_t)i] = std::isfinite(dcL) ? dcL * masterVol : 0.0;
-        outR[(size_t)i] = std::isfinite(dcR) ? dcR * masterVol : 0.0;
+        outL[(size_t)i] = finalL;
+        outR[(size_t)i] = finalR;
         fpdL ^= fpdL << 13; fpdL ^= fpdL >> 17; fpdL ^= fpdL << 5;
         fpdR ^= fpdR << 13; fpdR ^= fpdR >> 17; fpdR ^= fpdR << 5;
     }
@@ -495,12 +533,18 @@ def build_harness(src_dir, workdir):
 
 def render(exe, workdir, params="", notes=4, secs=2.5, tag="r"):
     path = os.path.join(workdir, tag + ".wav")
-    subprocess.run([exe, path, str(secs), str(notes), params], check=True, capture_output=True)
+    run = subprocess.run([exe, path, str(secs), str(notes), params], check=True, capture_output=True, text=True)
+    raw = 0.0
+    for line in run.stdout.splitlines():
+        if line.startswith("rawpeak "):
+            raw = float(line.split()[1])
     sr, ch = read_wav(path)
     mono = [(ch[0][i] + ch[1][i]) * 0.5 for i in range(len(ch[0]))]
     # measure the sustained part (skip attack, stop after release starts)
     a, b = int(sr * 0.15), int(sr * secs * 0.55)
-    return stats(mono[a:b]), path
+    st = stats(mono[a:b])
+    st["raw_peak"] = raw          # honest peak before the WAV's own clip, over the whole render
+    return st, path
 
 
 def main():
@@ -574,6 +618,42 @@ def main():
             s, _ = render(exe, workdir, p, notes=1, tag="fm%s" % d)
             check("FM Drive %.2f still produces signal" % d, s["crest"] > 4.0 and s["rms"] > -30.0,
                   "crest %.1f dB, rms %.1f dBFS" % (s["crest"], s["rms"]))
+
+        # LFO rate 0 must be a static, playable note (no slow swing), i.e. no level modulation
+        l0a, _ = render(exe, workdir, "lfoRate=0", notes=1, secs=2.0, tag="l0a")
+        l0b, _ = render(exe, workdir, "lfoRate=0", notes=1, secs=2.0, tag="l0b")
+        check("LFO 0 is a static note", abs(l0a["rms"] - l0b["rms"]) < 0.01 and l0a["crest"] > 5.0,
+              "repeat render RMS delta %.3f dB (a live LFO would drift)" % (l0a["rms"] - l0b["rms"]))
+
+        # Gain Red ON by default must keep the output under its ceiling ...
+        dflt, _ = render(exe, workdir, "volDb=12,oscDrive0=1,oscDrive1=1,oscDrive2=1", notes=8, tag="gr_on")
+        check("Gain Red default holds the ceiling", dflt["raw_peak"] <= 0.895,
+              "raw peak %.2f at a -1 dB ceiling (0.891), +12 dB Vol, all Drive up" % dflt["raw_peak"])
+        # ... and OFF (0.0 dB) must be a true bypass: no secret clamp, the signal runs hotter
+        off, _ = render(exe, workdir, "volDb=12,oscDrive0=1,oscDrive1=1,oscDrive2=1,gainRed=0", notes=8, tag="gr_off")
+        check("Gain Red 0 dB is a real bypass", off["raw_peak"] > dflt["raw_peak"] + 0.3,
+              "bypassed raw peak %.2f vs limited %.2f (bypass must run hotter, not quieter)" % (off["raw_peak"], dflt["raw_peak"]))
+
+        # Tube/Tape must change the *waveform* (harmonics), not just the level, even with the
+        # oscillator level low - that was the "Tube and Tape do nothing" report.
+        for mode, name in ((0, "Tube"), (1, "Tape")):
+            for lvl, lvl_name in ((0.08, "quiet"), (0.85, "normal")):
+                # osc1 must be a SINE: a saw is already 70 % harmonics, so harmonic distortion
+                # would be buried in the source. Other oscillators off (the user's own test).
+                base_p = ("oscType0=%d,oscType1=%d,oscType2=%d,oscWave0=0,oscLevel0=%s,"
+                          "oscLevel1=0,oscLevel2=0,oscPitch1=0,oscPitch2=0" % (mode, mode, mode, lvl))
+                _, base_path = render(exe, workdir, base_p + ",oscDrive0=0,oscDrive1=0,oscDrive2=0", notes=1, secs=2.0, tag="%s_%s_off" % (name, lvl_name))
+                _, wet_path = render(exe, workdir, base_p + ",oscDrive0=0.6,oscDrive1=0.6,oscDrive2=0.6", notes=1, secs=2.0, tag="%s_%s_on" % (name, lvl_name))
+                sr_b, ch_b = read_wav(base_path)
+                sr_w, ch_w = read_wav(wet_path)
+                a, b = int(sr_b * 0.2), int(sr_b * 1.6)
+                clean = [(ch_b[0][i] + ch_b[1][i]) * 0.5 for i in range(a, b)]
+                dirty = [(ch_w[0][i] + ch_w[1][i]) * 0.5 for i in range(a, b)]
+                # the note's fundamental: osc1 at the played pitch
+                thd_clean = harmonic_distortion(clean, sr_b, MIN_NOTE_HZ)
+                thd_dirty = harmonic_distortion(dirty, sr_b, MIN_NOTE_HZ)
+                check("%s distorts a %s oscillator" % (name, lvl_name), thd_dirty > thd_clean + 8.0,
+                      "harmonics %.1f%% -> %.1f%% at osc level %s (level alone must not be the change)" % (thd_clean, thd_dirty, lvl))
 
         # mid-chain saturation must not pin the rail even at max
         s, _ = render(exe, workdir, "oscDrive0=1,oscDrive1=1,oscDrive2=1,fltDrive=1,busDrive=1,nyParallel=1",

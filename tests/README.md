@@ -89,10 +89,74 @@ The older renders are a near-square wave pinned at 0 dBFS; `fixed.wav` is a wave
 dynamic range, playable dynamics (quiet 0.35-velocity note vs. full-velocity stab) and no
 clipping at any setting the regression harness tests.
 
+## Round 2: the four defects found by ear (Gain Red / LFO / Tube / Tape)
+
+These were all real, and all four had the same root cause: the distortion models were only
+*models* — their behaviour depended on how hot the oscillator happened to be.
+
+### 1. LFO at minimum was never off
+
+`lfo_rate` was `0.05 .. 25 Hz`: there was no off position, and `lfo_cut` defaulted to `0.18`,
+so every patch had a 0.05 Hz sine slowly sweeping the cutoff — a sustained note never sat still.
+
+Measured with a held sine note, cutoff mod depth 100 %:
+
+| `lfoRate` | sustain level swing |
+|---|---|
+| 0.0 (new off) | **0.13 dB** |
+| 2.4 (default) | 0.74 dB |
+
+`lfo_rate` now runs `0 .. 25 Hz`, and 0 means exactly that: the phase is frozen and `lfoVal`
+is forced to 0, so no pitch and no cutoff modulation reaches the voices. The old wobble that
+survived even at rate 0 was not the LFO at all — with sines, no drive, no spread the sustain
+is flat to 0.1 dB; the residue came from the wavefolder reacting to its own tracked level.
+
+### 2. Tube and Tape only "changed dB"
+
+Their saturation thresholds were absolute, so with the oscillator Level down they did not
+saturate at all — Tube was a linear +18 dB boost and Tape a low-pass disguised as a slew
+limiter (its Jiles-Atherton loop reset H to the input every sample, so it had no memory, and
+the "slew limit" was a hard 360 Hz filter at 44.1 kHz). The models now see a peak-normalised
+input and hand the exact gain back at the output, so Drive changes the *waveform* whatever the
+oscillator Level is.
+
+Reproduction of the user's test (osc 2+3 off, only osc 1, sine, Drive 0 → 0.6), harmonic
+energy 2nd–16th as a share of total energy:
+
+| model | osc level 8 % | osc level 85 % |
+|---|---|---|
+| Tube | 15.5 % → **59.8 %** | 15.7 % → **57.2 %** |
+| Tape | 15.5 % → **41.0 %** | 15.7 % → **41.8 %** |
+
+THD per model at a low (-30 dBFS) oscillator level, Drive 0.35: Tube 62 %, Tape 33 %,
+Mech 23 %, Amp 42 %, Fold 114 %, FM 100 %, Bit 4 %. All seven rise monotonically with Drive.
+
+Two models were genuinely dead and are fixed: **Mech** collapsed to 0.33 % THD at Drive ≥ 0.5
+(a deadzone wider than the signal ate it) and **Bit** rounded quiet input to zero at mid Drive.
+
+### 3. Gain Red was off by default and clamped internally
+
+`gain_red` defaulted to `0.0` (no limiter) while the chain hid `kVoiceSumTrim` 0.36 and
+`kVoiceFltTrim` 0.21. The limiter also ran *before* Vol, so a positive Vol could slam the DAW
+input while the knob claimed to protect it.
+
+- `gain_red` now defaults to **1.0 dB** (on).
+- The limiter is the **last** stage, after Vol and the DC blocker.
+- `gain_red = 0` is a true bypass: no clamp, no hidden attenuation anywhere.
+
+Measured, Vol +12 dB, all Drive at 100 %:
+
+| | peak | clipped samples |
+|---|---|---|
+| Gain Red 1 dB (default) | **−1.00 dBFS** | 0 |
+| Gain Red 0 dB (bypass) | 0.00 dBFS | 19,269 |
+
 ## The regression harness
 
 `python3 tests/audio_regression.py plugins/NewYorkSynth/source` renders and asserts:
 headroom for 1/4/8 notes, crest factor, DC, per-model level consistency, and that Drive /
 Saturation / Flt Drive / Bus Drive / NY Parallel are not unlabelled volume knobs, and that the
-FM model still produces signal at every Drive. It runs in CI after pluginval. It needs a C++
-compiler (`g++` or `$CXX`), no other dependencies.
+FM model still produces signal at every Drive, that LFO 0 is a static note, that Gain Red's
+default holds its ceiling and that 0 dB is a real bypass, and that Tube and Tape add harmonics
+to a quiet sine oscillator. It runs in CI after pluginval. It needs a C++ compiler (`g++` or
+`$CXX`), no other dependencies.
