@@ -128,25 +128,34 @@ private:
 
         double targetFreqHz = 261.63;
         double currentFreqHz = 261.63;
+        double panPos = 0.0;
 
         std::array<double, numOscs> phases {};
         std::array<double, numOscs> superPhasesA {};
         std::array<double, numOscs> superPhasesB {};
         std::array<double, numOscs> triStates {};
         std::array<DistStage, numOscs> oscDist {};
+        std::array<DistStage, numOscs> oscDistR {};
 
         EnvStage envStage = EnvStage::idle;
         double envLevel = 0.0;
         double envReleaseStart = 0.0;
         double envReleasePos = 0.0;
 
-        TptSvf svf1;
-        TptSvf svf2;
+        TptSvf svf1L;
+        TptSvf svf1R;
+        TptSvf svf2L;
+        TptSvf svf2R;
+        double apX1L = 0.0;
+        double apY1L = 0.0;
+        double apX1R = 0.0;
+        double apY1R = 0.0;
 
         void reset() noexcept
         {
             active = false;
             sustained = false;
+            panPos = 0.0;
             envStage = EnvStage::idle;
             envLevel = 0.0;
             envReleaseStart = 0.0;
@@ -157,8 +166,16 @@ private:
             triStates.fill(-0.25);
             for (auto& d : oscDist)
                 d.reset();
-            svf1.reset();
-            svf2.reset();
+            for (auto& d : oscDistR)
+                d.reset();
+            svf1L.reset();
+            svf1R.reset();
+            svf2L.reset();
+            svf2R.reset();
+            apX1L = 0.0;
+            apY1L = 0.0;
+            apX1R = 0.0;
+            apY1R = 0.0;
         }
     };
 
@@ -217,6 +234,7 @@ private:
     bool sustainPedal = false;
     double pitchBendSemis = 0.0;
     double modWheel = 0.0;
+    double lastPlayedHz = 0.0;
 
     // Global LFO with Warp state
     double lfoPhase = 0.0;
@@ -243,6 +261,7 @@ private:
     double nyParallelA = 0.35;
     double busDriveA = 0.45;
     double gainRedA = 0.0;
+    double spreadA = 0.40;
     double volGainA = 1.0;
 
     uint32_t fpdL = 17;

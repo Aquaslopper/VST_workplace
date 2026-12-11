@@ -763,6 +763,7 @@ void PluginProcessor::resetSynthState()
     sustainPedal = false;
     pitchBendSemis = 0.0;
     modWheel = 0.0;
+    lastPlayedHz = 0.0;
     lfoPhase = 0.0;
     lfoShValue = 0.0;
     lfoPrevHalf = 0.0;
@@ -782,6 +783,7 @@ void PluginProcessor::resetSynthState()
     nyParallelA = static_cast<double>(nyParallelParam->get());
     busDriveA = static_cast<double>(busDriveParam->get());
     gainRedA = static_cast<double>(gainRedParam->get());
+    spreadA = static_cast<double>(spreadParam->get());
     volGainA = std::pow(10.0, static_cast<double>(volParam->get()) / 20.0);
 }
 
@@ -858,20 +860,25 @@ void PluginProcessor::startVoice(int noteNumber, float velocity)
     const double glideMs = static_cast<double>(glideParam->get());
     const double newHz = midiNoteToHz(noteNumber, 0.0);
 
-    // Find most recent active pitch if glide is enabled
+    // Find most recent pitch (active or last played) if glide is enabled, plus active count for Diverge stereo pan
     double prevFreq = newHz;
-    if (glideMs > 1.0)
+    int activeOthers = 0;
+    uint64_t newestAge = 0;
+    for (int i = 0; i < maxVoices; ++i)
     {
-        uint64_t newestAge = 0;
-        for (const auto& other : voices)
+        const auto& other = voices[static_cast<size_t>(i)];
+        if (i != chosenIdx && other.active)
         {
-            if (other.active && other.noteAge > newestAge)
+            ++activeOthers;
+            if (other.noteAge > newestAge)
             {
                 newestAge = other.noteAge;
                 prevFreq = other.currentFreqHz;
             }
         }
     }
+    if (glideMs > 1.0 && newestAge == 0 && lastPlayedHz > 0.0)
+        prevFreq = lastPlayedHz;
 
     const bool retrigger = !voice.active;
     if (retrigger)
@@ -880,12 +887,17 @@ void PluginProcessor::startVoice(int noteNumber, float velocity)
         voice.currentFreqHz = prevFreq;
     }
 
+    // Novation Summit-style Diverge voice pan: 1st held note centered, polyphonic notes fan symmetrically L/R
+    static constexpr std::array<double, maxVoices> kDivergePan { 0.0, -0.55, 0.55, -0.85, 0.85, -0.30, 0.30, 1.0 };
+    voice.panPos = kDivergePan[static_cast<size_t>(std::min(activeOthers, maxVoices - 1))];
+
     voice.active = true;
     voice.sustained = false;
     voice.noteNumber = noteNumber;
     voice.noteAge = ++voiceCounter;
     voice.velocity = std::clamp(static_cast<double>(velocity), 0.05, 1.0);
     voice.targetFreqHz = newHz;
+    lastPlayedHz = newHz;
     if (glideMs <= 1.0)
         voice.currentFreqHz = newHz;
 
@@ -1047,12 +1059,18 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     const double busDriveB = static_cast<double>(busDriveParam->get());
     const double nyParallelB = static_cast<double>(nyParallelParam->get());
     const double gainRedB = static_cast<double>(gainRedParam->get());
+    const double spreadB = static_cast<double>(spreadParam->get());
     const double volGainB = std::pow(10.0, static_cast<double>(volParam->get()) / 20.0);
-    const double spread = static_cast<double>(spreadParam->get());
     const double glideMs = static_cast<double>(glideParam->get());
     const double glideCoef = (glideMs > 1.0)
         ? (1.0 - std::exp(-1.0 / (glideMs * 0.001 * currentSampleRate)))
         : 1.0;
+
+    // Stereo allpass dispersion poles for single-voice Spread (700 Hz L vs 2100 Hz R, flat magnitude)
+    const double apTanL = std::tan(kPi * std::min(700.0, 0.42 * currentSampleRate) / currentSampleRate);
+    const double apCoefL = (apTanL - 1.0) / (apTanL + 1.0);
+    const double apTanR = std::tan(kPi * std::min(2100.0, 0.42 * currentSampleRate) / currentSampleRate);
+    const double apCoefR = (apTanR - 1.0) / (apTanR + 1.0);
 
     // NY Parallel Compression (pure downward 4:1 SSL-style VCA: 20 ms punch attack / 160 ms release, 85 Hz SC HPF)
     const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.020 * currentSampleRate));
@@ -1087,6 +1105,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double nyParallel = nyParallelA + (nyParallelB - nyParallelA) * ramp;
         const double busDrive = busDriveA + (busDriveB - busDriveA) * ramp;
         const double gainRed = gainRedA + (gainRedB - gainRedA) * ramp;
+        const double spread = spreadA + (spreadB - spreadA) * ramp;
         const double masterVol = volGainA + (volGainB - volGainA) * ramp;
 
         // Global LFO with phase-skew + ChowPhaser LDR exponential power-curve Warp (zero tanh clipping)
@@ -1194,11 +1213,15 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 if (p >= 1.0)
                     p -= 1.0;
 
-                double oscSample = 0.0;
+                double oscSampleL = 0.0;
+                double oscSampleR = 0.0;
+                bool isStereoOsc = false;
+
                 switch (oscWave[idx])
                 {
                     case 0: // Sine
-                        oscSample = std::sin(kTwoPi * p);
+                        oscSampleL = std::sin(kTwoPi * p);
+                        oscSampleR = oscSampleL;
                         break;
 
                     case 1: // Band-limited Triangle via integrated PolyBLEP square
@@ -1207,24 +1230,27 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                         sq += polyBlep(p, dt);
                         sq -= polyBlep(std::fmod(p + 0.5, 1.0), dt);
                         voice.triStates[idx] = dt * sq + (1.0 - dt * 0.5) * voice.triStates[idx];
-                        oscSample = voice.triStates[idx] * 3.8;
+                        oscSampleL = voice.triStates[idx] * 3.8;
+                        oscSampleR = oscSampleL;
                         break;
                     }
 
                     case 2: // PolyBLEP Saw
-                        oscSample = (2.0 * p - 1.0) - polyBlep(p, dt);
+                        oscSampleL = (2.0 * p - 1.0) - polyBlep(p, dt);
+                        oscSampleR = oscSampleL;
                         break;
 
                     case 3: // PolyBLEP 35% Pulse
                     {
                         constexpr double pw = 0.35;
-                        oscSample = (p < pw) ? 1.0 : -1.0;
-                        oscSample += polyBlep(p, dt);
-                        oscSample -= polyBlep(std::fmod(p + (1.0 - pw), 1.0), dt);
+                        oscSampleL = (p < pw) ? 1.0 : -1.0;
+                        oscSampleL += polyBlep(p, dt);
+                        oscSampleL -= polyBlep(std::fmod(p + (1.0 - pw), 1.0), dt);
+                        oscSampleR = oscSampleL;
                         break;
                     }
 
-                    case 4: // 3-Voice Detuned SuperSaw
+                    case 4: // 3-Voice Detuned Stereo SuperSaw (side saws fan L/R with Spread)
                     default:
                     {
                         const double dtA = std::clamp(dt * 0.9936, 0.0, 0.45);
@@ -1237,63 +1263,116 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                         const double s0 = (2.0 * p  - 1.0) - polyBlep(p,  dt);
                         const double s1 = (2.0 * pA - 1.0) - polyBlep(pA, dtA);
                         const double s2 = (2.0 * pB - 1.0) - polyBlep(pB, dtB);
-                        oscSample = (s0 + s1 + s2) * 0.45;
+                        if (spread > 0.0005)
+                        {
+                            const double sideNorm = 1.0 / std::sqrt(1.0 + spread * spread);
+                            const double gMain = 0.5 * (1.0 + spread) * sideNorm;
+                            const double gCross = 0.5 * (1.0 - spread) * sideNorm;
+                            oscSampleL = (0.5 * s0 + s1 * gMain + s2 * gCross) * 0.90;
+                            oscSampleR = (0.5 * s0 + s2 * gMain + s1 * gCross) * 0.90;
+                            isStereoOsc = true;
+                        }
+                        else
+                        {
+                            oscSampleL = (s0 + s1 + s2) * 0.45;
+                            oscSampleR = oscSampleL;
+                        }
                         break;
                     }
                 }
 
                 // Per-Oscillator Ohmicide-style Distortion Stage (before Filter!)
-                oscSample = voice.oscDist[idx].process(oscSample, oscDistType[idx], oscDrive[idx], oscBias[idx], currentSampleRate);
-                oscSample *= oscLevel[idx];
+                oscSampleL = voice.oscDist[idx].process(oscSampleL, oscDistType[idx], oscDrive[idx], oscBias[idx], currentSampleRate) * oscLevel[idx];
+                if (isStereoOsc)
+                    oscSampleR = voice.oscDistR[idx].process(oscSampleR, oscDistType[idx], oscDrive[idx], oscBias[idx], currentSampleRate) * oscLevel[idx];
+                else
+                    oscSampleR = oscSampleL;
 
-                // Stereo spread: Osc 1 centered, Osc 2 & Osc 3 pan gently opposite
-                if (o == 0)
+                // Constant-power stereo spread: Osc 1 centered, Osc 2 & Osc 3 pan symmetrically opposite
+                if (o == 0 || spread <= 0.0005)
                 {
-                    voiceL += oscSample;
-                    voiceR += oscSample;
-                }
-                else if (o == 1)
-                {
-                    voiceL += oscSample * (1.0 + 0.5 * spread);
-                    voiceR += oscSample * (1.0 - 0.5 * spread);
+                    voiceL += oscSampleL;
+                    voiceR += oscSampleR;
                 }
                 else
                 {
-                    voiceL += oscSample * (1.0 - 0.5 * spread);
-                    voiceR += oscSample * (1.0 + 0.5 * spread);
+                    constexpr double kSqrt2 = 1.4142135623730950488;
+                    const double theta = spread * 0.65 * (kPi * 0.25);
+                    const double panA = kSqrt2 * std::cos(kPi * 0.25 - theta);
+                    const double panB = kSqrt2 * std::sin(kPi * 0.25 - theta);
+                    if (o == 1)
+                    {
+                        voiceL += oscSampleL * panA;
+                        voiceR += oscSampleR * panB;
+                    }
+                    else
+                    {
+                        voiceL += oscSampleL * panB;
+                        voiceR += oscSampleR * panA;
+                    }
                 }
             }
 
-            const double monoPreFlt = 0.5 * (voiceL + voiceR) * 0.21;
-            const double sidePreFlt = 0.5 * (voiceL - voiceR) * 0.21;
+            const double preFltL = voiceL * 0.21;
+            const double preFltR = voiceR * 0.21;
 
-            // Key tracking + Env + Warped LFO filter modulation
+            // Key tracking + Env + Warped LFO filter modulation + subtle analog L/R filter Spread
             const double keyFactor = std::pow(voice.currentFreqHz / 261.63, keyTrk);
             const double envOct = voice.envLevel * envAmt * 5.0;
             const double modCutoff = cutoffBase * keyFactor * std::pow(2.0, envOct + lfoCutOctaves);
+            const double cutSpreadFactor = (spread > 0.0005) ? std::pow(2.0, 0.16 * spread) : 1.0;
+            const double modCutoffL = modCutoff / cutSpreadFactor;
+            const double modCutoffR = modCutoff * cutSpreadFactor;
 
-            double lp1 = 0.0, bp1 = 0.0, hp1 = 0.0;
-            voice.svf1.process(monoPreFlt, modCutoff, reso, fltDrive, currentSampleRate, lp1, bp1, hp1);
+            double lp1L = 0.0, bp1L = 0.0, hp1L = 0.0;
+            double lp1R = 0.0, bp1R = 0.0, hp1R = 0.0;
+            voice.svf1L.process(preFltL, modCutoffL, reso, fltDrive, currentSampleRate, lp1L, bp1L, hp1L);
+            voice.svf1R.process(preFltR, modCutoffR, reso, fltDrive, currentSampleRate, lp1R, bp1R, hp1R);
 
-            double filteredMono = lp1;
+            double filteredL = lp1L;
+            double filteredR = lp1R;
             if (fltMode == 0) // LP24: dual paired resonant stages for bold analog peak
             {
-                double lp2 = 0.0, bp2 = 0.0, hp2 = 0.0;
-                voice.svf2.process(lp1, modCutoff, reso * 0.85, fltDrive * 0.5, currentSampleRate, lp2, bp2, hp2);
-                filteredMono = lp2;
+                double lp2L = 0.0, bp2L = 0.0, hp2L = 0.0;
+                double lp2R = 0.0, bp2R = 0.0, hp2R = 0.0;
+                voice.svf2L.process(lp1L, modCutoffL, reso * 0.85, fltDrive * 0.5, currentSampleRate, lp2L, bp2L, hp2L);
+                voice.svf2R.process(lp1R, modCutoffR, reso * 0.85, fltDrive * 0.5, currentSampleRate, lp2R, bp2R, hp2R);
+                filteredL = lp2L;
+                filteredR = lp2R;
             }
             else if (fltMode == 2) // BP12
             {
-                filteredMono = bp1;
+                filteredL = bp1L;
+                filteredR = bp1R;
             }
             else if (fltMode == 3) // HP12
             {
-                filteredMono = hp1;
+                filteredL = hp1L;
+                filteredR = hp1R;
             }
 
+            // Gentle L/R stereo allpass dispersion so even a solo Osc 1 note widens smoothly with Spread
+            const double apOutL = apCoefL * filteredL + voice.apX1L - apCoefL * voice.apY1L;
+            voice.apX1L = filteredL;
+            voice.apY1L = apOutL;
+            const double apOutR = apCoefR * filteredR + voice.apX1R - apCoefR * voice.apY1R;
+            voice.apX1R = filteredR;
+            voice.apY1R = apOutR;
+            if (spread > 0.0005)
+            {
+                filteredL += spread * (apOutL - filteredL);
+                filteredR += spread * (apOutR - filteredR);
+            }
+
+            // Constant-power polyphonic Diverge voice panning scaled by Spread
+            constexpr double kSqrt2 = 1.4142135623730950488;
+            const double voicePanAngle = (voice.panPos * spread + 1.0) * (kPi * 0.25);
+            const double vPanL = kSqrt2 * std::cos(voicePanAngle);
+            const double vPanR = kSqrt2 * std::sin(voicePanAngle);
+
             const double amp = voice.envLevel * (0.45 + 0.55 * voice.velocity);
-            sumL += (filteredMono + sidePreFlt * (0.4 + 0.6 * std::min(1.0, modCutoff / 3000.0))) * amp;
-            sumR += (filteredMono - sidePreFlt * (0.4 + 0.6 * std::min(1.0, modCutoff / 3000.0))) * amp;
+            sumL += filteredL * vPanL * amp;
+            sumR += filteredR * vPanR * amp;
         }
 
         // Gentle Airwindows-style anti-denormal dither before bus compression
@@ -1430,6 +1509,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     nyParallelA = nyParallelB;
     busDriveA = busDriveB;
     gainRedA = gainRedB;
+    spreadA = spreadB;
     volGainA = volGainB;
 }
 
