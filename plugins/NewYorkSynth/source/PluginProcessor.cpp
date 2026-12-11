@@ -879,6 +879,8 @@ void PluginProcessor::resetSynthState()
     nyMidState.fill(0.0);
     nyHighState.fill(0.0);
     limiterGrDb = 0.0;
+    spreadBufR.fill(0.0);
+    spreadWriteIdx = 0;
 
     for (int o = 0; o < numOscs; ++o)
     {
@@ -1436,16 +1438,26 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 filteredR = hp1R;
             }
 
-            // Constant-power polyphonic Diverge panning; Spread scales the voice positions from mono to full placement.
-            constexpr double kSqrt2 = 1.4142135623730950488;
-            const double voicePanAngle = (voice.panPos * spread + 1.0) * (kPi * 0.25);
-            const double vPanL = kSqrt2 * std::cos(voicePanAngle);
-            const double vPanR = kSqrt2 * std::sin(voicePanAngle);
-
             const double amp = voice.envLevel * (0.45 + 0.55 * voice.velocity);
-            sumL += filteredL * vPanL * amp;
-            sumR += filteredR * vPanR * amp;
+            sumL += filteredL * amp;
+            sumR += filteredR * amp;
         }
+
+        // Fixed L/R Haas micro-delay spread (12 ms to 40 ms on Right channel when Spread > 0)
+        spreadBufR[spreadWriteIdx] = sumR;
+        if (spread > 1.0e-5)
+        {
+            const double sr = (currentSampleRate > 0.0) ? currentSampleRate : 44100.0;
+            const double delaySec = 0.012 + 0.028 * spread;
+            const double delaySamples = std::clamp(delaySec * sr, 0.0, 8190.0);
+            const double readPos = static_cast<double>(spreadWriteIdx) - delaySamples;
+            const double wrapped = (readPos < 0.0) ? (readPos + 8192.0) : readPos;
+            const size_t idx0 = static_cast<size_t>(wrapped) & 8191;
+            const size_t idx1 = (idx0 + 1) & 8191;
+            const double frac = wrapped - std::floor(wrapped);
+            sumR = spreadBufR[idx0] + frac * (spreadBufR[idx1] - spreadBufR[idx0]);
+        }
+        spreadWriteIdx = (spreadWriteIdx + 1) & 8191;
 
         // Gentle Airwindows-style anti-denormal dither before bus compression
         if (std::abs(sumL) < 1.18e-23)
@@ -1498,12 +1510,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             nyHighState.fill(0.0);
         }
 
-        // Spread is applied to voice/unison panning before summing, not as a post-sum M/S matrix.
-        // Output Gain (Vol)
-        double finalL = std::isfinite(outSampleL) ? (outSampleL * masterVol) : 0.0;
-        double finalR = std::isfinite(outSampleR) ? (outSampleR * masterVol) : 0.0;
+        double finalL = std::isfinite(outSampleL) ? outSampleL : 0.0;
+        double finalR = std::isfinite(outSampleR) ? outSampleR : 0.0;
 
-        // THE ONLY LIMITER: Stereo-linked brickwall peak limiter at the end of the chain (after Vol).
+        // THE ONLY LIMITER: Stereo-linked brickwall peak limiter at the end of the chain (before Vol).
         // At 0.0 dB (gainRed < 0.05), the limiter is completely OFF/bypassed so the synth can clip freely.
         // Turning Gain Red up engages limiting at that ceiling (0 ms attack, 80 ms release).
         double targetGrDb = 0.0;
@@ -1525,6 +1535,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             finalL *= limGain;
             finalR *= limGain;
         }
+
+        // Output Gain (Vol) applied after the limiter so it always scales the final output level
+        finalL *= masterVol;
+        finalR *= masterVol;
 
         if (numOutChannels > 1)
         {

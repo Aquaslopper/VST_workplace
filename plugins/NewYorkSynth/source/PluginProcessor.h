@@ -270,6 +270,8 @@ private:
     std::array<double, 2> nyMidState {};
     std::array<double, 2> nyHighState {};
     double limiterGrDb = 0.0;
+    std::array<double, 8192> spreadBufR {};
+    size_t spreadWriteIdx = 0;
 
     double currentSampleRate = 44100.0;
     std::array<double, numOscs> oscLevelA { 0.85, 0.60, 0.55 };
