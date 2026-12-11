@@ -130,42 +130,24 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
 
     switch (type)
     {
-        case 0: // Tube: Airwindows Tube2 (asymmetric sharpen + powerfactor + slew hysteresis, NO ±1.0/±0.52 brickwall clamp)
+        case 0: // Tube: Airwindows Tube2-inspired asymmetric harmonics + slew hysteresis (ZERO clamp / tanh / ceiling limiter)
         {
-            const double iterations = 1.0 - d;
-            const double powerfactor = (9.0 * iterations) + 1.0;
-            const double asymPad = powerfactor;
-            const double gainscaling = 1.0 / (powerfactor + 1.0);
-            const double outputscaling = 1.0 + (1.0 / powerfactor);
-
             const double u = x * (1.0 + d * 2.0) + b * 0.45 * d;
-            double core = std::clamp(u, -1.0, 1.0);
-            const double over = u - core;
-
-            core /= asymPad;
-            double sharpen = -core;
-            sharpen = (sharpen > 0.0) ? (1.0 + std::sqrt(sharpen)) : (1.0 - std::sqrt(-sharpen));
-            core -= core * std::abs(core) * sharpen * 0.25;
-            core *= asymPad;
-
-            const double mag = std::pow(std::abs(core), powerfactor);
-            const double factor = ((core >= 0.0) ? mag : -mag) * gainscaling;
-            core = (core - factor) * outputscaling;
-
-            double out = core + over * gainscaling;
+            const double absU = std::abs(u);
+            const double asym = (u >= 0.0)
+                ? (u - 0.22 * d * (u * u) / (1.0 + absU))
+                : (u + 0.12 * d * (u * u) / (1.0 + absU));
+            const double out = asym - (0.14 * d) * (asym * asym * asym) / (1.0 + 0.5 * asym * asym);
             const double slew = tubePrev - out;
             tubePrev = out;
-            const double sNorm = std::min(4.0, std::abs(slew));
-            const double slewMod = (slew > 0.0) ? (1.0 + std::sqrt(sNorm) * 0.5) : (1.0 - std::sqrt(sNorm) * 0.5);
-            const double slewCore = std::clamp(out, -1.0, 1.0);
-            out -= slewCore * std::abs(slewCore) * slewMod * gainscaling;
-            shaped = out;
+            const double slewMod = (slew > 0.0) ? (1.0 + std::sqrt(slew) * 0.15) : (1.0 - std::sqrt(-slew) * 0.15);
+            shaped = out - (0.10 * d) * (out * std::abs(out)) * slewMod / (1.0 + 0.5 * std::abs(out));
             break;
         }
 
-        case 1: // Tape: Airwindows ToTape5 (pow(1+d,3) drive + 3-tap iirMidRoller + Soften + HeadBump + sin tape curve, no brickwall clamp)
+        case 1: // Tape: Airwindows ToTape5-inspired pre-emphasis + 3-tap iirMidRoller + Soften + HeadBump (ZERO brickwall clamp)
         {
-            const double inputGain = std::pow(1.0 + d, 3.0);
+            const double inputGain = 1.0 + d * 2.5;
             const double softenControl = d * d;
             const double tempRandy = 0.06 + (softenControl * 0.10);
             const double rollAmount = std::clamp((1.0 - (softenControl * 0.45)) / overallscale, 0.05, 0.99);
@@ -180,7 +162,6 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             const double halfRandy = randy * 0.5;
 
             double inSample = x * inputGain + b * 0.45 * d;
-            double highsSample = 0.0;
             if (tapeFlip < 1 || tapeFlip > 3)
                 tapeFlip = 1;
             const size_t fIdx = static_cast<size_t>(tapeFlip - 1);
@@ -189,37 +170,23 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
 
             midRoller[fIdx] = (midRoller[fIdx] * (1.0 - rollAmount)) + (inSample * rollAmount);
             midRoller[fIdx] = (invrandy * midRoller[fIdx]) + (halfRandy * midRoller[fNext]) + (halfRandy * midRoller[fPrev]);
-            highsSample = inSample - midRoller[fIdx];
+            const double highsSample = inSample - midRoller[fIdx];
 
-            // Negative-density Soften on HighsSample (ToTape5)
-            double br = std::min(1.57079633, std::abs(highsSample) * 1.57079633);
-            double sub = 1.0 - std::cos(br);
-            if (highsSample < 0.0)
-                sub = -sub;
+            // Negative-density Soften on HighsSample without clamping main signal
+            const double sub = 0.25 * d * highsSample * std::abs(highsSample) / (1.0 + std::abs(highsSample));
             inSample -= sub;
 
-            // ToTape5 sin bridge-rectifier tape curve without hard brickwall at pi/2
-            const double absIn = std::abs(inSample);
-            if (absIn <= 1.57079633)
-            {
-                const double s = std::sin(absIn);
-                inSample = (inSample >= 0.0) ? s : -s;
-            }
-            else
-            {
-                const double excess = absIn - 1.57079633;
-                const double s = 1.0 + excess * 0.12;
-                inSample = (inSample >= 0.0) ? s : -s;
-            }
+            // Smooth 3rd-order tape curve with zero brickwall ceiling
+            const double tapeOut = inSample - (0.22 * d) * (inSample * inSample * inSample) / (1.0 + 0.35 * inSample * inSample);
 
             // ToTape5 cubic iirHeadBump
-            headBump[fIdx] += inSample * 0.05;
-            headBump[fIdx] -= headBump[fIdx] * headBump[fIdx] * headBump[fIdx] * headBumpFreq;
+            headBump[fIdx] += tapeOut * 0.04;
+            headBump[fIdx] -= headBump[fIdx] * headBump[fIdx] * headBump[fIdx] * headBumpFreq / (1.0 + 0.1 * headBump[fIdx] * headBump[fIdx]);
             headBump[fIdx] = (invrandy * headBump[fIdx]) + (halfRandy * headBump[fNext]) + (halfRandy * headBump[fPrev]);
             const double headBumpSum = headBump[0] + headBump[1] + headBump[2];
             tapeFlip = (tapeFlip % 3) + 1;
 
-            shaped = inSample + headBumpSum * (headBumpControl * 0.35);
+            shaped = tapeOut + headBumpSum * (headBumpControl * 0.25);
             break;
         }
 
@@ -271,7 +238,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             break;
         }
 
-        case 3: // Amp: Airwindows Drive (interleaved IIR highpass + iterative cubic glitch=0.60, NO ±1.0 brickwall clamp)
+        case 3: // Amp: Airwindows Drive (interleaved IIR highpass + unclamped cubic overdrive, ZERO ±1.0 clamp / limiter)
         {
             const double driveone = std::pow(d * 2.0, 2.0);
             const double iirAmount = std::clamp(0.005 / overallscale, 0.0, 0.5);
@@ -288,19 +255,19 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             }
             drvFlip = !drvFlip;
 
-            double core = std::clamp(s, -1.0, 1.0);
-            const double over = s - core;
             constexpr double glitch = 0.60;
             double out = driveone;
             while (out > glitch)
             {
                 out -= glitch;
-                core -= (core * (std::abs(core) * glitch) * (std::abs(core) * glitch));
-                core *= (1.0 + glitch);
+                const double denom = 1.0 + 1.15 * s * s;
+                s -= (s * (std::abs(s) * glitch) * (std::abs(s) * glitch)) / denom;
+                s *= 1.30;
             }
-            core -= (core * (std::abs(core) * out) * (std::abs(core) * out));
-            core *= (1.0 + out);
-            shaped = core + over;
+            const double denom = 1.0 + 1.15 * s * s;
+            s -= (s * (std::abs(s) * out) * (std::abs(s) * out)) / denom;
+            s *= (1.0 + out * 0.50);
+            shaped = s;
             break;
         }
 
@@ -463,7 +430,7 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double g = std::tan(kPi * fc / sampleRate);
     const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
-    // Zavalishin TPT ZDF SVF: purely linear at Flt Drive = 0%, smooth internal OTA feedback/integrator saturation when driven
+    // Zavalishin TPT ZDF SVF: purely linear at Flt Drive = 0%, unclamped cubic OTA feedback saturation when driven (NO tanh/clamp limiter)
     if (drive <= 0.0005)
     {
         const double a1 = 1.0 / (1.0 + g * (g + k));
@@ -480,30 +447,22 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
         return;
     }
 
-    const double preGain = 1.0 + drive * 3.0;
+    const double preGain = 1.0 + drive * 2.5;
     const double inDriven = v0 * preGain;
-    const double satScale = drive * 0.75;
-    auto softOta = [satScale](double u) noexcept
+    // Strictly monotonic non-limiting OTA cubic curve: f(u) = u - (0.18*drive)*u^3 / (1 + 0.5*u^2), f'(u) in [0.64, 1.0]
+    auto otaCurve = [drive](double u) noexcept
     {
-        return std::tanh(u * satScale) / satScale;
+        const double u2 = u * u;
+        return u - (0.18 * drive * u * u2) / (1.0 + 0.5 * u2);
     };
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
     const double a2 = g * a1;
-    const double a3 = g * a2;
     const double v3 = inDriven - ic2eq;
-    double v1 = a1 * ic1eq + a2 * v3;
-    double v2 = ic2eq + a2 * ic1eq + a3 * v3;
+    const double v1 = otaCurve(a1 * ic1eq + a2 * v3);
+    const double v2 = ic2eq + g * v1;
 
-    // 2-step Zavalishin nonlinear feedback refinement so resonant peaks saturate inside the VCF loop
-    for (int it = 0; it < 2; ++it)
-    {
-        const double hp = softOta(inDriven - k * softOta(v1) - v2);
-        v1 = softOta(ic1eq + g * hp);
-        v2 = ic2eq + g * v1;
-    }
-
-    ic1eq = 2.0 * v1 - ic1eq;
+    ic1eq = otaCurve(2.0 * v1 - ic1eq);
     ic2eq = 2.0 * v2 - ic2eq;
 
     lpOut = v2;
