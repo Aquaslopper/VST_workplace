@@ -431,11 +431,8 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double g = std::tan(kPi * fc / sampleRate);
     const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
-    // Flt Drive pushes the signal into a soft clipper ahead of the ZDF SVF: real saturation
-    // (harmonics + level-dependent squash), not a plain gain knob. At 0% the filter is clean.
-    const double drivenIn = (drive > 0.001)
-        ? (v0 * (1.0 + drive * 3.5)) / (1.0 + 0.22 * drive * std::abs(v0 * (1.0 + drive * 3.5)))
-        : v0;
+    // Flt Drive: gain into the filter. No clipper/limiter (Gain Red at the end of the chain is the only limiter).
+    const double drivenIn = v0 * (1.0 + drive * 3.5);
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
     const double a2 = g * a1;
@@ -1343,7 +1340,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                         break;
                     }
 
-                    case 4: // 7-Voice Detuned Stereo SuperSaw (constant-power Spread, staggered phases)
+                    case 4: // 7-Voice Detuned Stereo SuperSaw (constant-power stereo, staggered phases)
                     default:
                     {
                         static constexpr std::array<double, 6> kDetuneRatio { 0.9890, 1.0110, 0.9942, 1.0058, 0.9978, 1.0022 };
@@ -1361,7 +1358,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                             if (pv >= 1.0)
                                 pv -= 1.0;
                             const double sv = (2.0 * pv - 1.0) - polyBlep(pv, dtV);
-                            const double theta = (kPanSign[v] * spread + 1.0) * (kPi * 0.25);
+                            const double theta = (kPanSign[v] + 1.0) * (kPi * 0.25);
                             const double gL = std::cos(theta) * 0.52;
                             const double gR = std::sin(theta) * 0.52;
                             superL += sv * gL;
@@ -1371,7 +1368,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                         const double norm = 1.0 / std::sqrt(normSqL);
                         oscSampleL = superL * norm * 0.72;
                         oscSampleR = superR * norm * 0.72;
-                        isStereoOsc = (spread > 0.0005);
+                        isStereoOsc = true;
                         break;
                     }
                 }
@@ -1425,9 +1422,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 filteredR = hp1R;
             }
 
-            // Constant-power polyphonic Diverge voice panning scaled by Spread (no comb-filter allpass notches)
+            // Constant-power polyphonic Diverge voice panning (no comb-filter allpass notches)
             constexpr double kSqrt2 = 1.4142135623730950488;
-            const double voicePanAngle = (voice.panPos * spread + 1.0) * (kPi * 0.25);
+            const double voicePanAngle = (voice.panPos + 1.0) * (kPi * 0.25);
             const double vPanL = kSqrt2 * std::cos(voicePanAngle);
             const double vPanR = kSqrt2 * std::sin(voicePanAngle);
 
@@ -1484,6 +1481,14 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             nyLowState.fill(0.0);
             nyMidState.fill(0.0);
             nyHighState.fill(0.0);
+        }
+
+        // Global stereo width (Spread): 0% = mono, 100% = full stereo.
+        {
+            const double mid = 0.5 * (outSampleL + outSampleR);
+            const double side = 0.5 * (outSampleL - outSampleR) * spread;
+            outSampleL = mid + side;
+            outSampleR = mid - side;
         }
 
         // Output Gain (Vol)
