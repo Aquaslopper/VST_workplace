@@ -15,10 +15,11 @@ constexpr int kMiniControlWidth = 54;
 constexpr int kMiniControlHeight = 68;
 constexpr int kMaxFlatColumns = 4;
 
-const juce::Colour kLabelColour      { 0xFFD9D4C8 };
-const juce::Colour kSectionColour    { 0xFFB8B3A6 };
-const juce::Colour kValueColour      { 0xFFA29D90 };
-const juce::Colour kValueHoverColour { 0xFFE3A145 };
+const juce::Colour kLabelColour        { 0xFFD9D4C8 };
+const juce::Colour kWarningLabelColour { 0xFFE84A4A };
+const juce::Colour kSectionColour      { 0xFFB8B3A6 };
+const juce::Colour kValueColour        { 0xFFA29D90 };
+const juce::Colour kValueHoverColour   { 0xFFE3A145 };
 
 class RotarySlider final : public juce::Slider
 {
@@ -75,7 +76,9 @@ public:
         nameLabel.setText(displayLabel.toUpperCase(), juce::dontSendNotification);
         nameLabel.setJustificationType(juce::Justification::centred);
         nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 9.0f : 10.5f));
-        nameLabel.setColour(juce::Label::textColourId, kLabelColour);
+        const auto* paramWithId = dynamic_cast<const juce::AudioProcessorParameterWithID*>(&param);
+        const bool isWarningParam = (paramWithId != nullptr && paramWithId->paramID == "bus_drive");
+        nameLabel.setColour(juce::Label::textColourId, isWarningParam ? kWarningLabelColour : kLabelColour);
         nameLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(nameLabel);
 
