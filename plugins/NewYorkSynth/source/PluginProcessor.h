@@ -68,6 +68,8 @@ private:
         double holdSample = 0.0;
         double holdCounter = 0.0;
         double rattlePhase = 0.0;
+        double inRms2 = 1.0e-4;
+        double outRms2 = 1.0e-4;
 
         void reset() noexcept
         {
@@ -96,6 +98,8 @@ private:
             holdSample = 0.0;
             holdCounter = 0.0;
             rattlePhase = 0.0;
+            inRms2 = 1.0e-4;
+            outRms2 = 1.0e-4;
         }
 
         double process(double x, int type, double drive, double bias, double sampleRate) noexcept;
