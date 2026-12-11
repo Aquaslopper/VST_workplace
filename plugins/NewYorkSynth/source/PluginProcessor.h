@@ -206,6 +206,7 @@ private:
     juce::AudioParameterChoice* busFlavorParam = nullptr;
     juce::AudioParameterFloat* busDriveParam = nullptr;
     juce::AudioParameterFloat* nyParallelParam = nullptr;
+    juce::AudioParameterFloat* gainRedParam = nullptr;
     juce::AudioParameterFloat* volParam = nullptr;
     juce::AudioParameterFloat* spreadParam = nullptr;
     juce::AudioParameterFloat* glideParam = nullptr;
@@ -233,12 +234,15 @@ private:
     std::array<double, 2> nyLowState {};
     std::array<double, 2> nyMidState {};
     std::array<double, 2> nyHighState {};
+    double busDriveEnv = 0.1;
+    double limiterGrDb = 0.0;
 
     double currentSampleRate = 44100.0;
     double cutoffA = 1800.0;
     double resoA = 0.35;
     double nyParallelA = 0.35;
     double busDriveA = 0.45;
+    double gainRedA = 0.0;
     double volGainA = 1.0;
 
     uint32_t fpdL = 17;

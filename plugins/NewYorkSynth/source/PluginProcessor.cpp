@@ -625,6 +625,18 @@ PluginProcessor::PluginProcessor()
     }
 
     // Column 6: NY Parallel & Output
+    const auto gainRedAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            if (v < 0.05f)
+                return juce::String("0.0 dB");
+            return "-" + juce::String(v, 1) + " dB";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            return std::abs(text.trim().getFloatValue());
+        });
+
     auto nyGroup = std::make_unique<juce::AudioProcessorParameterGroup>("nyparallel", "NY Parallel", "|");
     {
         auto flavor = std::make_unique<juce::AudioParameterChoice>(
@@ -635,6 +647,9 @@ PluginProcessor::PluginProcessor()
         auto nyParallel = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("ny_parallel", 1), "NY Parallel",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.35f, pctAttrs);
+        auto gainRed = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("gain_red", 1), "Gain Red",
+            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, gainRedAttrs);
         auto vol = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("out_vol", 1), "Vol",
             juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, dbAttrs);
@@ -650,6 +665,7 @@ PluginProcessor::PluginProcessor()
         busFlavorParam = flavor.get();
         busDriveParam = busDrive.get();
         nyParallelParam = nyParallel.get();
+        gainRedParam = gainRed.get();
         volParam = vol.get();
         spreadParam = spread.get();
         glideParam = glide.get();
@@ -660,6 +676,7 @@ PluginProcessor::PluginProcessor()
         nyGroup->addChild(std::move(flavor));
         nyGroup->addChild(std::move(busDrive));
         nyGroup->addChild(std::move(nyParallel));
+        nyGroup->addChild(std::move(gainRed));
         nyGroup->addChild(std::move(vol));
         nyGroup->addChild(std::move(nySub));
         addParameterGroup(std::move(nyGroup));
@@ -757,11 +774,14 @@ void PluginProcessor::resetSynthState()
     nyLowState.fill(0.0);
     nyMidState.fill(0.0);
     nyHighState.fill(0.0);
+    busDriveEnv = 0.1;
+    limiterGrDb = 0.0;
 
     cutoffA = static_cast<double>(cutoffParam->get());
     resoA = static_cast<double>(resoParam->get());
     nyParallelA = static_cast<double>(nyParallelParam->get());
     busDriveA = static_cast<double>(busDriveParam->get());
+    gainRedA = static_cast<double>(gainRedParam->get());
     volGainA = std::pow(10.0, static_cast<double>(volParam->get()) / 20.0);
 }
 
@@ -1026,6 +1046,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     const int busFlavor = busFlavorParam->getIndex();
     const double busDriveB = static_cast<double>(busDriveParam->get());
     const double nyParallelB = static_cast<double>(nyParallelParam->get());
+    const double gainRedB = static_cast<double>(gainRedParam->get());
     const double volGainB = std::pow(10.0, static_cast<double>(volParam->get()) / 20.0);
     const double spread = static_cast<double>(spreadParam->get());
     const double glideMs = static_cast<double>(glideParam->get());
@@ -1037,6 +1058,11 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.020 * currentSampleRate));
     const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.160 * currentSampleRate));
     const double nyScHpR = 1.0 - std::exp(-kTwoPi * std::min(85.0, 0.35 * currentSampleRate) / currentSampleRate);
+    // Envelope-normalized Bus Drive tracker (6 ms attack / 220 ms release)
+    const double busEnvAtt = 1.0 - std::exp(-1.0 / (0.006 * currentSampleRate));
+    const double busEnvRel = 1.0 - std::exp(-1.0 / (0.220 * currentSampleRate));
+    // Output Peak Limiter release (80 ms exponential recovery in dB domain)
+    const double limRelCoef = std::exp(-1.0 / (0.080 * currentSampleRate));
     // Classic NY Smile EQ crossovers (55 Hz HPF, 140 Hz low-shelf, 750 Hz mid-scoop, 6.5 kHz air-shelf)
     const double nyHpR = 1.0 - std::exp(-kTwoPi * std::min(55.0, 0.35 * currentSampleRate) / currentSampleRate);
     const double nyLowC = 1.0 - std::exp(-kTwoPi * std::min(140.0, 0.35 * currentSampleRate) / currentSampleRate);
@@ -1060,6 +1086,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double reso = resoA + (resoB - resoA) * ramp;
         const double nyParallel = nyParallelA + (nyParallelB - nyParallelA) * ramp;
         const double busDrive = busDriveA + (busDriveB - busDriveA) * ramp;
+        const double gainRed = gainRedA + (gainRedB - gainRedA) * ramp;
         const double masterVol = volGainA + (volGainB - volGainA) * ramp;
 
         // Global LFO with phase-skew + ChowPhaser LDR exponential power-curve Warp (zero tanh clipping)
@@ -1321,9 +1348,13 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             const double eqL = applySmile(compL, 0);
             const double eqR = applySmile(compR, 1);
 
-            // 3. Parallel Bus Texture Saturation (Flavor + Bus Drive) — zero forced minimum drive, zero output limiter
-            const double texL = busDist[0].process(eqL * 2.2, busFlavor, busDrive, 0.08 * busDrive, currentSampleRate) / 2.2;
-            const double texR = busDist[1].process(eqR * 2.2, busFlavor, busDrive, -0.08 * busDrive, currentSampleRate) / 2.2;
+            // 3. Envelope-normalized Bus Drive Saturation (Flavor + Bus Drive) — consistent crunch across 1 note or chords, level-matched
+            const double busPeak = std::max(std::abs(eqL), std::abs(eqR));
+            const double busEnvCoef = (busPeak > busDriveEnv) ? busEnvAtt : busEnvRel;
+            busDriveEnv += busEnvCoef * (busPeak - busDriveEnv);
+            const double normScale = std::clamp(0.65 / std::max(busDriveEnv, 0.04), 0.45, 5.0);
+            const double texL = busDist[0].process(eqL * normScale, busFlavor, busDrive, 0.08 * busDrive, currentSampleRate) / normScale;
+            const double texR = busDist[1].process(eqR * normScale, busFlavor, busDrive, -0.08 * busDrive, currentSampleRate) / normScale;
 
             // 4. Balanced NY Aux Send blend:
             //    0% -> 50%: untouched dry (1.0) + parallel NY return rising underneath (0.0 -> 0.55)
@@ -1340,6 +1371,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         else
         {
             nyCompEnv *= (1.0 - nyRelCoef);
+            busDriveEnv += busEnvRel * (0.04 - busDriveEnv);
             nyScHpX1.fill(0.0);
             nyScHpY1.fill(0.0);
             nyHpX1.fill(0.0);
@@ -1349,7 +1381,22 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             nyHighState.fill(0.0);
         }
 
-        // Pure un-limited Master Vol straight to the DAW/musician (NaN/Inf safety only)
+        // THE ONLY LIMITER: Stereo-linked transparent brickwall peak limiter after NY mix, before Vol
+        // Gain Red = 0.0 dB..24.0 dB lowers ceiling from 0.0 dBFS down to -24.0 dBFS (0 ms attack, 80 ms dB-domain release)
+        const double outPeak = std::max(std::abs(outSampleL), std::abs(outSampleR));
+        const double ceilingLin = std::pow(10.0, -gainRed / 20.0);
+        const double targetGrDb = (outPeak > ceilingLin) ? (20.0 * std::log10(outPeak / ceilingLin)) : 0.0;
+        if (targetGrDb > limiterGrDb)
+            limiterGrDb = targetGrDb;
+        else
+            limiterGrDb *= limRelCoef;
+        if (limiterGrDb < 1.0e-7)
+            limiterGrDb = 0.0;
+        const double limGain = std::pow(10.0, -limiterGrDb / 20.0);
+        outSampleL *= limGain;
+        outSampleR *= limGain;
+
+        // Output Gain (Vol) straight to the DAW (NaN/Inf safety only)
         const double finalL = std::isfinite(outSampleL) ? (outSampleL * masterVol) : 0.0;
         const double finalR = std::isfinite(outSampleR) ? (outSampleR * masterVol) : 0.0;
 
@@ -1382,6 +1429,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     resoA = resoB;
     nyParallelA = nyParallelB;
     busDriveA = busDriveB;
+    gainRedA = gainRedB;
     volGainA = volGainB;
 }
 
