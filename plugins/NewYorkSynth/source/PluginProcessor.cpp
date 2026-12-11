@@ -1371,7 +1371,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                             if (pv >= 1.0)
                                 pv -= 1.0;
                             const double sv = (2.0 * pv - 1.0) - polyBlep(pv, dtV);
-                            const double theta = (kPanSign[v] + 1.0) * (kPi * 0.25);
+                            const double panPos = kPanSign[v] * spread;
+                            const double theta = (panPos + 1.0) * (kPi * 0.25);
                             const double gL = std::cos(theta) * 0.52;
                             const double gR = std::sin(theta) * 0.52;
                             superL += sv * gL;
@@ -1435,9 +1436,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 filteredR = hp1R;
             }
 
-            // Constant-power polyphonic Diverge voice panning (no comb-filter allpass notches)
+            // Constant-power polyphonic Diverge panning; Spread scales the voice positions from mono to full placement.
             constexpr double kSqrt2 = 1.4142135623730950488;
-            const double voicePanAngle = (voice.panPos + 1.0) * (kPi * 0.25);
+            const double voicePanAngle = (voice.panPos * spread + 1.0) * (kPi * 0.25);
             const double vPanL = kSqrt2 * std::cos(voicePanAngle);
             const double vPanR = kSqrt2 * std::sin(voicePanAngle);
 
@@ -1479,8 +1480,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             const double eqL = applySmile(nyL, 0);
             const double eqR = applySmile(nyR, 1);
 
-            const double texL = busDist[0].process(eqL, busFlavor, busDrive, busDrive, 0.08 * busDrive, currentSampleRate);
-            const double texR = busDist[1].process(eqR, busFlavor, busDrive, busDrive, -0.08 * busDrive, currentSampleRate);
+            const double stereoBias = 0.08 * busDrive * spread;
+            const double texL = busDist[0].process(eqL, busFlavor, busDrive, busDrive, stereoBias, currentSampleRate);
+            const double texR = busDist[1].process(eqR, busFlavor, busDrive, busDrive, -stereoBias, currentSampleRate);
 
             // True New York Parallel: Dry stays 100% untouched (1.0), parallel return adds on top (0% -> 100%)
             outSampleL = sumL + nyParallel * texL;
@@ -1496,14 +1498,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             nyHighState.fill(0.0);
         }
 
-        // Global stereo width (Spread): 0% = mono, 100% = full stereo.
-        {
-            const double mid = 0.5 * (outSampleL + outSampleR);
-            const double side = 0.5 * (outSampleL - outSampleR) * spread;
-            outSampleL = mid + side;
-            outSampleR = mid - side;
-        }
-
+        // Spread is applied to voice/unison panning before summing, not as a post-sum M/S matrix.
         // Output Gain (Vol)
         double finalL = std::isfinite(outSampleL) ? (outSampleL * masterVol) : 0.0;
         double finalR = std::isfinite(outSampleR) ? (outSampleR * masterVol) : 0.0;
