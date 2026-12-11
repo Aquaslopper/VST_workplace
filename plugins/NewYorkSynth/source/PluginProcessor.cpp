@@ -1,0 +1,1200 @@
+#include "PluginProcessor.h"
+#include "BasePluginEditor.h"
+#include <algorithm>
+#include <cmath>
+#include <memory>
+
+namespace
+{
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTwoPi = 6.28318530717958647692;
+
+const juce::StringArray kWaveChoices { "Sine", "Tri", "Saw", "Pulse", "Super" };
+const juce::StringArray kDistChoices { "Tube", "Tape", "Mech", "Amp", "Fold", "FM", "Bit" };
+const juce::StringArray kFilterModeChoices { "LP24", "LP12", "BP12", "HP12" };
+
+inline double polyBlep(double t, double dt) noexcept
+{
+    if (dt <= 0.0 || dt >= 0.5)
+        return 0.0;
+    if (t < dt)
+    {
+        const double x = t / dt;
+        return x + x - x * x - 1.0;
+    }
+    if (t > 1.0 - dt)
+    {
+        const double x = (t - 1.0) / dt;
+        return x * x + x + x + 1.0;
+    }
+    return 0.0;
+}
+
+inline double midiNoteToHz(int note, double semisOffset) noexcept
+{
+    return 440.0 * std::pow(2.0, (static_cast<double>(note) + semisOffset - 69.0) / 12.0);
+}
+} // namespace
+
+double PluginProcessor::DistStage::process(double x, int type, double drive, double bias, double sampleRate) noexcept
+{
+    if (drive <= 0.0005)
+        return x;
+
+    const double d = std::clamp(drive, 0.0, 1.0);
+    const double b = std::clamp(bias, -1.0, 1.0);
+    double shaped = x;
+
+    switch (type)
+    {
+        case 0: // Tube: asymmetric triode saturation + 2nd-order even harmonics
+        {
+            const double gain = 1.0 + d * 11.0;
+            const double v = x * gain + b * 0.85;
+            const double pos = std::tanh(v + 0.22 * v * v);
+            const double neg = std::tanh(v * 0.92);
+            shaped = (v >= 0.0 ? pos : neg) * 0.72;
+            break;
+        }
+
+        case 1: // Tape: warm hysteresis + HF slew compression + odd saturation
+        {
+            const double gain = 1.0 + d * 9.0;
+            const double lpCoef = 1.0 - std::exp(-kTwoPi * std::min(9500.0 - d * 4200.0, 0.42 * sampleRate) / sampleRate);
+            lpState += lpCoef * (x - lpState);
+            const double warm = 0.65 * lpState + 0.35 * x;
+            const double v = warm * gain + b * 0.6;
+            shaped = (0.85 * std::tanh(v) + 0.15 * std::tanh(v * 0.5)) * 0.85;
+            break;
+        }
+
+        case 2: // Mech: mechanical rattle + crossover deadzone + physical micro-flutter
+        {
+            const double gain = 1.0 + d * 10.0;
+            rattlePhase += (28.0 + d * 85.0) / sampleRate;
+            if (rattlePhase >= 1.0)
+                rattlePhase -= 1.0;
+            const double rattle = std::sin(kTwoPi * rattlePhase) * (0.12 * d * std::min(1.0, std::abs(x) * 2.5));
+            const double thresh = 0.04 + d * 0.22;
+            const double v = x * gain + b * 0.7 + rattle;
+            double dz = 0.0;
+            if (v > thresh)
+                dz = v - thresh;
+            else if (v < -thresh)
+                dz = v + thresh;
+            shaped = std::tanh(dz * 1.15) * 0.9;
+            break;
+        }
+
+        case 3: // Amp: mid-pushed diode asymmetry + cabinet edge
+        {
+            const double lpCoef = 1.0 - std::exp(-kTwoPi * std::min(5800.0, 0.42 * sampleRate) / sampleRate);
+            const double gain = 1.0 + d * 16.0;
+            const double v = x * gain + b * 0.95;
+            const double asym = (v >= 0.0) ? (v / (1.0 + 0.9 * v)) : (v / (1.0 - 1.6 * v));
+            lpState += lpCoef * (asym - lpState);
+            shaped = (0.75 * lpState + 0.25 * asym) * 0.85;
+            break;
+        }
+
+        case 4: // Fold: West-Coast wavefolder
+        {
+            const double foldGain = 1.0 + d * 8.5;
+            const double v = (x * foldGain) + b * 1.25;
+            shaped = std::sin(v * 1.45) * 0.72;
+            break;
+        }
+
+        case 5: // FM: self-phase modulation grit
+        {
+            const double gain = 1.0 + d * 7.5;
+            const double mod = std::sin(kPi * std::clamp(x * gain + fmState * (0.4 + d * 0.85) + b * 0.8, -4.0, 4.0));
+            fmState = 0.55 * fmState + 0.45 * mod;
+            shaped = mod * 0.75;
+            break;
+        }
+
+        case 6: // Bit: smooth sample-rate decimation + bit steps + rectification
+        default:
+        {
+            const double stepSamples = 1.0 + d * d * 24.0 * (sampleRate / 44100.0);
+            holdCounter += 1.0;
+            if (holdCounter >= stepSamples)
+            {
+                holdCounter -= stepSamples;
+                const double levels = 2.0 + (1.0 - d) * 30.0;
+                const double biased = x + b * 0.55;
+                const double rect = biased + std::abs(b) * 0.45 * (std::abs(biased) - biased);
+                holdSample = std::round(std::clamp(rect, -1.5, 1.5) * levels) / levels;
+            }
+            shaped = holdSample * 0.85;
+            break;
+        }
+    }
+
+    // DC blocker (~9 Hz) so asymmetric Bias never shifts speaker center
+    const double r = 1.0 - std::exp(-kTwoPi * 9.0 / sampleRate);
+    const double dcOut = shaped - dcX1 + (1.0 - r) * dcY1;
+    dcX1 = shaped;
+    dcY1 = dcOut;
+
+    const double blend = std::clamp(d * 2.5, 0.0, 1.0);
+    return x + blend * (dcOut - x);
+}
+
+void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm, double drive, double sampleRate,
+                                      double& lpOut, double& bpOut, double& hpOut) noexcept
+{
+    const double fc = std::clamp(cutoffHz, 20.0, 0.45 * sampleRate);
+    const double g = std::tan(kPi * fc / sampleRate);
+    const double k = 2.0 - 1.92 * std::clamp(resNorm, 0.0, 0.96);
+
+    const double driveGain = 1.0 + drive * 3.5;
+    const double drivenIn = (drive > 0.001) ? (std::tanh(v0 * driveGain) / driveGain) * (1.0 + 0.55 * drive) : v0;
+
+    const double a1 = 1.0 / (1.0 + g * (g + k));
+    const double a2 = g * a1;
+    const double a3 = g * a2;
+
+    const double v3 = drivenIn - ic2eq;
+    const double v1 = a1 * ic1eq + a2 * v3;
+    const double v2 = ic2eq + a2 * ic1eq + a3 * v3;
+
+    if (drive > 0.001)
+    {
+        const double s = 1.0 + drive * 2.5;
+        ic1eq = std::tanh((2.0 * v1 - ic1eq) * s) / s;
+        ic2eq = 2.0 * v2 - ic2eq;
+    }
+    else
+    {
+        ic1eq = 2.0 * v1 - ic1eq;
+        ic2eq = 2.0 * v2 - ic2eq;
+    }
+
+    lpOut = v2;
+    bpOut = v1;
+    hpOut = drivenIn - k * v1 - v2;
+}
+
+PluginProcessor::PluginProcessor()
+    : AudioProcessor(BusesProperties()
+        .withOutput("Output", juce::AudioChannelSet::stereo(), true))
+{
+    const auto pctAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            return juce::String(juce::roundToInt(v * 100.0f)) + "%";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            const auto trimmed = text.trim();
+            if (trimmed.endsWithChar('%'))
+                return trimmed.dropLastCharacters(1).trim().getFloatValue() / 100.0f;
+            return trimmed.getFloatValue();
+        });
+
+    const auto signedPctAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            const int pct = juce::roundToInt(v * 100.0f);
+            return (pct > 0 ? "+" : "") + juce::String(pct) + "%";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            const auto trimmed = text.trim();
+            if (trimmed.endsWithChar('%'))
+                return trimmed.dropLastCharacters(1).trim().getFloatValue() / 100.0f;
+            return trimmed.getFloatValue();
+        });
+
+    const auto semiAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            const int st = juce::roundToInt(v);
+            return (st > 0 ? "+" : "") + juce::String(st) + " st";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            return text.trim().getFloatValue();
+        });
+
+    const auto centsAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            const int ct = juce::roundToInt(v);
+            return (ct > 0 ? "+" : "") + juce::String(ct) + " ct";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            return text.trim().getFloatValue();
+        });
+
+    const auto freqAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            if (v >= 1000.0f)
+                return juce::String(v / 1000.0f, 1) + " kHz";
+            return juce::String(juce::roundToInt(v)) + " Hz";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            const auto trimmed = text.trim();
+            if (trimmed.endsWithIgnoreCase("kHz"))
+                return trimmed.dropLastCharacters(3).trim().getFloatValue() * 1000.0f;
+            return trimmed.getFloatValue();
+        });
+
+    const auto lfoFreqAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            return juce::String(v, 2) + " Hz";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            return text.trim().getFloatValue();
+        });
+
+    const auto msAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            if (v >= 1000.0f)
+                return juce::String(v / 1000.0f, 2) + " s";
+            return juce::String(juce::roundToInt(v)) + " ms";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            const auto trimmed = text.trim();
+            if (trimmed.endsWithIgnoreCase("ms"))
+                return trimmed.dropLastCharacters(2).trim().getFloatValue();
+            if (trimmed.endsWithIgnoreCase("s"))
+                return trimmed.dropLastCharacters(1).trim().getFloatValue() * 1000.0f;
+            return trimmed.getFloatValue();
+        });
+
+    const auto dbAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int)
+        {
+            return (v > 0.05f ? "+" : "") + juce::String(v, 1) + " dB";
+        })
+        .withValueFromStringFunction([](const juce::String& text)
+        {
+            return text.trim().getFloatValue();
+        });
+
+    // Columns 1-3: OSC 1, OSC 2, OSC 3 (each with Ohmicide-style distortion strip)
+    const std::array<int, numOscs> defaultWaves { 2, 4, 2 }; // Saw, Super, Saw
+    const std::array<float, numOscs> defaultPitch { 0.0f, 0.0f, -12.0f };
+    const std::array<float, numOscs> defaultFine  { 0.0f, 9.0f, -6.0f };
+    const std::array<float, numOscs> defaultLevel { 0.85f, 0.60f, 0.55f };
+    const std::array<int, numOscs> defaultDist    { 0, 1, 3 }; // Tube, Tape, Amp
+    const std::array<float, numOscs> defaultDrive { 0.25f, 0.30f, 0.20f };
+
+    for (int o = 0; o < numOscs; ++o)
+    {
+        const size_t idx = static_cast<size_t>(o);
+        const auto num = juce::String(o + 1);
+        const auto groupName = "Osc " + num;
+        auto oscGroup = std::make_unique<juce::AudioProcessorParameterGroup>("osc" + num, groupName, "|");
+
+        auto wave = std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID("osc" + num + "_wave", 1), groupName + " Wave", kWaveChoices, defaultWaves[idx]);
+        auto pitch = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("osc" + num + "_pitch", 1), groupName + " Pitch",
+            juce::NormalisableRange<float>(-24.0f, 24.0f, 1.0f), defaultPitch[idx], semiAttrs);
+
+        auto tuneRow = std::make_unique<juce::AudioProcessorParameterGroup>("osc" + num + "_tunerow", groupName + " Tune", "|");
+        auto fine = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("osc" + num + "_fine", 1), groupName + " Fine",
+            juce::NormalisableRange<float>(-100.0f, 100.0f, 1.0f), defaultFine[idx], centsAttrs);
+        auto level = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("osc" + num + "_level", 1), groupName + " Level",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), defaultLevel[idx], pctAttrs);
+
+        auto distType = std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID("osc" + num + "_type", 1), groupName + " Type", kDistChoices, defaultDist[idx]);
+
+        auto distRow = std::make_unique<juce::AudioProcessorParameterGroup>("osc" + num + "_distrow", groupName + " Dist", "|");
+        auto drive = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("osc" + num + "_drive", 1), groupName + " Drive",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), defaultDrive[idx], pctAttrs);
+        auto bias = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("osc" + num + "_bias", 1), groupName + " Bias",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.0f, signedPctAttrs);
+
+        oscParams[idx].wave = wave.get();
+        oscParams[idx].pitch = pitch.get();
+        oscParams[idx].fine = fine.get();
+        oscParams[idx].level = level.get();
+        oscParams[idx].distType = distType.get();
+        oscParams[idx].drive = drive.get();
+        oscParams[idx].bias = bias.get();
+
+        tuneRow->addChild(std::move(fine));
+        tuneRow->addChild(std::move(level));
+        distRow->addChild(std::move(drive));
+        distRow->addChild(std::move(bias));
+
+        oscGroup->addChild(std::move(wave));
+        oscGroup->addChild(std::move(pitch));
+        oscGroup->addChild(std::move(tuneRow));
+        oscGroup->addChild(std::move(distType));
+        oscGroup->addChild(std::move(distRow));
+        addParameterGroup(std::move(oscGroup));
+    }
+
+    // Column 4: Filter
+    auto fltGroup = std::make_unique<juce::AudioProcessorParameterGroup>("filter", "Filter", "|");
+    {
+        auto cutoff = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("flt_cutoff", 1), "Cutoff",
+            juce::NormalisableRange<float>(20.0f, 20000.0f, 0.0f, 0.28f), 4500.0f, freqAttrs);
+        auto reso = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("flt_reso", 1), "Reso",
+            juce::NormalisableRange<float>(0.0f, 0.95f, 0.0f), 0.22f, pctAttrs);
+        auto envAmt = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("flt_env", 1), "Env Amt",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.45f, signedPctAttrs);
+        auto fltDrive = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("flt_drive", 1), "Flt Drive",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.25f, pctAttrs);
+
+        auto fltSub = std::make_unique<juce::AudioProcessorParameterGroup>("flt_sub", "Filter Mode", "|");
+        auto mode = std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID("flt_mode", 1), "Mode", kFilterModeChoices, 0);
+        auto keyTrk = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("flt_keytrk", 1), "KeyTrk",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.35f, pctAttrs);
+
+        cutoffParam = cutoff.get();
+        resoParam = reso.get();
+        envAmtParam = envAmt.get();
+        fltDriveParam = fltDrive.get();
+        fltModeParam = mode.get();
+        keyTrkParam = keyTrk.get();
+
+        fltSub->addChild(std::move(mode));
+        fltSub->addChild(std::move(keyTrk));
+
+        fltGroup->addChild(std::move(cutoff));
+        fltGroup->addChild(std::move(reso));
+        fltGroup->addChild(std::move(envAmt));
+        fltGroup->addChild(std::move(fltDrive));
+        fltGroup->addChild(std::move(fltSub));
+        addParameterGroup(std::move(fltGroup));
+    }
+
+    // Column 5: Env & LFO (with LFO Warp distortion)
+    auto modGroup = std::make_unique<juce::AudioProcessorParameterGroup>("envlfo", "Env & LFO", "|");
+    {
+        auto envRow1 = std::make_unique<juce::AudioProcessorParameterGroup>("env_row1", "AD", "|");
+        auto att = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("env_att", 1), "Attack",
+            juce::NormalisableRange<float>(1.0f, 4000.0f, 0.0f, 0.35f), 8.0f, msAttrs);
+        auto dec = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("env_dec", 1), "Decay",
+            juce::NormalisableRange<float>(5.0f, 5000.0f, 0.0f, 0.35f), 320.0f, msAttrs);
+
+        auto envRow2 = std::make_unique<juce::AudioProcessorParameterGroup>("env_row2", "SR", "|");
+        auto sus = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("env_sus", 1), "Sustain",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.72f, pctAttrs);
+        auto rel = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("env_rel", 1), "Release",
+            juce::NormalisableRange<float>(5.0f, 6000.0f, 0.0f, 0.35f), 260.0f, msAttrs);
+
+        auto lfoRate = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("lfo_rate", 1), "LFO Rate",
+            juce::NormalisableRange<float>(0.05f, 25.0f, 0.0f, 0.35f), 2.4f, lfoFreqAttrs);
+        auto lfoWarp = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("lfo_warp", 1), "LFO Warp",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.15f, pctAttrs);
+
+        auto lfoDest = std::make_unique<juce::AudioProcessorParameterGroup>("lfo_dest", "LFO Dest", "|");
+        auto toPitch = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("lfo_pitch", 1), "To Pitch",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.0f, signedPctAttrs);
+        auto toCut = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("lfo_cut", 1), "To Cut",
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.18f, signedPctAttrs);
+
+        attackParam = att.get();
+        decayParam = dec.get();
+        sustainParam = sus.get();
+        releaseParam = rel.get();
+        lfoRateParam = lfoRate.get();
+        lfoWarpParam = lfoWarp.get();
+        lfoToPitchParam = toPitch.get();
+        lfoToCutoffParam = toCut.get();
+
+        envRow1->addChild(std::move(att));
+        envRow1->addChild(std::move(dec));
+        envRow2->addChild(std::move(sus));
+        envRow2->addChild(std::move(rel));
+        lfoDest->addChild(std::move(toPitch));
+        lfoDest->addChild(std::move(toCut));
+
+        modGroup->addChild(std::move(envRow1));
+        modGroup->addChild(std::move(envRow2));
+        modGroup->addChild(std::move(lfoRate));
+        modGroup->addChild(std::move(lfoWarp));
+        modGroup->addChild(std::move(lfoDest));
+        addParameterGroup(std::move(modGroup));
+    }
+
+    // Column 6: NY Parallel & Output
+    auto nyGroup = std::make_unique<juce::AudioProcessorParameterGroup>("nyparallel", "NY Parallel", "|");
+    {
+        auto flavor = std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID("bus_flavor", 1), "Flavor", kDistChoices, 0);
+        auto busDrive = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("bus_drive", 1), "Bus Drive",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.45f, pctAttrs);
+        auto nyParallel = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("ny_parallel", 1), "NY Parallel",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.35f, pctAttrs);
+        auto vol = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("out_vol", 1), "Vol",
+            juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, dbAttrs);
+
+        auto nySub = std::make_unique<juce::AudioProcessorParameterGroup>("ny_sub", "Output Detail", "|");
+        auto spread = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("out_spread", 1), "Spread",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.40f, pctAttrs);
+        auto glide = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("out_glide", 1), "Glide",
+            juce::NormalisableRange<float>(0.0f, 500.0f, 0.0f, 0.45f), 0.0f, msAttrs);
+
+        busFlavorParam = flavor.get();
+        busDriveParam = busDrive.get();
+        nyParallelParam = nyParallel.get();
+        volParam = vol.get();
+        spreadParam = spread.get();
+        glideParam = glide.get();
+
+        nySub->addChild(std::move(spread));
+        nySub->addChild(std::move(glide));
+
+        nyGroup->addChild(std::move(flavor));
+        nyGroup->addChild(std::move(busDrive));
+        nyGroup->addChild(std::move(nyParallel));
+        nyGroup->addChild(std::move(vol));
+        nyGroup->addChild(std::move(nySub));
+        addParameterGroup(std::move(nyGroup));
+    }
+
+    resetSynthState();
+}
+
+PluginProcessor::~PluginProcessor() = default;
+
+const juce::String PluginProcessor::getName() const
+{
+    return JucePlugin_Name;
+}
+
+bool PluginProcessor::acceptsMidi() const
+{
+#if JucePlugin_WantsMidiInput
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool PluginProcessor::producesMidi() const
+{
+#if JucePlugin_ProducesMidiOutput
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool PluginProcessor::isMidiEffect() const
+{
+#if JucePlugin_IsMidiEffect
+    return true;
+#else
+    return false;
+#endif
+}
+
+double PluginProcessor::getTailLengthSeconds() const
+{
+    return 2.0;
+}
+
+int PluginProcessor::getNumPrograms()
+{
+    return 1;
+}
+
+int PluginProcessor::getCurrentProgram()
+{
+    return 0;
+}
+
+void PluginProcessor::setCurrentProgram(int index)
+{
+    juce::ignoreUnused(index);
+}
+
+const juce::String PluginProcessor::getProgramName(int index)
+{
+    juce::ignoreUnused(index);
+    // Steinberg's VST3 validator fails plugins whose single default program has no name
+    return "Default";
+}
+
+void PluginProcessor::changeProgramName(int index, const juce::String& newName)
+{
+    juce::ignoreUnused(index, newName);
+}
+
+void PluginProcessor::resetSynthState()
+{
+    for (auto& v : voices)
+        v.reset();
+
+    for (auto& d : busDist)
+        d.reset();
+
+    voiceCounter = 0;
+    sustainPedal = false;
+    pitchBendSemis = 0.0;
+    modWheel = 0.0;
+    lfoPhase = 0.0;
+    lfoShValue = 0.0;
+    lfoPrevHalf = 0.0;
+    nyCompEnv = 0.0;
+
+    cutoffA = static_cast<double>(cutoffParam->get());
+    resoA = static_cast<double>(resoParam->get());
+    nyParallelA = static_cast<double>(nyParallelParam->get());
+    busDriveA = static_cast<double>(busDriveParam->get());
+    volGainA = std::pow(10.0, static_cast<double>(volParam->get()) / 20.0);
+}
+
+void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
+{
+    juce::ignoreUnused(samplesPerBlock);
+    currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+    resetSynthState();
+}
+
+void PluginProcessor::releaseResources()
+{
+    resetSynthState();
+}
+
+bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
+{
+    if (!layouts.getMainInputChannelSet().isDisabled())
+        return false;
+
+    const auto& outSet = layouts.getMainOutputChannelSet();
+    return outSet == juce::AudioChannelSet::mono() || outSet == juce::AudioChannelSet::stereo();
+}
+
+bool PluginProcessor::supportsDoublePrecisionProcessing() const
+{
+    return true;
+}
+
+void PluginProcessor::startVoice(int noteNumber, float velocity)
+{
+    int chosenIdx = -1;
+    // Reuse same note if already sounding
+    for (int i = 0; i < maxVoices; ++i)
+    {
+        if (voices[static_cast<size_t>(i)].active && voices[static_cast<size_t>(i)].noteNumber == noteNumber)
+        {
+            chosenIdx = i;
+            break;
+        }
+    }
+
+    // Otherwise pick an idle voice
+    if (chosenIdx < 0)
+    {
+        for (int i = 0; i < maxVoices; ++i)
+        {
+            if (!voices[static_cast<size_t>(i)].active)
+            {
+                chosenIdx = i;
+                break;
+            }
+        }
+    }
+
+    // Otherwise steal quietest/oldest releasing voice, or oldest active voice
+    if (chosenIdx < 0)
+    {
+        double lowestScore = 1e9;
+        for (int i = 0; i < maxVoices; ++i)
+        {
+            const auto& v = voices[static_cast<size_t>(i)];
+            const double releaseBias = (v.envStage == Voice::EnvStage::release) ? 0.0 : 10.0;
+            const double score = releaseBias + v.envLevel + static_cast<double>(v.noteAge) * 1e-9;
+            if (score < lowestScore)
+            {
+                lowestScore = score;
+                chosenIdx = i;
+            }
+        }
+    }
+
+    auto& voice = voices[static_cast<size_t>(std::max(0, chosenIdx))];
+    const double glideMs = static_cast<double>(glideParam->get());
+    const double newHz = midiNoteToHz(noteNumber, 0.0);
+
+    // Find most recent active pitch if glide is enabled
+    double prevFreq = newHz;
+    if (glideMs > 1.0)
+    {
+        uint64_t newestAge = 0;
+        for (const auto& other : voices)
+        {
+            if (other.active && other.noteAge > newestAge)
+            {
+                newestAge = other.noteAge;
+                prevFreq = other.currentFreqHz;
+            }
+        }
+    }
+
+    const bool retrigger = !voice.active;
+    if (retrigger)
+    {
+        voice.reset();
+        voice.currentFreqHz = prevFreq;
+    }
+
+    voice.active = true;
+    voice.sustained = false;
+    voice.noteNumber = noteNumber;
+    voice.noteAge = ++voiceCounter;
+    voice.velocity = std::clamp(static_cast<double>(velocity), 0.05, 1.0);
+    voice.targetFreqHz = newHz;
+    if (glideMs <= 1.0)
+        voice.currentFreqHz = newHz;
+
+    voice.envStage = Voice::EnvStage::attack;
+}
+
+void PluginProcessor::releaseVoice(int noteNumber)
+{
+    for (auto& voice : voices)
+    {
+        if (voice.active && voice.noteNumber == noteNumber && voice.envStage != Voice::EnvStage::release)
+        {
+            if (sustainPedal)
+            {
+                voice.sustained = true;
+            }
+            else
+            {
+                voice.envStage = Voice::EnvStage::release;
+                voice.envReleaseStart = voice.envLevel;
+                voice.envReleasePos = 0.0;
+            }
+        }
+    }
+}
+
+void PluginProcessor::handleMidiMessage(const juce::MidiMessage& msg)
+{
+    if (msg.isNoteOn())
+    {
+        if (msg.getFloatVelocity() <= 0.0f)
+            releaseVoice(msg.getNoteNumber());
+        else
+            startVoice(msg.getNoteNumber(), msg.getFloatVelocity());
+    }
+    else if (msg.isNoteOff())
+    {
+        releaseVoice(msg.getNoteNumber());
+    }
+    else if (msg.isPitchWheel())
+    {
+        const double norm = (static_cast<double>(msg.getPitchWheelValue()) - 8192.0) / 8192.0;
+        pitchBendSemis = std::clamp(norm, -1.0, 1.0) * 2.0;
+    }
+    else if (msg.isController())
+    {
+        if (msg.getControllerNumber() == 1)
+        {
+            modWheel = static_cast<double>(msg.getControllerValue()) / 127.0;
+        }
+        else if (msg.getControllerNumber() == 64)
+        {
+            const bool down = msg.getControllerValue() >= 64;
+            if (!down && sustainPedal)
+            {
+                for (auto& v : voices)
+                {
+                    if (v.active && v.sustained)
+                    {
+                        v.sustained = false;
+                        v.envStage = Voice::EnvStage::release;
+                        v.envReleaseStart = v.envLevel;
+                        v.envReleasePos = 0.0;
+                    }
+                }
+            }
+            sustainPedal = down;
+        }
+        else if (msg.getControllerNumber() == 120 || msg.getControllerNumber() == 123)
+        {
+            for (auto& v : voices)
+                v.reset();
+            sustainPedal = false;
+        }
+    }
+    else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+    {
+        for (auto& v : voices)
+            v.reset();
+        sustainPedal = false;
+    }
+}
+
+void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    processAudio(buffer, midiMessages);
+}
+
+void PluginProcessor::processBlock(juce::AudioBuffer<double>& buffer, juce::MidiBuffer& midiMessages)
+{
+    processAudio(buffer, midiMessages);
+}
+
+template <typename SampleType>
+void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::MidiBuffer& midiMessages)
+{
+    juce::ScopedNoDenormals noDenormals;
+
+    const int numSamples = buffer.getNumSamples();
+    buffer.clear();
+
+    if (numSamples <= 0)
+        return;
+
+    auto* outBus = getBus(false, 0);
+    if (outBus == nullptr || !outBus->isEnabled())
+        return;
+
+    auto mainOutput = getBusBuffer(buffer, false, 0);
+    const int numOutChannels = mainOutput.getNumChannels();
+    if (numOutChannels <= 0)
+        return;
+
+    SampleType* outL = mainOutput.getWritePointer(0);
+    SampleType* outR = (numOutChannels > 1) ? mainOutput.getWritePointer(1) : nullptr;
+
+    // Cache block parameters
+    std::array<int, numOscs> oscWave {};
+    std::array<double, numOscs> oscPitchSemi {};
+    std::array<double, numOscs> oscLevel {};
+    std::array<int, numOscs> oscDistType {};
+    std::array<double, numOscs> oscDrive {};
+    std::array<double, numOscs> oscBias {};
+
+    for (int o = 0; o < numOscs; ++o)
+    {
+        const size_t idx = static_cast<size_t>(o);
+        oscWave[idx] = oscParams[idx].wave->getIndex();
+        oscPitchSemi[idx] = static_cast<double>(oscParams[idx].pitch->get())
+                          + static_cast<double>(oscParams[idx].fine->get()) * 0.01;
+        oscLevel[idx] = static_cast<double>(oscParams[idx].level->get());
+        oscDistType[idx] = oscParams[idx].distType->getIndex();
+        oscDrive[idx] = static_cast<double>(oscParams[idx].drive->get());
+        oscBias[idx] = static_cast<double>(oscParams[idx].bias->get());
+    }
+
+    const double cutoffB = static_cast<double>(cutoffParam->get());
+    const double resoB = static_cast<double>(resoParam->get());
+    const double envAmt = static_cast<double>(envAmtParam->get());
+    const double fltDrive = static_cast<double>(fltDriveParam->get());
+    const int fltMode = fltModeParam->getIndex();
+    const double keyTrk = static_cast<double>(keyTrkParam->get());
+
+    const double attackSec = std::max(0.001, static_cast<double>(attackParam->get()) * 0.001);
+    const double decaySec = std::max(0.005, static_cast<double>(decayParam->get()) * 0.001);
+    const double sustainLvl = static_cast<double>(sustainParam->get());
+    const double releaseSec = std::max(0.005, static_cast<double>(releaseParam->get()) * 0.001);
+
+    const double attackInc = 1.0 / (attackSec * currentSampleRate);
+    const double decayCoef = 1.0 - std::exp(-4.5 / (decaySec * currentSampleRate));
+    const double releaseInc = 1.0 / (releaseSec * currentSampleRate);
+
+    const double lfoInc = static_cast<double>(lfoRateParam->get()) / currentSampleRate;
+    const double lfoWarp = static_cast<double>(lfoWarpParam->get());
+    const double lfoToPitch = static_cast<double>(lfoToPitchParam->get());
+    const double lfoToCutoff = static_cast<double>(lfoToCutoffParam->get());
+
+    const int busFlavor = busFlavorParam->getIndex();
+    const double busDriveB = static_cast<double>(busDriveParam->get());
+    const double nyParallelB = static_cast<double>(nyParallelParam->get());
+    const double volGainB = std::pow(10.0, static_cast<double>(volParam->get()) / 20.0);
+    const double spread = static_cast<double>(spreadParam->get());
+    const double glideMs = static_cast<double>(glideParam->get());
+    const double glideCoef = (glideMs > 1.0)
+        ? (1.0 - std::exp(-1.0 / (glideMs * 0.001 * currentSampleRate)))
+        : 1.0;
+
+    // NY Parallel Compression envelopes (fast punchy 2 ms attack / 75 ms release)
+    const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.002 * currentSampleRate));
+    const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.075 * currentSampleRate));
+
+    auto midiIt = midiMessages.cbegin();
+    const auto midiEnd = midiMessages.cend();
+    const double invNumSamples = 1.0 / static_cast<double>(numSamples);
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        while (midiIt != midiEnd && (*midiIt).samplePosition <= i)
+        {
+            handleMidiMessage((*midiIt).getMessage());
+            ++midiIt;
+        }
+
+        const double ramp = static_cast<double>(i + 1) * invNumSamples;
+        const double cutoffBase = cutoffA + (cutoffB - cutoffA) * ramp;
+        const double reso = resoA + (resoB - resoA) * ramp;
+        const double nyParallel = nyParallelA + (nyParallelB - nyParallelA) * ramp;
+        const double busDrive = busDriveA + (busDriveB - busDriveA) * ramp;
+        const double masterVol = volGainA + (volGainB - volGainA) * ramp;
+
+        // Global LFO with LFO Warp distortion
+        lfoPhase += lfoInc;
+        if (lfoPhase >= 1.0)
+            lfoPhase -= 1.0;
+
+        const double pureLfo = std::sin(kTwoPi * lfoPhase);
+        double lfoVal = pureLfo;
+        if (lfoWarp > 0.001)
+        {
+            // Asymmetric clipped + folded + chaotic stepped S&H blend
+            const double asymShaped = std::tanh((pureLfo + 0.35 * lfoWarp) * (1.0 + lfoWarp * 4.5));
+            const double folded = std::sin(pureLfo * kPi * (1.0 + lfoWarp * 2.2));
+            const double halfWrap = (lfoPhase < 0.5) ? 0.0 : 1.0;
+            if (halfWrap != lfoPrevHalf)
+            {
+                lfoPrevHalf = halfWrap;
+                lfoRng ^= lfoRng << 13;
+                lfoRng ^= lfoRng >> 17;
+                lfoRng ^= lfoRng << 5;
+                lfoShValue = (static_cast<double>(lfoRng & 0xFFFFu) / 32767.5) - 1.0;
+            }
+            const double stepped = lfoShValue;
+            if (lfoWarp < 0.5)
+            {
+                const double t = lfoWarp * 2.0;
+                lfoVal = pureLfo + t * (asymShaped - pureLfo);
+            }
+            else
+            {
+                const double t = (lfoWarp - 0.5) * 2.0;
+                const double wild = 0.55 * folded + 0.45 * stepped;
+                lfoVal = asymShaped + t * (wild - asymShaped);
+            }
+        }
+
+        const double lfoModDepth = 1.0 + modWheel * 1.5;
+        const double lfoPitchSemis = lfoVal * lfoToPitch * 6.0 * lfoModDepth;
+        const double lfoCutOctaves = lfoVal * lfoToCutoff * 3.5 * lfoModDepth;
+
+        double sumL = 0.0;
+        double sumR = 0.0;
+
+        for (auto& voice : voices)
+        {
+            if (!voice.active)
+                continue;
+
+            // Envelope advance
+            switch (voice.envStage)
+            {
+                case Voice::EnvStage::attack:
+                    voice.envLevel += attackInc;
+                    if (voice.envLevel >= 1.0)
+                    {
+                        voice.envLevel = 1.0;
+                        voice.envStage = Voice::EnvStage::decay;
+                    }
+                    break;
+
+                case Voice::EnvStage::decay:
+                    voice.envLevel += decayCoef * (sustainLvl - voice.envLevel);
+                    if (std::abs(voice.envLevel - sustainLvl) < 1e-4)
+                        voice.envStage = Voice::EnvStage::sustain;
+                    break;
+
+                case Voice::EnvStage::sustain:
+                    voice.envLevel = sustainLvl;
+                    break;
+
+                case Voice::EnvStage::release:
+                    voice.envReleasePos += releaseInc;
+                    if (voice.envReleasePos >= 1.0)
+                    {
+                        voice.reset();
+                        continue;
+                    }
+                    voice.envLevel = voice.envReleaseStart * std::pow(1.0 - voice.envReleasePos, 1.8);
+                    break;
+
+                case Voice::EnvStage::idle:
+                default:
+                    continue;
+            }
+
+            if (glideMs > 1.0)
+                voice.currentFreqHz += glideCoef * (voice.targetFreqHz - voice.currentFreqHz);
+            else
+                voice.currentFreqHz = voice.targetFreqHz;
+
+            const double baseVoiceHz = voice.currentFreqHz * std::pow(2.0, (pitchBendSemis + lfoPitchSemis) / 12.0);
+            double voiceL = 0.0;
+            double voiceR = 0.0;
+
+            for (int o = 0; o < numOscs; ++o)
+            {
+                const size_t idx = static_cast<size_t>(o);
+                if (oscLevel[idx] <= 0.0005)
+                    continue;
+
+                const double oscFreq = std::clamp(baseVoiceHz * std::pow(2.0, oscPitchSemi[idx] / 12.0), 8.0, 0.45 * currentSampleRate);
+                const double dt = oscFreq / currentSampleRate;
+
+                double& p = voice.phases[idx];
+                p += dt;
+                if (p >= 1.0)
+                    p -= 1.0;
+
+                double oscSample = 0.0;
+                switch (oscWave[idx])
+                {
+                    case 0: // Sine
+                        oscSample = std::sin(kTwoPi * p);
+                        break;
+
+                    case 1: // Band-limited Triangle via integrated PolyBLEP square
+                    {
+                        double sq = (p < 0.5) ? 1.0 : -1.0;
+                        sq += polyBlep(p, dt);
+                        sq -= polyBlep(std::fmod(p + 0.5, 1.0), dt);
+                        voice.triStates[idx] = dt * sq + (1.0 - dt * 0.5) * voice.triStates[idx];
+                        oscSample = std::clamp(voice.triStates[idx] * 3.6, -1.2, 1.2);
+                        break;
+                    }
+
+                    case 2: // PolyBLEP Saw
+                        oscSample = (2.0 * p - 1.0) - polyBlep(p, dt);
+                        break;
+
+                    case 3: // PolyBLEP 35% Pulse
+                    {
+                        constexpr double pw = 0.35;
+                        oscSample = (p < pw) ? 1.0 : -1.0;
+                        oscSample += polyBlep(p, dt);
+                        oscSample -= polyBlep(std::fmod(p + (1.0 - pw), 1.0), dt);
+                        break;
+                    }
+
+                    case 4: // 3-Voice Detuned SuperSaw
+                    default:
+                    {
+                        const double dtA = std::clamp(dt * 0.9936, 0.0, 0.45);
+                        const double dtB = std::clamp(dt * 1.0064, 0.0, 0.45);
+                        double& pA = voice.superPhasesA[idx];
+                        double& pB = voice.superPhasesB[idx];
+                        pA += dtA; if (pA >= 1.0) pA -= 1.0;
+                        pB += dtB; if (pB >= 1.0) pB -= 1.0;
+
+                        const double s0 = (2.0 * p  - 1.0) - polyBlep(p,  dt);
+                        const double s1 = (2.0 * pA - 1.0) - polyBlep(pA, dtA);
+                        const double s2 = (2.0 * pB - 1.0) - polyBlep(pB, dtB);
+                        oscSample = (s0 + s1 + s2) * 0.45;
+                        break;
+                    }
+                }
+
+                // Per-Oscillator Ohmicide-style Distortion Stage (before Filter!)
+                oscSample = voice.oscDist[idx].process(oscSample, oscDistType[idx], oscDrive[idx], oscBias[idx], currentSampleRate);
+                oscSample *= oscLevel[idx];
+
+                // Stereo spread: Osc 1 centered, Osc 2 & Osc 3 pan gently opposite
+                if (o == 0)
+                {
+                    voiceL += oscSample;
+                    voiceR += oscSample;
+                }
+                else if (o == 1)
+                {
+                    voiceL += oscSample * (1.0 + 0.5 * spread);
+                    voiceR += oscSample * (1.0 - 0.5 * spread);
+                }
+                else
+                {
+                    voiceL += oscSample * (1.0 - 0.5 * spread);
+                    voiceR += oscSample * (1.0 + 0.5 * spread);
+                }
+            }
+
+            const double monoPreFlt = 0.5 * (voiceL + voiceR) * 0.42;
+            const double sidePreFlt = 0.5 * (voiceL - voiceR) * 0.42;
+
+            // Key tracking + Env + Warped LFO filter modulation
+            const double keyFactor = std::pow(voice.currentFreqHz / 261.63, keyTrk);
+            const double envOct = voice.envLevel * envAmt * 5.0;
+            const double modCutoff = cutoffBase * keyFactor * std::pow(2.0, envOct + lfoCutOctaves);
+
+            double lp1 = 0.0, bp1 = 0.0, hp1 = 0.0;
+            voice.svf1.process(monoPreFlt, modCutoff, reso, fltDrive, currentSampleRate, lp1, bp1, hp1);
+
+            double filteredMono = lp1;
+            if (fltMode == 0) // LP24
+            {
+                double lp2 = 0.0, bp2 = 0.0, hp2 = 0.0;
+                voice.svf2.process(lp1, modCutoff, reso * 0.45, fltDrive * 0.6, currentSampleRate, lp2, bp2, hp2);
+                filteredMono = lp2;
+            }
+            else if (fltMode == 2) // BP12
+            {
+                filteredMono = bp1;
+            }
+            else if (fltMode == 3) // HP12
+            {
+                filteredMono = hp1;
+            }
+
+            const double amp = voice.envLevel * (0.35 + 0.65 * voice.velocity);
+            sumL += (filteredMono + sidePreFlt * (0.4 + 0.6 * std::min(1.0, modCutoff / 3000.0))) * amp;
+            sumR += (filteredMono - sidePreFlt * (0.4 + 0.6 * std::min(1.0, modCutoff / 3000.0))) * amp;
+        }
+
+        // Gentle Airwindows-style anti-denormal dither before bus compression
+        if (std::abs(sumL) < 1.18e-23)
+            sumL = static_cast<double>(fpdL) * 1.18e-17;
+        if (std::abs(sumR) < 1.18e-23)
+            sumR = static_cast<double>(fpdR) * 1.18e-17;
+
+        // Signature NY PARALLEL Bus: Texture Distortion + Slammed NY Parallel Compression
+        double outSampleL = sumL;
+        double outSampleR = sumR;
+
+        if (nyParallel > 0.0005)
+        {
+            const double texL = busDist[0].process(sumL, busFlavor, std::max(0.05, busDrive), 0.08 * busDrive, currentSampleRate);
+            const double texR = busDist[1].process(sumR, busFlavor, std::max(0.05, busDrive), -0.08 * busDrive, currentSampleRate);
+
+            const double det = std::max(std::abs(texL), std::abs(texR));
+            const double envCoef = (det > nyCompEnv) ? nyAttCoef : nyRelCoef;
+            nyCompEnv += envCoef * (det - nyCompEnv);
+
+            // Fast 8:1 NY parallel slam with upward harmonic makeup
+            constexpr double threshold = 0.08;
+            double compGain = 1.8;
+            if (nyCompEnv > threshold)
+            {
+                const double ratioOut = threshold + (nyCompEnv - threshold) * 0.125;
+                compGain = (ratioOut / nyCompEnv) * 2.1;
+            }
+            const double slammedL = std::tanh(texL * compGain);
+            const double slammedR = std::tanh(texR * compGain);
+
+            // 0% -> 50% adds slammed NY texture underneath full clean transient;
+            // 50% -> 100% crossfades into full parallel saturation
+            const double cleanWeight = (nyParallel <= 0.5) ? 1.0 : (1.0 - (nyParallel - 0.5) * 2.0);
+            const double nyWeight = (nyParallel <= 0.5) ? (nyParallel * 1.6) : (0.8 + (nyParallel - 0.5) * 0.4);
+            outSampleL = sumL * cleanWeight + slammedL * nyWeight;
+            outSampleR = sumR * cleanWeight + slammedR * nyWeight;
+        }
+        else
+        {
+            nyCompEnv *= (1.0 - nyRelCoef);
+        }
+
+        // Master Vol + transparent soft ceiling above +3 dBFS
+        const double finalL = std::tanh(outSampleL * masterVol * 0.65) * 1.53;
+        const double finalR = std::tanh(outSampleR * masterVol * 0.65) * 1.53;
+
+        if (numOutChannels > 1)
+        {
+            outL[i] = static_cast<SampleType>(finalL);
+            outR[i] = static_cast<SampleType>(finalR);
+        }
+        else
+        {
+            outL[i] = static_cast<SampleType>(0.5 * (finalL + finalR));
+        }
+
+        fpdL ^= fpdL << 13;
+        fpdL ^= fpdL >> 17;
+        fpdL ^= fpdL << 5;
+        fpdR ^= fpdR << 13;
+        fpdR ^= fpdR >> 17;
+        fpdR ^= fpdR << 5;
+    }
+
+    // Drain any trailing MIDI events beyond numSamples-1
+    while (midiIt != midiEnd)
+    {
+        handleMidiMessage((*midiIt).getMessage());
+        ++midiIt;
+    }
+
+    cutoffA = cutoffB;
+    resoA = resoB;
+    nyParallelA = nyParallelB;
+    busDriveA = busDriveB;
+    volGainA = volGainB;
+}
+
+bool PluginProcessor::hasEditor() const
+{
+    return true;
+}
+
+juce::AudioProcessorEditor* PluginProcessor::createEditor()
+{
+    return new BasePluginEditor(*this);
+}
+
+void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
+{
+    auto xml = std::make_unique<juce::XmlElement>("newyorksynth");
+    for (auto* param : getParameters())
+    {
+        if (auto* paramWithId = dynamic_cast<juce::AudioProcessorParameterWithID*>(param))
+            xml->setAttribute(paramWithId->paramID, static_cast<double>(param->getValue()));
+    }
+    copyXmlToBinary(*xml, destData);
+}
+
+void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
+{
+    std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
+    if (xmlState != nullptr && xmlState->hasTagName("newyorksynth"))
+    {
+        for (auto* param : getParameters())
+        {
+            if (auto* paramWithId = dynamic_cast<juce::AudioProcessorParameterWithID*>(param))
+            {
+                if (xmlState->hasAttribute(paramWithId->paramID))
+                {
+                    const float val = static_cast<float>(xmlState->getDoubleAttribute(paramWithId->paramID));
+                    param->setValueNotifyingHost(std::clamp(val, 0.0f, 1.0f));
+                }
+            }
+        }
+    }
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new PluginProcessor();
+}
