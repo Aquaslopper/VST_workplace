@@ -118,12 +118,12 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             c2X1 = s1;
             c2Y1 = s1Ac;
 
-            const double vg2 = -s1Ac * (1.35 + d * 1.65) - 0.25 * d + b * 0.35;
+            const double vg2 = -s1Ac * (1.45 + d * 2.4) - 0.25 * d + b * 0.35;
             const double s2 = (vg2 >= 0.0)
-                ? (vg2 / (1.0 + 0.38 * vg2))
-                : (-0.55 * (1.0 - std::exp(std::max(-12.0, vg2 * 1.40 / 0.55))));
+                ? (vg2 / (1.0 + 0.25 * vg2) + 0.15 * vg2)
+                : (-0.65 * (1.0 - std::exp(std::max(-12.0, vg2 * 1.40 / 0.65))) + 0.12 * vg2);
 
-            shaped = -s2 * (2.25 + 0.65 * d);
+            shaped = -s2 * (2.10 + 0.75 * d);
             break;
         }
 
@@ -134,7 +134,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             const double xRec = x + (0.45 + 1.25 * d) * (x - lpState);
 
             // Jiles-Atherton magnetic hysteresis (4x RK2 substeps)
-            const double hTarget = xRec * (0.95 + d * 2.8) + b * 0.75 + 0.18 * d;
+            const double hTarget = xRec * (0.95 + d * 3.0) + b * 0.75 + 0.18 * d;
             const double dHTotal = hTarget - jaHPrev;
 
             constexpr double a = 0.65;
@@ -164,17 +164,17 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
                 };
 
                 const double k1 = deriv(H, jaM) * dH;
-                const double k2 = deriv(H + 0.5 * dH, std::clamp(jaM + 0.5 * k1, -1.5, 1.5)) * dH;
+                const double k2 = deriv(H + 0.5 * dH, std::clamp(jaM + 0.5 * k1, -1.8, 1.8)) * dH;
                 H += dH;
-                jaM = std::clamp(jaM + k2, -1.5, 1.5);
+                jaM = std::clamp(jaM + k2, -1.8, 1.8);
             }
             jaHPrev = hTarget;
 
-            // Magnetic flux self-erasure / slew saturation
-            const double maxSlew = (0.28 - 0.235 * d) * (44100.0 / sampleRate);
+            // Magnetic flux self-erasure / slew saturation (preserves transient punch)
+            const double maxSlew = (0.40 - 0.28 * d) * (44100.0 / sampleRate);
             slewM += std::clamp(jaM - slewM, -maxSlew, maxSlew);
 
-            // Resonant ~115 Hz head bump + un-clamped magnetic oxide harmonic push
+            // Resonant ~115 Hz head bump + un-limited magnetic oxide harmonic push
             const double g = std::tan(kPi * std::min(115.0, 0.35 * sampleRate) / sampleRate);
             constexpr double kBump = 0.72;
             const double a1 = 1.0 / (1.0 + g * (g + kBump));
@@ -186,22 +186,22 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             svfIc1 = 2.0 * bumpBp - svfIc1;
             svfIc2 = 2.0 * bumpLp - svfIc2;
 
-            const double tapeWarm = std::sin(slewM * (1.0 + 0.65 * d)) + 0.38 * d * slewM * slewM;
-            shaped = (tapeWarm + (0.28 + 0.32 * d) * bumpBp) * (1.05 + 0.25 * d);
+            const double tapeWarm = 0.75 * std::sin(slewM * (0.9 + 0.55 * d)) + 0.45 * slewM + 0.35 * d * slewM * slewM;
+            shaped = (tapeWarm + (0.30 + 0.35 * d) * bumpBp) * (1.0 + 0.25 * d);
             break;
         }
 
         case 2: // Mech: steep coupling droop + pre-gain deadzone gate + edge-struck gear/spring chatter
         {
             const double sloped = 0.25 * x + 0.75 * preHp;
-            const double edge = std::min(3.0, std::abs(x - prevIn));
+            const double edge = std::min(3.5, std::abs(x - prevIn));
 
             // Damped physical spring/gear resonator struck by waveform transitions
             const double omega = kTwoPi * std::min(360.0 + d * 880.0, 0.35 * sampleRate) / sampleRate;
             springVel += edge * omega * (0.45 + 0.90 * d) * (x >= prevIn ? 1.0 : -1.0);
             springVel -= omega * omega * springPos;
             springVel *= std::clamp(1.0 - (45.0 + (1.0 - d) * 140.0) / sampleRate, 0.75, 0.9995);
-            springPos = std::clamp(springPos + springVel, -2.5, 2.5);
+            springPos = std::clamp(springPos + springVel, -3.5, 3.5);
 
             rattlePhase += (35.0 + d * 125.0) / sampleRate;
             if (rattlePhase >= 1.0)
@@ -216,8 +216,9 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             else if (biased < -thresh)
                 dz = biased + thresh;
 
-            const double gain = 1.0 + d * 14.0;
-            shaped = std::tanh((dz * gain * am) + springPos * (0.50 + 0.75 * d)) * (1.0 + 0.25 * d);
+            const double gain = 1.0 + d * 8.0;
+            const double rawMech = (dz * gain * am) + springPos * (0.55 + 0.85 * d);
+            shaped = rawMech / (1.0 + 0.12 * std::abs(rawMech));
             break;
         }
 
@@ -228,9 +229,9 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             c2X1 = x;
             c2Y1 = ampIn;
 
-            const double g1 = 1.4 + d * 4.8;
+            const double g1 = 1.4 + d * 5.5;
             const double v1 = ampIn * g1 + b * 0.70 - envSag * 0.28 * d;
-            const double s1 = (v1 >= 0.0) ? (v1 / (1.0 + 0.75 * v1)) : std::tanh(v1 * 1.1);
+            const double s1 = (v1 >= 0.0) ? (v1 / (1.0 + 0.55 * v1) + 0.12 * v1) : (std::tanh(v1 * 1.1) + 0.10 * v1);
 
             const double lowC = 1.0 - std::exp(-kTwoPi * std::min(150.0, 0.35 * sampleRate) / sampleRate);
             const double midC = 1.0 - std::exp(-kTwoPi * std::min(620.0, 0.35 * sampleRate) / sampleRate);
@@ -254,15 +255,15 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
                                  + (1.30 + 0.90 * d) * highBand
                                  + (0.85 + 1.15 * d) * svfBp;
 
-            const double g2 = 1.5 + d * 4.8;
+            const double g2 = 1.5 + d * 5.0;
             const double v2 = toneOut * g2 - b * 0.35;
-            const double s2 = (v2 >= 0.0) ? std::tanh(v2 * 1.15) : (v2 / (1.0 - 0.85 * v2));
+            const double s2 = (v2 >= 0.0) ? (std::tanh(v2) + 0.15 * v2) : (v2 / (1.0 - 0.65 * v2));
 
             const double cabC = 1.0 - std::exp(-kTwoPi * std::min(3500.0, 0.42 * sampleRate) / sampleRate);
             const double cabMidC = 1.0 - std::exp(-kTwoPi * std::min(1250.0, 0.42 * sampleRate) / sampleRate);
             cabLp += cabC * (s2 - cabLp);
             cabMid += cabMidC * (cabLp - cabMid);
-            shaped = (0.78 * cabLp + (0.50 + 0.50 * d) * (cabLp - cabMid)) * (1.40 + 0.35 * d);
+            shaped = (0.78 * cabLp + (0.50 + 0.50 * d) * (cabLp - cabMid)) * (1.35 + 0.40 * d);
             break;
         }
 
@@ -322,9 +323,9 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double g = std::tan(kPi * fc / sampleRate);
     const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
-    // Only apply drive saturation when Flt Drive > 0; at 0% the filter is completely un-limited
+    // Only apply gentle soft drive when Flt Drive > 0; at 0% the filter is completely un-limited
     const double drivenIn = (drive > 0.001)
-        ? std::tanh(v0 * (1.0 + drive * 5.0)) * (1.0 + 0.45 * drive)
+        ? (v0 * (1.0 + drive * 3.5)) / (1.0 + 0.22 * drive * std::abs(v0 * (1.0 + drive * 3.5)))
         : v0;
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
@@ -337,12 +338,11 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
 
     if (drive > 0.001)
     {
-        const double s = 0.25 + drive * 0.85;
-        ic1eq = std::tanh((2.0 * v1 - ic1eq) * s) / s;
+        const double rawIc1 = 2.0 * v1 - ic1eq;
+        ic1eq = rawIc1 / (1.0 + 0.18 * drive * std::abs(rawIc1));
     }
     else
     {
-        // Pure un-limited integrator state (only numerical Inf/NaN ceiling at +/-100)
         ic1eq = std::clamp(2.0 * v1 - ic1eq, -100.0, 100.0);
     }
     ic2eq = std::clamp(2.0 * v2 - ic2eq, -100.0, 100.0);
@@ -1024,9 +1024,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         ? (1.0 - std::exp(-1.0 / (glideMs * 0.001 * currentSampleRate)))
         : 1.0;
 
-    // NY Parallel Compression (punchy 10:1 FET/VCA slam: 4.0 ms attack lets transient punch / 110 ms bloom release)
-    const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.004 * currentSampleRate));
-    const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.110 * currentSampleRate));
+    // NY Parallel Compression (musical 5:1 soft-knee FET/VCA: 15 ms punch attack / 180 ms bloom release)
+    const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.015 * currentSampleRate));
+    const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.180 * currentSampleRate));
     // Classic NY Smile EQ crossovers (55 Hz HPF, 140 Hz low-shelf, 750 Hz mid-scoop, 6.5 kHz air-shelf)
     const double nyHpR = 1.0 - std::exp(-kTwoPi * std::min(55.0, 0.35 * currentSampleRate) / currentSampleRate);
     const double nyLowC = 1.0 - std::exp(-kTwoPi * std::min(140.0, 0.35 * currentSampleRate) / currentSampleRate);
@@ -1273,16 +1273,30 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
         if (nyParallel > 0.0005)
         {
-            // 1. Punchy 10:1 NY parallel compressor (-16 dBFS threshold, 4 ms attack lets snap through, 110 ms release blooms)
+            // 1. Musical 5:1 soft-knee NY parallel compressor (-10 dBFS threshold, 8 dB soft knee, 15 ms attack, 180 ms release)
+            //    No brickwall limiting: transients punch cleanly before gradual 5:1 body compression + bloom
             const double det = std::max(std::abs(sumL), std::abs(sumR));
             const double envCoef = (det > nyCompEnv) ? nyAttCoef : nyRelCoef;
             nyCompEnv += envCoef * (det - nyCompEnv);
 
             const double envDb = 20.0 * std::log10(std::max(nyCompEnv, 1.0e-5));
-            constexpr double threshDb = -16.0;
-            const double overDb = std::max(0.0, envDb - threshDb);
-            const double grDb = overDb * 0.90; // 10:1 ratio
-            const double compGainDb = std::min(9.5, 9.5 - grDb);
+            constexpr double threshDb = -10.0;
+            constexpr double kneeWidthDb = 8.0;
+            constexpr double halfKnee = kneeWidthDb * 0.5;
+            constexpr double slope = 0.80; // 5:1 ratio
+
+            double grDb = 0.0;
+            if (envDb > (threshDb + halfKnee))
+            {
+                grDb = slope * (envDb - threshDb);
+            }
+            else if (envDb > (threshDb - halfKnee))
+            {
+                const double xk = envDb - threshDb + halfKnee;
+                grDb = slope * (xk * xk) / (2.0 * kneeWidthDb);
+            }
+
+            const double compGainDb = 6.5 - grDb;
             const double compGain = std::pow(10.0, compGainDb / 20.0);
 
             const double compL = sumL * compGain;
@@ -1309,12 +1323,12 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             const double texL = busDist[0].process(eqL, busFlavor, std::max(0.06, busDrive), 0.08 * busDrive, currentSampleRate);
             const double texR = busDist[1].process(eqR, busFlavor, std::max(0.06, busDrive), -0.08 * busDrive, currentSampleRate);
 
-            // 4. NY Parallel blend:
-            // 0% -> 50%: dry stays intact (1.0 -> 0.85) while blooming Smile-EQ NY bus rises underneath (0.0 -> 0.75)
-            // 50% -> 100%: crossfades into pure NY parallel bus (0.85 -> 0.0 dry, 0.75 -> 1.0 NY)
+            // 4. True additive NY Parallel blend:
+            //    0% -> 50%: dry stays 100% intact (1.0) while blooming Smile-EQ NY bus rises underneath (0.0 -> 0.75)
+            //    50% -> 100%: dry crossfades out (1.0 -> 0.0) into pure NY parallel bus (0.75 -> 1.0)
             const double cleanWeight = (nyParallel <= 0.5)
-                ? (1.0 - 0.15 * (nyParallel * 2.0))
-                : (0.85 * (1.0 - (nyParallel - 0.5) * 2.0));
+                ? 1.0
+                : (1.0 - (nyParallel - 0.5) * 2.0);
             const double nyWeight = (nyParallel <= 0.5)
                 ? (nyParallel * 2.0 * 0.75)
                 : (0.75 + (nyParallel - 0.5) * 2.0 * 0.25);
