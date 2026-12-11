@@ -793,7 +793,7 @@ PluginProcessor::PluginProcessor()
             juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.0f, signedPctAttrs);
         auto toCut = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("lfo_cut", 1), "To Cut",
-            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.18f, signedPctAttrs);
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.0f, signedPctAttrs);
 
         attackParam = att.get();
         decayParam = dec.get();
