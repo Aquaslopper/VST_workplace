@@ -58,112 +58,105 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     const double d = std::clamp(drive, 0.0, 1.0);
     const double s = std::clamp(sat, 0.0, 1.0);
     const double b = std::clamp(bias, -1.0, 1.0);
-    const double dGain = 1.0 + d * 7.0;
+
+    // Drive = input gain pushing signal level + driving harder into saturation (0 dB .. +15.6 dB)
+    const double dGain = 1.0 + d * 5.0;
+    const double driven = x * dGain;
 
     if (s <= 0.0005)
     {
         prevIn = x;
-        holdSample = x;
-        return x * dGain;
+        holdSample = driven;
+        return driven;
     }
 
-    double shaped = x;
+    // Saturation = nonlinear curve drive (1x .. 8x) & engagement (0% .. 100%)
+    const double satDrive = 1.0 + s * 7.0;
+    const double u = driven * satDrive + b * 0.60;
+
+    double wet = driven;
 
     switch (type)
     {
-        case 0: // Tube: Pure asymmetric even+odd triode saturation (unbounded, zero clamp/EQ)
+        case 0: // Tube: Classic asymmetric triode saturation (positive tanh, softer negative grid knee -> even + odd harmonics)
         {
-            const double k = 1.0 + s * 6.0;
-            const double norm = std::asinh(k);
-            const double sx = x + b * 0.40 * s;
-            const double w = (sx >= 0.0)
-                ? (std::asinh(sx * k * 1.15) / norm)
-                : (std::asinh(sx * k * 0.80) / norm * 1.15);
-            shaped = (x + s * (w - x)) * dGain;
+            wet = ((u >= 0.0) ? std::tanh(u) : (u / (1.0 - 0.72 * u) * 1.15)) * dGain;
             break;
         }
 
-        case 1: // Tape: Pure odd-harmonic tape saturation (zero hidden rolloff/EQ/clamp)
+        case 1: // Tape: Warm gradual symmetric hyperbolic tangent tape saturation
         {
-            const double k = 1.0 + s * 7.0;
-            const double sx = x + b * 0.35 * s;
-            const double w = std::asinh(sx * k) / std::asinh(k);
-            shaped = (x + s * (w - x)) * dGain;
+            wet = std::tanh(u * 0.50) * dGain;
             break;
         }
 
-        case 2: // Mech: Unbounded power-root + crossover grit (zero deadzone mute/clamp)
+        case 2: // Mech: Steep hard-knee square clip with class-B zero-crossing crossover crunch
         {
-            const double sx = x + b * 0.35 * s;
-            const double p = 1.0 / (1.0 + s * 1.5);
-            const double sign = (sx >= 0.0) ? 1.0 : -1.0;
-            const double w = sign * std::pow(std::abs(sx), p) + (0.15 * s) * std::sin((1.0 + s * 8.0) * sx);
-            shaped = (x + s * (w - x)) * dGain;
+            const double t = std::tanh(u * 2.8);
+            wet = (t - 0.22 * std::sin(kPi * t)) * dGain;
             break;
         }
 
-        case 3: // Amp: Sharp asymmetric amp clipping knee (zero hidden filter/clamp)
+        case 3: // Amp: Sharp asymmetric guitar-amp overdrive (strong even + odd harmonics)
         {
-            const double k = 1.0 + s * 10.0;
-            const double sx = x + b * 0.45 * s;
-            const double w = (sx >= 0.0)
-                ? (std::asinh(sx * k * 1.30) / std::asinh(k * 1.30))
-                : (std::asinh(sx * k * 0.75) / std::asinh(k * 0.75) * 0.90);
-            shaped = (x + s * (w - x)) * dGain;
+            wet = ((u >= 0.0) ? std::tanh(u * 1.80) : (std::tanh(u * 0.50) * 1.35)) * dGain;
             break;
         }
 
-        case 4: // Fold: Unbounded wavefolder (zero ±1 clamp)
+        case 4: // Fold: Vital / Helm open-source linear triangle wavefolder (zero clamp)
         {
-            shaped = (x + s * 0.85 * std::sin((1.5 + s * 6.5) * x + b * 1.5 * s)) * dGain;
+            const double adj = 0.25 * u + 0.75;
+            const double range = adj - std::floor(adj);
+            wet = (std::abs(2.0 - 4.0 * range) - 1.0) * dGain;
             break;
         }
 
-        case 5: // FM: 2x oversampled self-phase modulation (zero clamp)
+        case 5: // FM: 2x oversampled self-phase modulation
         {
-            const double midX = 0.5 * (prevIn + x);
-            const double eps = 1.5 + s * 6.5;
-            const double fb = s * 1.1;
-            const double m1 = std::sin(eps * midX + fmState * fb + b * s);
+            const double uMid = 0.5 * (prevIn * dGain * satDrive + u);
+            const double fb = 0.45 + d * 0.85;
+            const double m1 = std::sin(uMid + fmState * fb);
             fmState = 0.5 * fmState + 0.5 * m1;
-            const double m2 = std::sin(eps * x + fmState * fb + b * s);
+            const double m2 = std::sin(u + fmState * fb);
             fmState = 0.5 * fmState + 0.5 * m2;
-            shaped = (x + s * 0.90 * m2) * dGain;
+            wet = m2 * dGain;
             break;
         }
 
-        case 6: // Bit: Sample-rate hold + unbounded midpoint bit quantizer
+        case 6: // Bit: Sample-rate decimation + bit quantization
         default:
         {
-            const double stepSamples = 1.0 + s * s * 24.0 * (sampleRate / 44100.0);
+            const double crushAmt = std::max(d, s * 0.65);
+            const double stepSamples = 1.0 + crushAmt * crushAmt * 24.0 * (sampleRate / 44100.0);
             holdCounter += 1.0;
             if (holdCounter >= stepSamples)
             {
                 holdCounter -= stepSamples;
-                const double quantStep = 0.004 + std::pow(s, 2.2) * 0.40;
-                const double sx = x + b * 0.40 * s;
-                holdSample = std::round(sx / quantStep) * quantStep;
+                const double quantStep = (0.004 + std::pow(crushAmt, 2.2) * 0.40) * dGain;
+                holdSample = std::round((driven + b * 0.40 * dGain) / quantStep) * quantStep;
             }
-            shaped = (x + s * (holdSample - x)) * dGain;
+            wet = holdSample;
             break;
         }
     }
 
     prevIn = x;
 
+    double out = driven + s * (wet - driven);
+
     // 9 Hz DC blocker only when Bias is active
     if (std::abs(b) > 0.0005)
     {
         const double r = 1.0 - std::exp(-kTwoPi * 9.0 / sampleRate);
-        const double dcOut = shaped - dcX1 + (1.0 - r) * dcY1;
-        dcX1 = shaped;
+        const double dcOut = out - dcX1 + (1.0 - r) * dcY1;
+        dcX1 = out;
         dcY1 = dcOut;
         return dcOut;
     }
 
-    dcX1 = shaped;
-    dcY1 = shaped;
-    return shaped;
+    dcX1 = out;
+    dcY1 = out;
+    return out;
 }
 
 void PluginProcessor::Pressure5Bus::process(double& L, double& R, double sampleRate) noexcept
