@@ -1459,19 +1459,27 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         }
 
         // THE ONLY LIMITER: Stereo-linked transparent brickwall peak limiter after NY mix, before Vol
-        // Gain Red = 0.0 dB..24.0 dB lowers ceiling from 0.0 dBFS down to -24.0 dBFS (0 ms attack, 80 ms dB-domain release)
-        const double outPeak = std::max(std::abs(outSampleL), std::abs(outSampleR));
-        const double ceilingLin = std::pow(10.0, -gainRed / 20.0);
-        const double targetGrDb = (outPeak > ceilingLin) ? (20.0 * std::log10(outPeak / ceilingLin)) : 0.0;
+        // At 0.0 dB (gainRed < 0.05), the limiter is completely OFF/bypassed so the synth can clip freely.
+        // Turning Gain Red below 0.0 dB (-0.1 dB .. -24.0 dB) engages limiting at that ceiling (0 ms attack, 80 ms release).
+        double targetGrDb = 0.0;
+        if (gainRed >= 0.05)
+        {
+            const double outPeak = std::max(std::abs(outSampleL), std::abs(outSampleR));
+            const double ceilingLin = std::pow(10.0, -gainRed / 20.0);
+            targetGrDb = (outPeak > ceilingLin) ? (20.0 * std::log10(outPeak / ceilingLin)) : 0.0;
+        }
         if (targetGrDb > limiterGrDb)
             limiterGrDb = targetGrDb;
         else
             limiterGrDb *= limRelCoef;
         if (limiterGrDb < 1.0e-7)
             limiterGrDb = 0.0;
-        const double limGain = std::pow(10.0, -limiterGrDb / 20.0);
-        outSampleL *= limGain;
-        outSampleR *= limGain;
+        if (limiterGrDb > 0.0)
+        {
+            const double limGain = std::pow(10.0, -limiterGrDb / 20.0);
+            outSampleL *= limGain;
+            outSampleR *= limGain;
+        }
 
         // Output Gain (Vol) straight to the DAW (NaN/Inf safety only)
         const double finalL = std::isfinite(outSampleL) ? (outSampleL * masterVol) : 0.0;
