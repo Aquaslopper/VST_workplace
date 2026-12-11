@@ -1275,7 +1275,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
         if (nyParallel > 0.0005)
         {
-            // 1. Pure downward 4:1 VCA parallel compressor (85 Hz SC HPF, -6 dBFS threshold, 6 dB knee, 20 ms attack, 160 ms release)
+            // 1. Pure downward 4:1 VCA parallel compressor (85 Hz SC HPF, 0 dBFS threshold, 20 ms attack, 160 ms release)
             //    Strictly downward (compGain <= 1.0): NO upward boost and NO brickwall limiting
             const double scL = sumL - nyScHpX1[0] + (1.0 - nyScHpR) * nyScHpY1[0];
             nyScHpX1[0] = sumL;
@@ -1289,21 +1289,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             nyCompEnv += envCoef * (det - nyCompEnv);
 
             const double envDb = 20.0 * std::log10(std::max(nyCompEnv, 1.0e-5));
-            constexpr double threshDb = -6.0;
-            constexpr double kneeWidthDb = 6.0;
-            constexpr double halfKnee = kneeWidthDb * 0.5;
+            constexpr double threshDb = 0.0;
             constexpr double slope = 0.75; // 4:1 ratio
 
-            double grDb = 0.0;
-            if (envDb > (threshDb + halfKnee))
-            {
-                grDb = slope * (envDb - threshDb);
-            }
-            else if (envDb > (threshDb - halfKnee))
-            {
-                const double xk = envDb - threshDb + halfKnee;
-                grDb = slope * (xk * xk) / (2.0 * kneeWidthDb);
-            }
+            const double grDb = (envDb > threshDb) ? (slope * (envDb - threshDb)) : 0.0;
 
             const double compGain = std::pow(10.0, -grDb / 20.0);
             const double compL = sumL * compGain;
