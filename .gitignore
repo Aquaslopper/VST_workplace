@@ -77,3 +77,7 @@ pluginval_Windows.zip
 .vs/
 .vscode/
 .DS_Store
+
+# Audio regression harness scratch output (tests/renders/ is committed for listening)
+/tests/*.wav
+test_build/

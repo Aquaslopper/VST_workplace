@@ -30,3 +30,9 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Assign a unique 4-character `PLUGIN_CODE` (at least one uppercase letter) and unique `PRODUCT_NAME` per plugin; never reuse codes across plugins.
 - Keep `AudioParameterFloat` string IDs, `JUCE_VST3_CAN_REPLACE_VST2=0`, and each plugin's XML root tag name stable once created so saved DAW projects remain compatible.
 - For DSP plugins: scale sample-rate-dependent math via `overallscale = getSampleRate() / 44100.0` (guarding `getSampleRate() > 0.0`), smooth parameters block-to-block (`A`/`B` interpolation) to prevent zipper noise, and use Airwindows-style `fpdL`/`fpdR` xorshift32 denormal/dither handling when processing non-transparent DSP.
+
+## 5. Audio Verification is Mandatory
+- A green build and a passing `pluginval` prove the plugin compiles and is a legal VST3 — they prove **nothing** about how it sounds or measures.
+- Any change that touches DSP must be verified by rendering audio offline and measuring it: peak/headroom for 1, 4 and 8 held notes, RMS/crest factor, DC offset, clipping, and per-knob level behaviour.
+- Use `python3 tests/audio_regression.py plugins/<PluginName>/source` as the template (it compiles the real DSP bodies into a JUCE-free harness, so there is no re-implementation drift).
+- In PR descriptions, report numbers that were measured from the rendered audio. Do not describe intended behaviour as if it were verified behaviour.

@@ -32,6 +32,19 @@ jobs:
             & $pluginvalExe --strictness-level 10 --verbose --validate $bundle.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Audio regression (New York Synth)
+        shell: pwsh
+        run: |
+          # Nothing above listens to the plugin: build + pluginval never render audio.
+          # This renders the real DSP offline and asserts on levels, headroom, DC,
+          # model-to-model consistency and knob honesty.
+          $gxx = "g++"
+          if (-not (Get-Command $gxx -ErrorAction SilentlyContinue)) {
+            $gxx = (Get-ChildItem -Path 'C:\mingw64\bin' -Filter 'g++.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          if (-not $gxx) { throw 'No g++ available for the audio regression harness' }
+          $env:CXX = $gxx
+          python tests/audio_regression.py plugins/NewYorkSynth/source
       - name: Package bundles
         shell: pwsh
         run: |

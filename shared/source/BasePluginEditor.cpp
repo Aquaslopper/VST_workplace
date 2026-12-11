@@ -15,10 +15,10 @@ constexpr int kMiniControlWidth = 54;
 constexpr int kMiniControlHeight = 68;
 constexpr int kMaxFlatColumns = 4;
 
-const juce::Colour kLabelColour      { 0xFFD9D4C8 };
-const juce::Colour kSectionColour    { 0xFFB8B3A6 };
-const juce::Colour kValueColour      { 0xFFA29D90 };
-const juce::Colour kValueHoverColour { 0xFFE3A145 };
+const juce::Colour kLabelColour        { 0xFFD9D4C8 };
+const juce::Colour kSectionColour      { 0xFFB8B3A6 };
+const juce::Colour kValueColour        { 0xFFA29D90 };
+const juce::Colour kValueHoverColour   { 0xFFE3A145 };
 
 class RotarySlider final : public juce::Slider
 {
