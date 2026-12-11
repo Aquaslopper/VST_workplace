@@ -424,15 +424,20 @@ void PluginProcessor::Pressure5Bus::process(double& L, double& R, double sampleR
     R = inR;
 }
 
-void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm, double drive, double sampleRate,
+void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm, double drive, double clipDrive, double sampleRate,
                                       double& lpOut, double& bpOut, double& hpOut) noexcept
 {
     const double fc = std::clamp(cutoffHz, 20.0, 0.45 * sampleRate);
     const double g = std::tan(kPi * fc / sampleRate);
     const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
-    // Flt Drive: gain into the filter. No clipper/limiter (Gain Red at the end of the chain is the only limiter).
-    const double drivenIn = v0 * (1.0 + drive * 3.5);
+    // Flt Drive: gain into the filter. Clp Drive blends in soft clipping (0% = pure gain, 100% = clipped).
+    const double gain = 1.0 + drive * 3.5;
+    const double gained = v0 * gain;
+    const double clipped = (drive > 0.001)
+        ? (gained / (1.0 + 0.22 * drive * std::abs(gained)))
+        : gained;
+    const double drivenIn = gained + std::clamp(clipDrive, 0.0, 1.0) * (clipped - gained);
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
     const double a2 = g * a1;
@@ -637,6 +642,9 @@ PluginProcessor::PluginProcessor()
         auto fltDrive = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("flt_drive", 1), "Flt Drive",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f, pctAttrs);
+        auto fltClip = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("flt_clip", 1), "Clp Drive",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f, pctAttrs);
 
         auto fltSub = std::make_unique<juce::AudioProcessorParameterGroup>("flt_sub", "Filter Mode", "|");
         auto mode = std::make_unique<juce::AudioParameterChoice>(
@@ -649,6 +657,7 @@ PluginProcessor::PluginProcessor()
         resoParam = reso.get();
         envAmtParam = envAmt.get();
         fltDriveParam = fltDrive.get();
+        fltClipParam = fltClip.get();
         fltModeParam = mode.get();
         keyTrkParam = keyTrk.get();
 
@@ -659,6 +668,7 @@ PluginProcessor::PluginProcessor()
         fltGroup->addChild(std::move(reso));
         fltGroup->addChild(std::move(envAmt));
         fltGroup->addChild(std::move(fltDrive));
+        fltGroup->addChild(std::move(fltClip));
         fltGroup->addChild(std::move(fltSub));
         addParameterGroup(std::move(fltGroup));
     }
@@ -883,6 +893,7 @@ void PluginProcessor::resetSynthState()
     resoA = static_cast<double>(resoParam->get());
     envAmtA = static_cast<double>(envAmtParam->get());
     fltDriveA = static_cast<double>(fltDriveParam->get());
+    fltClipA = static_cast<double>(fltClipParam->get());
     keyTrkA = static_cast<double>(keyTrkParam->get());
     sustainA = static_cast<double>(sustainParam->get());
     lfoRateA = static_cast<double>(lfoRateParam->get());
@@ -1149,6 +1160,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     const double resoB = static_cast<double>(resoParam->get());
     const double envAmtB = static_cast<double>(envAmtParam->get());
     const double fltDriveB = static_cast<double>(fltDriveParam->get());
+    const double fltClipB = static_cast<double>(fltClipParam->get());
     const int fltMode = fltModeParam->getIndex();
     const double keyTrkB = static_cast<double>(keyTrkParam->get());
 
@@ -1202,6 +1214,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double reso = resoA + (resoB - resoA) * ramp;
         const double envAmt = envAmtA + (envAmtB - envAmtA) * ramp;
         const double fltDrive = fltDriveA + (fltDriveB - fltDriveA) * ramp;
+        const double fltClip = fltClipA + (fltClipB - fltClipA) * ramp;
         const double keyTrk = keyTrkA + (keyTrkB - keyTrkA) * ramp;
         const double sustainLvl = sustainA + (sustainB - sustainA) * ramp;
         const double lfoInc = (lfoRateA + (lfoRateB - lfoRateA) * ramp) / currentSampleRate;
@@ -1397,8 +1410,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
             double lp1L = 0.0, bp1L = 0.0, hp1L = 0.0;
             double lp1R = 0.0, bp1R = 0.0, hp1R = 0.0;
-            voice.svf1L.process(preFltL, modCutoffL, reso, fltDrive, currentSampleRate, lp1L, bp1L, hp1L);
-            voice.svf1R.process(preFltR, modCutoffR, reso, fltDrive, currentSampleRate, lp1R, bp1R, hp1R);
+            voice.svf1L.process(preFltL, modCutoffL, reso, fltDrive, fltClip, currentSampleRate, lp1L, bp1L, hp1L);
+            voice.svf1R.process(preFltR, modCutoffR, reso, fltDrive, fltClip, currentSampleRate, lp1R, bp1R, hp1R);
 
             double filteredL = lp1L;
             double filteredR = lp1R;
@@ -1406,8 +1419,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             {
                 double lp2L = 0.0, bp2L = 0.0, hp2L = 0.0;
                 double lp2R = 0.0, bp2R = 0.0, hp2R = 0.0;
-                voice.svf2L.process(lp1L, modCutoffL, reso * 0.85, 0.0, currentSampleRate, lp2L, bp2L, hp2L);
-                voice.svf2R.process(lp1R, modCutoffR, reso * 0.85, 0.0, currentSampleRate, lp2R, bp2R, hp2R);
+                voice.svf2L.process(lp1L, modCutoffL, reso * 0.85, 0.0, 0.0, currentSampleRate, lp2L, bp2L, hp2L);
+                voice.svf2R.process(lp1R, modCutoffR, reso * 0.85, 0.0, 0.0, currentSampleRate, lp2R, bp2R, hp2R);
                 filteredL = lp2L;
                 filteredR = lp2R;
             }
@@ -1551,6 +1564,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     resoA = resoB;
     envAmtA = envAmtB;
     fltDriveA = fltDriveB;
+    fltClipA = fltClipB;
     keyTrkA = keyTrkB;
     sustainA = sustainB;
     lfoRateA = lfoRateB;
