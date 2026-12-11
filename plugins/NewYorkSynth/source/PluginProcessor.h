@@ -41,6 +41,29 @@ private:
     static constexpr int maxVoices = 8;
     static constexpr int numOscs = 3;
 
+    struct WestCoastFolderADAA
+    {
+        static constexpr int pts = 14;
+        std::array<double, pts> xs {};
+        std::array<double, pts> ys {};
+        std::array<double, pts> slopes {};
+        std::array<double, pts> intercepts {};
+        double xPrev = 0.0;
+        double adPrev = 0.0;
+        bool initialized = false;
+
+        WestCoastFolderADAA() noexcept;
+
+        void reset() noexcept
+        {
+            xPrev = 0.0;
+            adPrev = 0.0;
+            initialized = false;
+        }
+
+        double process(double x) noexcept;
+    };
+
     struct DistStage
     {
         double dcX1 = 0.0;
@@ -50,26 +73,24 @@ private:
         double c2X1 = 0.0;
         double c2Y1 = 0.0;
         double lpState = 0.0;
-        double gridCapBias = 0.0;
         double jaHPrev = 0.0;
         double jaM = 0.0;
-        double slewM = 0.0;
+        double jaHdPrev = 0.0;
+        double headBumpState = 0.0;
         double svfIc1 = 0.0;
         double svfIc2 = 0.0;
         double fmvLow = 0.0;
         double fmvMid = 0.0;
         double cabLp = 0.0;
         double cabMid = 0.0;
-        double envSag = 0.0;
         double prevIn = 0.0;
+        double slewOut = 0.0;
         double springPos = 0.0;
         double springVel = 0.0;
         double fmState = 0.0;
         double holdSample = 0.0;
-        double holdCounter = 0.0;
-        double rattlePhase = 0.0;
-        double inRms2 = 1.0e-4;
-        double outRms2 = 1.0e-4;
+        double holdPhasor = 0.0;
+        WestCoastFolderADAA buchlaFolder;
 
         void reset() noexcept
         {
@@ -80,26 +101,24 @@ private:
             c2X1 = 0.0;
             c2Y1 = 0.0;
             lpState = 0.0;
-            gridCapBias = 0.0;
             jaHPrev = 0.0;
             jaM = 0.0;
-            slewM = 0.0;
+            jaHdPrev = 0.0;
+            headBumpState = 0.0;
             svfIc1 = 0.0;
             svfIc2 = 0.0;
             fmvLow = 0.0;
             fmvMid = 0.0;
             cabLp = 0.0;
             cabMid = 0.0;
-            envSag = 0.0;
             prevIn = 0.0;
+            slewOut = 0.0;
             springPos = 0.0;
             springVel = 0.0;
             fmState = 0.0;
             holdSample = 0.0;
-            holdCounter = 0.0;
-            rattlePhase = 0.0;
-            inRms2 = 1.0e-4;
-            outRms2 = 1.0e-4;
+            holdPhasor = 0.0;
+            buchlaFolder.reset();
         }
 
         double process(double x, int type, double drive, double bias, double sampleRate) noexcept;
@@ -256,7 +275,6 @@ private:
     std::array<double, 2> nyLowState {};
     std::array<double, 2> nyMidState {};
     std::array<double, 2> nyHighState {};
-    double busDriveEnv = 0.1;
     double limiterGrDb = 0.0;
 
     double currentSampleRate = 44100.0;
