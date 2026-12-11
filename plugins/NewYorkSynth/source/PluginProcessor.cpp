@@ -84,21 +84,21 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
 
     switch (type)
     {
-        case 0: // Tube: Two-stage Class-A 12AX7 triode with Miller RC + grid conduction bias excursion
+        case 0: // Tube: Two-stage Class-A 12AX7 triode with unity small-signal taper (no jump at 1-2% Drive)
         {
             const double millerFc = std::min(1250.0 - d * 450.0, 0.42 * sampleRate);
             const double millerC = 1.0 - std::exp(-kTwoPi * millerFc / sampleRate);
             lpState += millerC * ((0.40 * x + 0.60 * preHp) - lpState);
-            const double gridIn1 = (1.0 - 0.80 * d) * x + (0.80 * d) * lpState;
+            const double gridIn1 = (1.0 - 0.75 * d) * x + (0.75 * d) * lpState;
 
             // Grid current charges coupling cap negative -> dynamic duty-cycle shift & even harmonics
-            const double g1 = 1.2 + d * 2.8;
-            const double v1Raw = gridIn1 * g1 + b * 0.90 - gridCapBias;
-            if (v1Raw > 0.05)
+            const double g1 = 0.70 + d * 3.4;
+            const double v1Raw = gridIn1 * g1 + b * 0.80 * d - gridCapBias;
+            if (v1Raw > 0.06)
             {
-                const double ig = (v1Raw - 0.05) * (0.55 + 0.95 * d);
+                const double ig = (v1Raw - 0.06) * (0.45 + 0.90 * d);
                 const double chg = 1.0 - std::exp(-1.0 / (0.002 * sampleRate));
-                gridCapBias += chg * (ig * 0.65 - gridCapBias);
+                gridCapBias += chg * (ig * 0.55 - gridCapBias);
             }
             else
             {
@@ -107,10 +107,10 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             }
             gridCapBias = std::clamp(gridCapBias, -1.5, 2.0);
 
-            const double vg1 = v1Raw - 0.42 * d;
+            const double vg1 = v1Raw - 0.36 * d;
             const double s1 = (vg1 >= 0.0)
                 ? (vg1 / (1.0 + 0.40 * vg1))
-                : (-0.48 * (1.0 - std::exp(std::max(-12.0, vg1 * (1.3 + 0.8 * d) / 0.48))));
+                : (-0.48 * (1.0 - std::exp(std::max(-12.0, vg1 * (1.2 + 0.8 * d) / 0.48))));
 
             // Interstage coupling cap (~190 Hz) into Stage 2 inverting triode
             const double c2R = 1.0 - std::exp(-kTwoPi * std::min(190.0, 0.35 * sampleRate) / sampleRate);
@@ -118,12 +118,12 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             c2X1 = s1;
             c2Y1 = s1Ac;
 
-            const double vg2 = -s1Ac * (1.45 + d * 2.4) - 0.25 * d + b * 0.35;
+            const double vg2 = -s1Ac * (1.25 + d * 2.5) - 0.22 * d + b * 0.30 * d;
             const double s2 = (vg2 >= 0.0)
                 ? (vg2 / (1.0 + 0.25 * vg2) + 0.15 * vg2)
                 : (-0.65 * (1.0 - std::exp(std::max(-12.0, vg2 * 1.40 / 0.65))) + 0.12 * vg2);
 
-            shaped = -s2 * (0.88 - 0.06 * d);
+            shaped = -s2 / (0.88 + 0.42 * d);
             break;
         }
 
@@ -131,16 +131,16 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
         {
             const double preC = 1.0 - std::exp(-kTwoPi * std::min(1200.0, 0.42 * sampleRate) / sampleRate);
             lpState += preC * (x - lpState);
-            const double xRec = x + (0.45 + 1.25 * d) * (x - lpState);
+            const double xRec = x + (0.25 + 1.35 * d) * (x - lpState);
 
             // Jiles-Atherton magnetic hysteresis (4x RK2 substeps)
-            const double hTarget = xRec * (0.95 + d * 2.2) + b * 0.75 + 0.18 * d;
+            const double hTarget = xRec * (0.55 + d * 3.4) + b * 0.70 * d + 0.15 * d;
             const double dHTotal = hTarget - jaHPrev;
 
-            constexpr double a = 0.65;
+            constexpr double a = 0.55;
             constexpr double alpha = 0.10;
-            const double c = 0.14 + 0.18 * std::max(0.0, b);
-            const double k = 0.55 + 0.65 * std::max(0.0, -b) + 0.45 * d;
+            const double c = 0.18 + 0.18 * std::max(0.0, b);
+            const double k = 0.45 + 0.65 * std::max(0.0, -b) + 0.45 * d;
 
             constexpr int substeps = 4;
             const double dH = dHTotal / substeps;
@@ -171,7 +171,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             jaHPrev = hTarget;
 
             // Magnetic flux self-erasure / slew saturation (preserves transient punch)
-            const double maxSlew = (0.44 - 0.18 * d) * (44100.0 / sampleRate);
+            const double maxSlew = (0.85 - 0.52 * d) * (44100.0 / sampleRate);
             slewM += std::clamp(jaM - slewM, -maxSlew, maxSlew);
 
             // Resonant ~115 Hz head bump + un-limited magnetic oxide harmonic push
@@ -186,19 +186,19 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             svfIc1 = 2.0 * bumpBp - svfIc1;
             svfIc2 = 2.0 * bumpLp - svfIc2;
 
-            const double tapeWarm = 0.75 * std::sin(slewM * (0.9 + 0.42 * d)) + 0.45 * slewM + 0.30 * d * slewM * slewM;
-            shaped = (tapeWarm + (0.30 + 0.35 * d) * bumpBp) * (0.95 + 0.35 * d);
+            const double tapeWarm = 0.75 * std::sin(slewM * (0.9 + 0.45 * d)) + 0.45 * slewM + 0.30 * d * slewM * slewM;
+            shaped = (tapeWarm + (0.18 + 0.42 * d) * bumpBp) / (0.48 + 1.15 * d);
             break;
         }
 
-        case 2: // Mech: steep coupling droop + pre-gain deadzone gate + edge-struck gear/spring chatter
+        case 2: // Mech: coupling droop + deadzone gate + edge-struck gear/spring chatter scaled smoothly from 0%
         {
-            const double sloped = 0.25 * x + 0.75 * preHp;
+            const double sloped = (1.0 - 0.50 * d) * x + (0.50 * d) * preHp;
             const double edge = std::min(3.0, std::abs(x - prevIn));
 
             // Damped physical spring/gear resonator struck by waveform transitions
             const double omega = kTwoPi * std::min(360.0 + d * 880.0, 0.35 * sampleRate) / sampleRate;
-            springVel += edge * omega * (0.40 + 0.75 * d) * (x >= prevIn ? 1.0 : -1.0);
+            springVel += edge * omega * (0.25 + 0.85 * d) * (x >= prevIn ? 1.0 : -1.0);
             springVel -= omega * omega * springPos;
             springVel *= std::clamp(1.0 - (45.0 + (1.0 - d) * 140.0) / sampleRate, 0.75, 0.9995);
             springPos = std::clamp(springPos + springVel, -3.0, 3.0);
@@ -206,18 +206,17 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             rattlePhase += (35.0 + d * 125.0) / sampleRate;
             if (rattlePhase >= 1.0)
                 rattlePhase -= 1.0;
-            const double am = 0.65 + 0.35 * std::sin(kTwoPi * rattlePhase);
+            const double am = (1.0 - 0.40 * d) + (0.40 * d) * std::sin(kTwoPi * rattlePhase);
 
-            const double thresh = 0.10 + d * 0.45;
-            const double biased = sloped + b * 0.50;
+            const double thresh = d * 0.25;
+            const double biased = sloped + b * 0.45 * d;
             double dz = 0.0;
             if (biased > thresh)
                 dz = biased - thresh;
             else if (biased < -thresh)
                 dz = biased + thresh;
 
-            const double rawMech = (dz * (1.15 + d * 2.4) * am) + springPos * (0.32 + 0.32 * d);
-            shaped = rawMech * (0.92 - 0.18 * d);
+            shaped = (dz * (1.0 + d * 1.95) * am) + springPos * (0.45 * d);
             break;
         }
 
@@ -228,8 +227,8 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             c2X1 = x;
             c2Y1 = ampIn;
 
-            const double g1 = 1.4 + d * 5.0;
-            const double v1 = ampIn * g1 + b * 0.70 - envSag * 0.28 * d;
+            const double g1 = 0.75 + d * 5.2;
+            const double v1 = ampIn * g1 + b * 0.65 * d - envSag * 0.25 * d;
             const double s1 = (v1 >= 0.0) ? (v1 / (1.0 + 0.55 * v1) + 0.12 * v1) : (std::tanh(v1 * 1.1) + 0.10 * v1);
 
             const double lowC = 1.0 - std::exp(-kTwoPi * std::min(150.0, 0.35 * sampleRate) / sampleRate);
@@ -251,63 +250,65 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             svfIc2 = 2.0 * svfLp - svfIc2;
 
             const double toneOut = 0.65 * fmvLow - 0.30 * midBand
-                                 + (1.30 + 0.90 * d) * highBand
-                                 + (0.85 + 1.15 * d) * svfBp;
+                                 + (1.20 + 0.90 * d) * highBand
+                                 + (0.75 + 1.15 * d) * svfBp;
 
-            const double g2 = 1.5 + d * 4.5;
-            const double v2 = toneOut * g2 - b * 0.35;
+            const double g2 = 1.2 + d * 4.5;
+            const double v2 = toneOut * g2 - b * 0.30 * d;
             const double s2 = (v2 >= 0.0) ? (std::tanh(v2) + 0.15 * v2) : (v2 / (1.0 - 0.65 * v2));
 
             const double cabC = 1.0 - std::exp(-kTwoPi * std::min(3500.0, 0.42 * sampleRate) / sampleRate);
             const double cabMidC = 1.0 - std::exp(-kTwoPi * std::min(1250.0, 0.42 * sampleRate) / sampleRate);
             cabLp += cabC * (s2 - cabLp);
             cabMid += cabMidC * (cabLp - cabMid);
-            shaped = (0.78 * cabLp + (0.50 + 0.50 * d) * (cabLp - cabMid)) * (0.82 + 0.08 * d);
+            shaped = (0.78 * cabLp + (0.50 + 0.50 * d) * (cabLp - cabMid)) / (0.85 + 0.85 * d);
             break;
         }
 
-        case 4: // Fold: Buchla 259-inspired 5-cell parallel wavefolder (balanced alternating slope reversals)
+        case 4: // Fold: Buchla 259-inspired 5-cell parallel wavefolder (clean below 10%, folds progressively)
         {
-            const double sloped = 0.65 * x + 0.35 * preHp;
-            const double inFold = sloped * (1.0 + d * 3.8) + b * 0.75;
+            const double sloped = (1.0 - 0.35 * d) * x + (0.35 * d) * preHp;
+            const double preG = 0.36 + d * 3.8;
+            const double inFold = sloped * preG + b * 0.65 * d;
             auto foldCell = [](double v, double th) noexcept
             {
                 if (v > th) return (v - th);
                 if (v < -th) return (v + th);
                 return 0.0;
             };
-            const double c1 = foldCell(inFold, 0.32);
-            const double c2 = foldCell(inFold, 0.66);
-            const double c3 = foldCell(inFold, 1.02);
-            const double c4 = foldCell(inFold, 1.40);
-            const double c5 = foldCell(inFold, 1.82);
+            const double c1 = foldCell(inFold, 0.42);
+            const double c2 = foldCell(inFold, 0.80);
+            const double c3 = foldCell(inFold, 1.20);
+            const double c4 = foldCell(inFold, 1.62);
+            const double c5 = foldCell(inFold, 2.06);
             const double folded = inFold - 1.65 * c1 + 1.65 * c2 - 1.55 * c3 + 1.45 * c4 - 1.30 * c5;
-            shaped = folded * (0.88 - 0.12 * d);
+            shaped = folded / (0.36 + 0.45 * d);
             break;
         }
 
-        case 5: // FM: progressive self-phase modulation (smooth entry from 1% Drive)
+        case 5: // FM: unity small-signal sin(eps*x)/eps + feedback PM
         {
-            const double gain = 0.40 + d * 1.15;
-            const double fb = 0.15 + d * 1.05;
-            const double phaseArg = kPi * (x * gain + fmState * fb + b * 0.45 * d);
-            const double mod = std::sin(phaseArg);
-            fmState = 0.45 * fmState + 0.55 * mod;
-            shaped = mod * 1.05;
+            const double eps = 0.08 + d * d * 4.2;
+            const double fb = d * d * 1.45;
+            const double denom = std::min(eps, 1.05);
+            const double mod = std::sin(eps * x + fmState * fb + b * 0.75 * d) / denom;
+            fmState = 0.45 * fmState + 0.55 * std::sin(eps * x + fmState * fb);
+            shaped = mod;
             break;
         }
 
-        case 6: // Bit: aggressive sample-rate decimation + bit steps + rectification
+        case 6: // Bit: smooth 16-bit -> 2-bit quantization + progressive sample-rate hold
         default:
         {
-            const double stepSamples = 1.0 + d * d * 48.0 * (sampleRate / 44100.0);
+            const double stepSamples = 1.0 + d * d * d * 48.0 * (sampleRate / 44100.0);
             holdCounter += 1.0;
             if (holdCounter >= stepSamples)
             {
                 holdCounter -= stepSamples;
-                const double levels = 2.0 + (1.0 - d) * 24.0;
-                const double biased = x + b * 0.50;
-                const double rect = biased + std::abs(b) * 0.45 * (std::abs(biased) - biased);
+                const double bits = 16.0 - 14.0 * std::pow(d, 0.65);
+                const double levels = std::pow(2.0, bits);
+                const double biased = x + b * 0.45 * d;
+                const double rect = biased + std::abs(b) * 0.45 * d * (std::abs(biased) - biased);
                 holdSample = std::round(rect * levels) / levels;
             }
             shaped = holdSample;
@@ -323,7 +324,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     dcX1 = shaped;
     dcY1 = dcOut;
 
-    const double blend = std::clamp(d * 1.5, 0.0, 1.0);
+    const double blend = std::min(1.0, d * 2.0);
     return x + blend * (dcOut - x);
 }
 
@@ -335,11 +336,11 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
     // Gain-compensated OTA transistor drive (0% = completely linear; >0% adds even/odd character without boosting or limiting)
-    const double preGain = 1.0 + drive * 2.4;
-    const double postComp = 1.0 / (1.0 + drive * 2.15);
+    const double preGain = 1.0 + drive * 1.8;
+    const double postComp = 1.0 / (1.0 + drive * 1.75);
     const double inScaled = v0 * preGain;
     const double drivenIn = (drive > 0.001)
-        ? (inScaled + 0.14 * drive * inScaled * inScaled - 0.06 * drive * inScaled * inScaled * inScaled)
+        ? (inScaled + 0.12 * drive * inScaled * inScaled - 0.03 * drive * inScaled * inScaled * inScaled)
         : v0;
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
