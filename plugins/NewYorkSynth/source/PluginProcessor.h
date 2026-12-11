@@ -142,7 +142,7 @@ private:
             ic2eq = 0.0;
         }
 
-        void process(double v0, double cutoffHz, double resNorm, double drive, double sampleRate,
+        void process(double v0, double cutoffHz, double resNorm, double drive, double clipDrive, double sampleRate,
                      double& lpOut, double& bpOut, double& hpOut) noexcept;
     };
 
@@ -227,6 +227,7 @@ private:
     juce::AudioParameterFloat* resoParam = nullptr;
     juce::AudioParameterFloat* envAmtParam = nullptr;
     juce::AudioParameterFloat* fltDriveParam = nullptr;
+    juce::AudioParameterFloat* fltClipParam = nullptr;
     juce::AudioParameterChoice* fltModeParam = nullptr;
     juce::AudioParameterFloat* keyTrkParam = nullptr;
 
@@ -279,6 +280,7 @@ private:
     double resoA = 0.35;
     double envAmtA = 0.35;
     double fltDriveA = 0.0;
+    double fltClipA = 0.0;
     double keyTrkA = 0.35;
     double sustainA = 0.72;
     double lfoRateA = 2.4;
