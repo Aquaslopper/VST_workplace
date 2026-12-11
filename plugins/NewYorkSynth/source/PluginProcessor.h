@@ -226,6 +226,8 @@ private:
     // Bus NY Parallel Compression + Smile EQ + Texture state
     std::array<DistStage, 2> busDist {};
     double nyCompEnv = 0.0;
+    std::array<double, 2> nyScHpX1 {};
+    std::array<double, 2> nyScHpY1 {};
     std::array<double, 2> nyHpX1 {};
     std::array<double, 2> nyHpY1 {};
     std::array<double, 2> nyLowState {};

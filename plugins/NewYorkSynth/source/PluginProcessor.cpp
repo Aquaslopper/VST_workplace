@@ -217,8 +217,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
                 dz = biased + thresh;
 
             const double gain = 1.0 + d * 8.0;
-            const double rawMech = (dz * gain * am) + springPos * (0.55 + 0.85 * d);
-            shaped = rawMech / (1.0 + 0.12 * std::abs(rawMech));
+            shaped = (dz * gain * am) + springPos * (0.55 + 0.85 * d);
             break;
         }
 
@@ -743,6 +742,8 @@ void PluginProcessor::resetSynthState()
     lfoShValue = 0.0;
     lfoPrevHalf = 0.0;
     nyCompEnv = 0.0;
+    nyScHpX1.fill(0.0);
+    nyScHpY1.fill(0.0);
     nyHpX1.fill(0.0);
     nyHpY1.fill(0.0);
     nyLowState.fill(0.0);
@@ -1024,9 +1025,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         ? (1.0 - std::exp(-1.0 / (glideMs * 0.001 * currentSampleRate)))
         : 1.0;
 
-    // NY Parallel Compression (musical 5:1 soft-knee FET/VCA: 15 ms punch attack / 180 ms bloom release)
-    const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.015 * currentSampleRate));
-    const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.180 * currentSampleRate));
+    // NY Parallel Compression (pure downward 4:1 SSL-style VCA: 20 ms punch attack / 160 ms release, 85 Hz SC HPF)
+    const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.020 * currentSampleRate));
+    const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.160 * currentSampleRate));
+    const double nyScHpR = 1.0 - std::exp(-kTwoPi * std::min(85.0, 0.35 * currentSampleRate) / currentSampleRate);
     // Classic NY Smile EQ crossovers (55 Hz HPF, 140 Hz low-shelf, 750 Hz mid-scoop, 6.5 kHz air-shelf)
     const double nyHpR = 1.0 - std::exp(-kTwoPi * std::min(55.0, 0.35 * currentSampleRate) / currentSampleRate);
     const double nyLowC = 1.0 - std::exp(-kTwoPi * std::min(140.0, 0.35 * currentSampleRate) / currentSampleRate);
@@ -1267,23 +1269,30 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         if (std::abs(sumR) < 1.18e-23)
             sumR = static_cast<double>(fpdR) * 1.18e-17;
 
-        // Signature NY PARALLEL Bus: 10:1 Blooming Compressor + Smile EQ + Texture Saturation (NO brickwall limiter!)
+        // Signature NY PARALLEL Bus: Pure Downward 4:1 Parallel Compressor + Smile EQ + Texture Saturation
         double outSampleL = sumL;
         double outSampleR = sumR;
 
         if (nyParallel > 0.0005)
         {
-            // 1. Musical 5:1 soft-knee NY parallel compressor (-10 dBFS threshold, 8 dB soft knee, 15 ms attack, 180 ms release)
-            //    No brickwall limiting: transients punch cleanly before gradual 5:1 body compression + bloom
-            const double det = std::max(std::abs(sumL), std::abs(sumR));
+            // 1. Pure downward 4:1 VCA parallel compressor (85 Hz SC HPF, -6 dBFS threshold, 6 dB knee, 20 ms attack, 160 ms release)
+            //    Strictly downward (compGain <= 1.0): NO upward boost and NO brickwall limiting
+            const double scL = sumL - nyScHpX1[0] + (1.0 - nyScHpR) * nyScHpY1[0];
+            nyScHpX1[0] = sumL;
+            nyScHpY1[0] = scL;
+            const double scR = sumR - nyScHpX1[1] + (1.0 - nyScHpR) * nyScHpY1[1];
+            nyScHpX1[1] = sumR;
+            nyScHpY1[1] = scR;
+
+            const double det = std::max(std::abs(scL), std::abs(scR));
             const double envCoef = (det > nyCompEnv) ? nyAttCoef : nyRelCoef;
             nyCompEnv += envCoef * (det - nyCompEnv);
 
             const double envDb = 20.0 * std::log10(std::max(nyCompEnv, 1.0e-5));
-            constexpr double threshDb = -10.0;
-            constexpr double kneeWidthDb = 8.0;
+            constexpr double threshDb = -6.0;
+            constexpr double kneeWidthDb = 6.0;
             constexpr double halfKnee = kneeWidthDb * 0.5;
-            constexpr double slope = 0.80; // 5:1 ratio
+            constexpr double slope = 0.75; // 4:1 ratio
 
             double grDb = 0.0;
             if (envDb > (threshDb + halfKnee))
@@ -1296,9 +1305,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 grDb = slope * (xk * xk) / (2.0 * kneeWidthDb);
             }
 
-            const double compGainDb = 6.5 - grDb;
-            const double compGain = std::pow(10.0, compGainDb / 20.0);
-
+            const double compGain = std::pow(10.0, -grDb / 20.0);
             const double compL = sumL * compGain;
             const double compR = sumR * compGain;
 
@@ -1319,25 +1326,27 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             const double eqL = applySmile(compL, 0);
             const double eqR = applySmile(compR, 1);
 
-            // 3. Parallel Bus Texture Saturation (Flavor + Bus Drive) — un-limited full dynamic headroom!
+            // 3. Parallel Bus Texture Saturation (Flavor + Bus Drive) — zero output limiter
             const double texL = busDist[0].process(eqL, busFlavor, std::max(0.06, busDrive), 0.08 * busDrive, currentSampleRate);
             const double texR = busDist[1].process(eqR, busFlavor, std::max(0.06, busDrive), -0.08 * busDrive, currentSampleRate);
 
-            // 4. True additive NY Parallel blend:
-            //    0% -> 50%: dry stays 100% intact (1.0) while blooming Smile-EQ NY bus rises underneath (0.0 -> 0.75)
-            //    50% -> 100%: dry crossfades out (1.0 -> 0.0) into pure NY parallel bus (0.75 -> 1.0)
+            // 4. Classic NY Aux Send blend:
+            //    0% -> 50%: untouched dry (1.0) + parallel NY return rising underneath (0.0 -> 1.0)
+            //    50% -> 100%: dry fades out (1.0 -> 0.0) into pure NY return (1.0)
             const double cleanWeight = (nyParallel <= 0.5)
                 ? 1.0
                 : (1.0 - (nyParallel - 0.5) * 2.0);
             const double nyWeight = (nyParallel <= 0.5)
-                ? (nyParallel * 2.0 * 0.75)
-                : (0.75 + (nyParallel - 0.5) * 2.0 * 0.25);
+                ? (nyParallel * 2.0)
+                : 1.0;
             outSampleL = sumL * cleanWeight + texL * nyWeight;
             outSampleR = sumR * cleanWeight + texR * nyWeight;
         }
         else
         {
             nyCompEnv *= (1.0 - nyRelCoef);
+            nyScHpX1.fill(0.0);
+            nyScHpY1.fill(0.0);
             nyHpX1.fill(0.0);
             nyHpY1.fill(0.0);
             nyLowState.fill(0.0);
