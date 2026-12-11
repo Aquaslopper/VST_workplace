@@ -1448,7 +1448,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         if (spread > 1.0e-5)
         {
             const double sr = (currentSampleRate > 0.0) ? currentSampleRate : 44100.0;
-            const double delaySec = 0.012 + 0.028 * spread;
+            // 0 to 40 ms Haas spread
+            const double delaySec = 0.040 * spread;
             const double delaySamples = std::clamp(delaySec * sr, 0.0, 8190.0);
             const double readPos = static_cast<double>(spreadWriteIdx) - delaySamples;
             const double wrapped = (readPos < 0.0) ? (readPos + 8192.0) : readPos;
