@@ -53,160 +53,105 @@ inline double midiNoteToHz(int note, double semisOffset) noexcept
 }
 } // namespace
 
-double PluginProcessor::DistStage::process(double x, int type, double drive, double bias, double sampleRate) noexcept
+double PluginProcessor::DistStage::process(double x, int type, double drive, double sat, double bias, double sampleRate) noexcept
 {
-    if (drive <= 0.0005)
+    const double d = std::clamp(drive, 0.0, 1.0);
+    const double s = std::clamp(sat, 0.0, 1.0);
+    const double b = std::clamp(bias, -1.0, 1.0);
+    const double dGain = 1.0 + d * 7.0;
+
+    if (s <= 0.0005)
     {
         prevIn = x;
-        tubePrev = x;
         holdSample = x;
-        return x;
+        return x * dGain;
     }
-
-    const double d = std::clamp(drive, 0.0, 1.0);
-    const double b = std::clamp(bias, -1.0, 1.0);
-    const double overallscale = std::max(0.25, sampleRate / 44100.0);
 
     double shaped = x;
 
     switch (type)
     {
-        case 0: // Tube: Unbounded asymmetric triode saturation + slew hysteresis (zero clamp / limiter)
+        case 0: // Tube: Pure asymmetric even+odd triode saturation (unbounded, zero clamp/EQ)
         {
-            const double u = x * (1.0 + d * 6.5) + b * 0.75 * d;
-            const double asym = (u >= 0.0) ? (u * 1.15) : (u * 0.80);
-            const double sat = std::asinh(asym) * (1.0 + d * 1.25);
-            const double slew = tubePrev - sat;
-            tubePrev = sat;
-            shaped = sat - 0.06 * d * std::asinh(slew);
+            const double k = 1.0 + s * 6.0;
+            const double norm = std::asinh(k);
+            const double sx = x + b * 0.40 * s;
+            const double w = (sx >= 0.0)
+                ? (std::asinh(sx * k * 1.15) / norm)
+                : (std::asinh(sx * k * 0.80) / norm * 1.15);
+            shaped = (x + s * (w - x)) * dGain;
             break;
         }
 
-        case 1: // Tape: Airwindows ToTape5 pre-emphasis + 3-tap iirMidRoller + HeadBump + unbounded tape curve
+        case 1: // Tape: Pure odd-harmonic tape saturation (zero hidden rolloff/EQ/clamp)
         {
-            const double inputGain = 1.0 + d * 6.0;
-            const double softenControl = d * d;
-            const double tempRandy = 0.06 + (softenControl * 0.10);
-            const double rollAmount = std::clamp((1.0 - (softenControl * 0.45)) / overallscale, 0.05, 0.99);
-            const double headBumpControl = softenControl * softenControl;
-            const double headBumpFreq = 0.044 / overallscale;
-
-            tapeRng ^= tapeRng << 13;
-            tapeRng ^= tapeRng >> 17;
-            tapeRng ^= tapeRng << 5;
-            const double randy = (static_cast<double>(tapeRng) / 4294967295.0) * tempRandy;
-            const double invrandy = 1.0 - randy;
-            const double halfRandy = randy * 0.5;
-
-            double inSample = x * inputGain + b * 0.65 * d;
-            if (tapeFlip < 1 || tapeFlip > 3)
-                tapeFlip = 1;
-            const size_t fIdx = static_cast<size_t>(tapeFlip - 1);
-            const size_t fNext = (fIdx + 1) % 3;
-            const size_t fPrev = (fIdx + 2) % 3;
-
-            midRoller[fIdx] = (midRoller[fIdx] * (1.0 - rollAmount)) + (inSample * rollAmount);
-            midRoller[fIdx] = (invrandy * midRoller[fIdx]) + (halfRandy * midRoller[fNext]) + (halfRandy * midRoller[fPrev]);
-            const double highsSample = inSample - midRoller[fIdx];
-
-            // Gentle HF tape soften
-            inSample -= 0.18 * d * std::asinh(highsSample);
-
-            // Unbounded tape saturation
-            const double tapeOut = std::asinh(inSample) * (1.0 + d * 1.25);
-
-            // Airwindows ToTape5 head bump
-            headBump[fIdx] += tapeOut * 0.03;
-            headBump[fIdx] -= headBump[fIdx] * headBumpFreq;
-            headBump[fIdx] = (invrandy * headBump[fIdx]) + (halfRandy * headBump[fNext]) + (halfRandy * headBump[fPrev]);
-            const double headBumpSum = headBump[0] + headBump[1] + headBump[2];
-            tapeFlip = (tapeFlip % 3) + 1;
-
-            shaped = tapeOut + headBumpSum * (headBumpControl * 0.20);
+            const double k = 1.0 + s * 7.0;
+            const double sx = x + b * 0.35 * s;
+            const double w = std::asinh(sx * k) / std::asinh(k);
+            shaped = (x + s * (w - x)) * dGain;
             break;
         }
 
-        case 2: // Mech: Crossover deadzone + mechanical rattle crunch (unbounded, zero cancellation)
+        case 2: // Mech: Unbounded power-root + crossover grit (zero deadzone mute/clamp)
         {
-            const double gain = 1.0 + d * 4.5;
-            rattlePhase += (28.0 + d * 85.0) / sampleRate;
-            if (rattlePhase >= 1.0)
-                rattlePhase -= 1.0;
-            const double rattle = std::sin(kTwoPi * rattlePhase) * (0.20 * d * std::abs(x));
-            const double thresh = 0.04 + d * 0.20;
-            const double v = x * gain + b * 0.65 * d + rattle;
-            double dz = 0.0;
-            if (v > thresh)
-                dz = v - thresh;
-            else if (v < -thresh)
-                dz = v + thresh;
-            shaped = dz;
+            const double sx = x + b * 0.35 * s;
+            const double p = 1.0 / (1.0 + s * 1.5);
+            const double sign = (sx >= 0.0) ? 1.0 : -1.0;
+            const double w = sign * std::pow(std::abs(sx), p) + (0.15 * s) * std::sin((1.0 + s * 8.0) * sx);
+            shaped = (x + s * (w - x)) * dGain;
             break;
         }
 
-        case 3: // Amp: Interleaved IIR highpass + hard asymmetric overdrive (zero clamp / limiter)
+        case 3: // Amp: Sharp asymmetric amp clipping knee (zero hidden filter/clamp)
         {
-            const double iirAmount = std::clamp(0.005 / overallscale, 0.0, 0.5);
-            double s = x + b * 0.50 * d;
-            if (drvFlip)
-            {
-                drvIirA = (drvIirA * (1.0 - iirAmount)) + (s * iirAmount);
-                s -= drvIirA;
-            }
-            else
-            {
-                drvIirB = (drvIirB * (1.0 - iirAmount)) + (s * iirAmount);
-                s -= drvIirB;
-            }
-            drvFlip = !drvFlip;
-
-            const double u = s * (1.0 + d * 8.5);
-            const double asym = (u >= 0.0) ? std::asinh(u * 1.35) : (std::asinh(u * 0.85) * 1.15);
-            shaped = asym * (1.0 + d * 1.40);
+            const double k = 1.0 + s * 10.0;
+            const double sx = x + b * 0.45 * s;
+            const double w = (sx >= 0.0)
+                ? (std::asinh(sx * k * 1.30) / std::asinh(k * 1.30))
+                : (std::asinh(sx * k * 0.75) / std::asinh(k * 0.75) * 0.90);
+            shaped = (x + s * (w - x)) * dGain;
             break;
         }
 
-        case 4: // Fold: Unbounded West-Coast wavefolder (adds folding harmonics on top of growing fundamental, zero ±1 clamp)
+        case 4: // Fold: Unbounded wavefolder (zero ±1 clamp)
         {
-            const double gain = 1.0 + d * 2.5;
-            const double foldFreq = 1.5 + d * 6.5;
-            shaped = x * gain + (d * 2.2) * std::sin(foldFreq * x + b * 1.5 * d);
+            shaped = (x + s * 0.85 * std::sin((1.5 + s * 6.5) * x + b * 1.5 * s)) * dGain;
             break;
         }
 
-        case 5: // FM: 2x oversampled self-phase modulation (zero clamping)
+        case 5: // FM: 2x oversampled self-phase modulation (zero clamp)
         {
             const double midX = 0.5 * (prevIn + x);
-            const double eps = 1.2 + d * 6.5;
-            const double fb = d * 1.1;
-            const double m1 = std::sin(eps * midX + fmState * fb + b * d);
+            const double eps = 1.5 + s * 6.5;
+            const double fb = s * 1.1;
+            const double m1 = std::sin(eps * midX + fmState * fb + b * s);
             fmState = 0.5 * fmState + 0.5 * m1;
-            const double m2 = std::sin(eps * x + fmState * fb + b * d);
+            const double m2 = std::sin(eps * x + fmState * fb + b * s);
             fmState = 0.5 * fmState + 0.5 * m2;
-            shaped = x * (1.0 + d * 2.0) + (d * 1.6) * m2;
+            shaped = (x + s * 0.90 * m2) * dGain;
             break;
         }
 
-        case 6: // Bit: Clean sample-rate decimation + midpoint bit quantizer (unbounded, zero level drop)
+        case 6: // Bit: Sample-rate hold + unbounded midpoint bit quantizer
         default:
         {
-            const double stepSamples = 1.0 + d * d * 24.0 * (sampleRate / 44100.0);
+            const double stepSamples = 1.0 + s * s * 24.0 * (sampleRate / 44100.0);
             holdCounter += 1.0;
             if (holdCounter >= stepSamples)
             {
                 holdCounter -= stepSamples;
-                const double quantStep = 0.004 + std::pow(d, 2.2) * 0.40;
-                const double driven = (x + b * 0.45 * d) * (1.0 + d * 2.2);
-                holdSample = std::round(driven / quantStep) * quantStep;
+                const double quantStep = 0.004 + std::pow(s, 2.2) * 0.40;
+                const double sx = x + b * 0.40 * s;
+                holdSample = std::round(sx / quantStep) * quantStep;
             }
-            shaped = holdSample;
+            shaped = (x + s * (holdSample - x)) * dGain;
             break;
         }
     }
 
     prevIn = x;
 
-    // 9 Hz DC blocker only when Bias is active so zero-bias Distortion preserves waveform DC purity
+    // 9 Hz DC blocker only when Bias is active
     if (std::abs(b) > 0.0005)
     {
         const double r = 1.0 - std::exp(-kTwoPi * 9.0 / sampleRate);
@@ -298,10 +243,8 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double g = std::tan(kPi * fc / sampleRate);
     const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
-    // Pre-filter drive saturates cleanly before the linear ZDF SVF loop so resonance is NEVER damped or limited inside the filter
-    double svfIn = v0;
-    if (drive > 0.0005)
-        svfIn = std::asinh(v0 * (1.0 + drive * 6.0)) * (1.0 + drive * 1.15);
+    // Clean pre-filter drive gain into pure linear Zavalishin TPT ZDF SVF (zero clamps or internal limiters)
+    const double svfIn = v0 * (1.0 + drive * 7.0);
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
     const double a2 = g * a1;
@@ -422,13 +365,12 @@ PluginProcessor::PluginProcessor()
             return text.trim().getFloatValue();
         });
 
-    // Columns 1-3: OSC 1, OSC 2, OSC 3 (each with Ohmicide-style distortion strip)
+    // Columns 1-3: OSC 1, OSC 2, OSC 3
     const std::array<int, numOscs> defaultWaves { 2, 4, 2 }; // Saw, Super, Saw
     const std::array<float, numOscs> defaultPitch { 0.0f, 0.0f, -12.0f };
     const std::array<float, numOscs> defaultFine  { 0.0f, 9.0f, -6.0f };
     const std::array<float, numOscs> defaultLevel { 0.85f, 0.60f, 0.55f };
     const std::array<int, numOscs> defaultDist    { 0, 1, 3 }; // Tube, Tape, Amp
-    const std::array<float, numOscs> defaultDrive { 0.25f, 0.30f, 0.20f };
 
     for (int o = 0; o < numOscs; ++o)
     {
@@ -453,11 +395,14 @@ PluginProcessor::PluginProcessor()
 
         auto distType = std::make_unique<juce::AudioParameterChoice>(
             juce::ParameterID("osc" + num + "_type", 1), groupName + " Type", kDistChoices, defaultDist[idx]);
-
-        auto distRow = std::make_unique<juce::AudioProcessorParameterGroup>("osc" + num + "_distrow", groupName + " Dist", "|");
         auto drive = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("osc" + num + "_drive", 1), groupName + " Drive",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), defaultDrive[idx], pctAttrs);
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f, pctAttrs);
+
+        auto distRow = std::make_unique<juce::AudioProcessorParameterGroup>("osc" + num + "_distrow", groupName + " Dist", "|");
+        auto sat = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("osc" + num + "_sat", 1), groupName + " Saturation",
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f, pctAttrs);
         auto bias = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("osc" + num + "_bias", 1), groupName + " Bias",
             juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.0f, signedPctAttrs);
@@ -468,17 +413,19 @@ PluginProcessor::PluginProcessor()
         oscParams[idx].level = level.get();
         oscParams[idx].distType = distType.get();
         oscParams[idx].drive = drive.get();
+        oscParams[idx].sat = sat.get();
         oscParams[idx].bias = bias.get();
 
         tuneRow->addChild(std::move(fine));
         tuneRow->addChild(std::move(level));
-        distRow->addChild(std::move(drive));
+        distRow->addChild(std::move(sat));
         distRow->addChild(std::move(bias));
 
         oscGroup->addChild(std::move(wave));
         oscGroup->addChild(std::move(pitch));
         oscGroup->addChild(std::move(tuneRow));
         oscGroup->addChild(std::move(distType));
+        oscGroup->addChild(std::move(drive));
         oscGroup->addChild(std::move(distRow));
         addParameterGroup(std::move(oscGroup));
     }
@@ -497,7 +444,7 @@ PluginProcessor::PluginProcessor()
             juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.35f, signedPctAttrs);
         auto fltDrive = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("flt_drive", 1), "Flt Drive",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.25f, pctAttrs);
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f, pctAttrs);
 
         auto fltSub = std::make_unique<juce::AudioProcessorParameterGroup>("flt_sub", "Filter Mode", "|");
         auto mode = std::make_unique<juce::AudioParameterChoice>(
@@ -601,10 +548,10 @@ PluginProcessor::PluginProcessor()
             juce::ParameterID("bus_flavor", 1), "Flavor", kDistChoices, 0);
         auto busDrive = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("bus_drive", 1), "Bus Drive",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.45f, pctAttrs);
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f, pctAttrs);
         auto nyParallel = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("ny_parallel", 1), "NY Parallel",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.35f, pctAttrs);
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.0f, pctAttrs);
         auto gainRed = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("gain_red", 1), "Gain Red",
             juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, gainRedAttrs);
@@ -736,6 +683,7 @@ void PluginProcessor::resetSynthState()
         const size_t idx = static_cast<size_t>(o);
         oscLevelA[idx] = static_cast<double>(oscParams[idx].level->get());
         oscDriveA[idx] = static_cast<double>(oscParams[idx].drive->get());
+        oscSatA[idx] = static_cast<double>(oscParams[idx].sat->get());
         oscBiasA[idx] = static_cast<double>(oscParams[idx].bias->get());
     }
 
@@ -989,6 +937,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     std::array<double, numOscs> oscLevelB {};
     std::array<int, numOscs> oscDistType {};
     std::array<double, numOscs> oscDriveB {};
+    std::array<double, numOscs> oscSatB {};
     std::array<double, numOscs> oscBiasB {};
 
     for (int o = 0; o < numOscs; ++o)
@@ -1000,6 +949,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         oscLevelB[idx] = static_cast<double>(oscParams[idx].level->get());
         oscDistType[idx] = oscParams[idx].distType->getIndex();
         oscDriveB[idx] = static_cast<double>(oscParams[idx].drive->get());
+        oscSatB[idx] = static_cast<double>(oscParams[idx].sat->get());
         oscBiasB[idx] = static_cast<double>(oscParams[idx].bias->get());
     }
 
@@ -1152,6 +1102,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                     continue;
 
                 const double curOscDrive = oscDriveA[idx] + (oscDriveB[idx] - oscDriveA[idx]) * ramp;
+                const double curOscSat = oscSatA[idx] + (oscSatB[idx] - oscSatA[idx]) * ramp;
                 const double curOscBias = oscBiasA[idx] + (oscBiasB[idx] - oscBiasA[idx]) * ramp;
                 const double oscFreq = std::clamp(baseVoiceHz * std::pow(2.0, oscPitchSemi[idx] / 12.0), 8.0, 0.45 * currentSampleRate);
                 const double dt = oscFreq / currentSampleRate;
@@ -1230,10 +1181,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                     }
                 }
 
-                // Per-Oscillator Distortion Stage (before Filter!)
-                oscSampleL = voice.oscDist[idx].process(oscSampleL, oscDistType[idx], curOscDrive, curOscBias, currentSampleRate) * curOscLevel;
+                // Per-Oscillator Drive & Saturation Stage (before Filter!)
+                oscSampleL = voice.oscDist[idx].process(oscSampleL, oscDistType[idx], curOscDrive, curOscSat, curOscBias, currentSampleRate) * curOscLevel;
                 if (isStereoOsc)
-                    oscSampleR = voice.oscDistR[idx].process(oscSampleR, oscDistType[idx], curOscDrive, curOscBias, currentSampleRate) * curOscLevel;
+                    oscSampleR = voice.oscDistR[idx].process(oscSampleR, oscDistType[idx], curOscDrive, curOscSat, curOscBias, currentSampleRate) * curOscLevel;
                 else
                     oscSampleR = oscSampleL;
 
@@ -1346,8 +1297,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             const double eqL = applySmile(nyL, 0);
             const double eqR = applySmile(nyR, 1);
 
-            const double texL = busDist[0].process(eqL, busFlavor, busDrive, 0.08 * busDrive, currentSampleRate);
-            const double texR = busDist[1].process(eqR, busFlavor, busDrive, -0.08 * busDrive, currentSampleRate);
+            const double texL = busDist[0].process(eqL, busFlavor, busDrive, busDrive, 0.08 * busDrive, currentSampleRate);
+            const double texR = busDist[1].process(eqR, busFlavor, busDrive, busDrive, -0.08 * busDrive, currentSampleRate);
 
             // True New York Parallel: Dry stays 100% untouched (1.0), parallel return adds on top (0% -> 100%)
             outSampleL = sumL + nyParallel * texL;
@@ -1417,6 +1368,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
     oscLevelA = oscLevelB;
     oscDriveA = oscDriveB;
+    oscSatA = oscSatB;
     oscBiasA = oscBiasB;
     cutoffA = cutoffB;
     resoA = resoB;

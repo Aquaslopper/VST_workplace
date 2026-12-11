@@ -46,15 +46,6 @@ private:
         double dcX1 = 0.0;
         double dcY1 = 0.0;
         double prevIn = 0.0;
-        double tubePrev = 0.0;
-        std::array<double, 3> midRoller {};
-        std::array<double, 3> headBump {};
-        int tapeFlip = 1;
-        uint32_t tapeRng = 17;
-        double rattlePhase = 0.0;
-        double drvIirA = 0.0;
-        double drvIirB = 0.0;
-        bool drvFlip = false;
         double fmState = 0.0;
         double holdCounter = 0.0;
         double holdSample = 0.0;
@@ -64,21 +55,12 @@ private:
             dcX1 = 0.0;
             dcY1 = 0.0;
             prevIn = 0.0;
-            tubePrev = 0.0;
-            midRoller.fill(0.0);
-            headBump.fill(0.0);
-            tapeFlip = 1;
-            tapeRng = 17;
-            rattlePhase = 0.0;
-            drvIirA = 0.0;
-            drvIirB = 0.0;
-            drvFlip = false;
             fmState = 0.0;
             holdCounter = 0.0;
             holdSample = 0.0;
         }
 
-        double process(double x, int type, double drive, double bias, double sampleRate) noexcept;
+        double process(double x, int type, double drive, double sat, double bias, double sampleRate) noexcept;
     };
 
     struct Pressure5Bus
@@ -183,6 +165,7 @@ private:
         juce::AudioParameterFloat* level = nullptr;
         juce::AudioParameterChoice* distType = nullptr;
         juce::AudioParameterFloat* drive = nullptr;
+        juce::AudioParameterFloat* sat = nullptr;
         juce::AudioParameterFloat* bias = nullptr;
     };
 
@@ -247,20 +230,21 @@ private:
 
     double currentSampleRate = 44100.0;
     std::array<double, numOscs> oscLevelA { 0.85, 0.60, 0.55 };
-    std::array<double, numOscs> oscDriveA { 0.25, 0.30, 0.20 };
+    std::array<double, numOscs> oscDriveA { 0.0, 0.0, 0.0 };
+    std::array<double, numOscs> oscSatA { 0.0, 0.0, 0.0 };
     std::array<double, numOscs> oscBiasA { 0.0, 0.0, 0.0 };
     double cutoffA = 1800.0;
     double resoA = 0.35;
     double envAmtA = 0.35;
-    double fltDriveA = 0.25;
+    double fltDriveA = 0.0;
     double keyTrkA = 0.35;
     double sustainA = 0.72;
     double lfoRateA = 2.4;
     double lfoWarpA = 0.15;
     double lfoToPitchA = 0.0;
     double lfoToCutoffA = 0.18;
-    double nyParallelA = 0.35;
-    double busDriveA = 0.45;
+    double nyParallelA = 0.0;
+    double busDriveA = 0.0;
     double gainRedA = 0.0;
     double spreadA = 0.40;
     double volGainA = 1.0;
