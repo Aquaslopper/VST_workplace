@@ -90,6 +90,7 @@ private:
         double fmState = 0.0;
         double holdSample = 0.0;
         double holdPhasor = 0.0;
+        double prevCrushed = 0.0;
         WestCoastFolderADAA buchlaFolder;
 
         void reset() noexcept
@@ -118,6 +119,7 @@ private:
             fmState = 0.0;
             holdSample = 0.0;
             holdPhasor = 0.0;
+            prevCrushed = 0.0;
             buchlaFolder.reset();
         }
 
@@ -154,9 +156,7 @@ private:
         double panPos = 0.0;
 
         std::array<double, numOscs> phases {};
-        std::array<double, numOscs> superPhasesA {};
-        std::array<double, numOscs> superPhasesB {};
-        std::array<double, numOscs> triStates {};
+        std::array<std::array<double, 6>, numOscs> superPhases {};
         std::array<DistStage, numOscs> oscDist {};
         std::array<DistStage, numOscs> oscDistR {};
 
@@ -169,10 +169,6 @@ private:
         TptSvf svf1R;
         TptSvf svf2L;
         TptSvf svf2R;
-        double apX1L = 0.0;
-        double apY1L = 0.0;
-        double apX1R = 0.0;
-        double apY1R = 0.0;
 
         void reset() noexcept
         {
@@ -184,9 +180,9 @@ private:
             envReleaseStart = 0.0;
             envReleasePos = 0.0;
             phases.fill(0.0);
-            superPhasesA.fill(0.0);
-            superPhasesB.fill(0.0);
-            triStates.fill(-0.25);
+            static constexpr std::array<double, 6> kInitSuperPhases { 0.13, 0.29, 0.41, 0.59, 0.73, 0.89 };
+            for (auto& sp : superPhases)
+                sp = kInitSuperPhases;
             for (auto& d : oscDist)
                 d.reset();
             for (auto& d : oscDistR)
@@ -195,10 +191,6 @@ private:
             svf1R.reset();
             svf2L.reset();
             svf2R.reset();
-            apX1L = 0.0;
-            apY1L = 0.0;
-            apX1R = 0.0;
-            apY1R = 0.0;
         }
     };
 
@@ -259,11 +251,8 @@ private:
     double modWheel = 0.0;
     double lastPlayedHz = 0.0;
 
-    // Global LFO with Warp state
+    // Global LFO with zero-DC symmetric Warp state
     double lfoPhase = 0.0;
-    double lfoShValue = 0.0;
-    double lfoPrevHalf = 0.0;
-    uint32_t lfoRng = 0x5A17C0DEu;
 
     // Bus NY Parallel Compression + Smile EQ + Texture state
     std::array<DistStage, 2> busDist {};
@@ -278,8 +267,19 @@ private:
     double limiterGrDb = 0.0;
 
     double currentSampleRate = 44100.0;
+    std::array<double, numOscs> oscLevelA { 0.85, 0.60, 0.55 };
+    std::array<double, numOscs> oscDriveA { 0.25, 0.30, 0.20 };
+    std::array<double, numOscs> oscBiasA { 0.0, 0.0, 0.0 };
     double cutoffA = 1800.0;
     double resoA = 0.35;
+    double envAmtA = 0.35;
+    double fltDriveA = 0.25;
+    double keyTrkA = 0.35;
+    double sustainA = 0.72;
+    double lfoRateA = 2.4;
+    double lfoWarpA = 0.15;
+    double lfoToPitchA = 0.0;
+    double lfoToCutoffA = 0.18;
     double nyParallelA = 0.35;
     double busDriveA = 0.45;
     double gainRedA = 0.0;
