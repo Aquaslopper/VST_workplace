@@ -81,3 +81,4 @@ pluginval_Windows.zip
 # Audio regression harness scratch output (tests/renders/ is committed for listening)
 /tests/*.wav
 test_build/
+__pycache__/
