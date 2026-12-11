@@ -53,72 +53,13 @@ inline double midiNoteToHz(int note, double semisOffset) noexcept
 }
 } // namespace
 
-PluginProcessor::WestCoastFolderADAA::WestCoastFolderADAA() noexcept
-{
-    // Exact breakpoints from Surge XT sst-waveshapers/Wavefolders.h (DAFx-17 Virtual Analog Buchla 259)
-    static constexpr std::array<double, pts> xi {
-        -10.0, -2.0, -1.0919091909190919, -0.815881588158816, -0.5986598659865987,
-        -0.3598359835983597, -0.11981198119811971, 0.11981198119811971, 0.3598359835983597,
-        0.5986598659865987, 0.8158815881588157, 1.0919091909190919, 2.0, 10.0
-    };
-    static constexpr std::array<double, pts> yi {
-        1.0, 0.9, -0.679765619488133, 0.5309659972270625, -0.6255506631744251,
-        0.5991799179917987, -0.5990599059905986, 0.5990599059905986, -0.5991799179917987,
-        0.6255506631744251, -0.5309659972270642, 0.679765619488133, -0.9, -1.0
-    };
-    xs = xi;
-    ys = yi;
-    slopes[pts - 1] = 0.0;
-    intercepts[0] = -xs[0] * ys[0];
-    for (size_t i = 0; i < static_cast<size_t>(pts - 1); ++i)
-    {
-        const double dx = xs[i + 1] - xs[i];
-        slopes[i] = (ys[i + 1] - ys[i]) / dx;
-        const double vLeft = slopes[i] * dx * dx * 0.5 + ys[i] * xs[i + 1] + intercepts[i];
-        const double vRight = ys[i + 1] * xs[i + 1];
-        intercepts[i + 1] = -vRight + vLeft;
-    }
-}
-
-double PluginProcessor::WestCoastFolderADAA::process(double x) noexcept
-{
-    const double xc = std::clamp(x, -9.99, 9.99);
-    size_t idx = static_cast<size_t>(pts - 2);
-    for (size_t i = 0; i < static_cast<size_t>(pts - 1); ++i)
-    {
-        if (xc < xs[i + 1])
-        {
-            idx = i;
-            break;
-        }
-    }
-    const double ox = xc - xs[idx];
-    const double f = slopes[idx] * ox + ys[idx];
-    const double ad = ox * ox * slopes[idx] * 0.5 + ys[idx] * xc + intercepts[idx];
-    const double dx = xc - xPrev;
-    double out = f;
-    if (initialized && std::abs(dx) > 1.0e-5)
-        out = (ad - adPrev) / dx;
-    xPrev = xc;
-    adPrev = ad;
-    initialized = true;
-    return out;
-}
-
 double PluginProcessor::DistStage::process(double x, int type, double drive, double bias, double sampleRate) noexcept
 {
     if (drive <= 0.0005)
     {
         prevIn = x;
         tubePrev = x;
-        lataLast1 = x;
-        lataLast2 = x;
-        lataLast3 = x;
-        lataLastOut = x;
-        drHeld = x;
-        drLastIn = x;
-        drLastOut = x;
-        drLastDry = x;
+        holdSample = x;
         return x;
     }
 
@@ -130,24 +71,20 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
 
     switch (type)
     {
-        case 0: // Tube: Airwindows Tube2-inspired asymmetric harmonics + slew hysteresis (ZERO clamp / tanh / ceiling limiter)
+        case 0: // Tube: Unbounded asymmetric triode saturation + slew hysteresis (zero clamp / limiter)
         {
-            const double u = x * (1.0 + d * 2.0) + b * 0.45 * d;
-            const double absU = std::abs(u);
-            const double asym = (u >= 0.0)
-                ? (u - 0.22 * d * (u * u) / (1.0 + absU))
-                : (u + 0.12 * d * (u * u) / (1.0 + absU));
-            const double out = asym - (0.14 * d) * (asym * asym * asym) / (1.0 + 0.5 * asym * asym);
-            const double slew = tubePrev - out;
-            tubePrev = out;
-            const double slewMod = (slew > 0.0) ? (1.0 + std::sqrt(slew) * 0.15) : (1.0 - std::sqrt(-slew) * 0.15);
-            shaped = out - (0.10 * d) * (out * std::abs(out)) * slewMod / (1.0 + 0.5 * std::abs(out));
+            const double u = x * (1.0 + d * 6.5) + b * 0.75 * d;
+            const double asym = (u >= 0.0) ? (u * 1.15) : (u * 0.80);
+            const double sat = std::asinh(asym) * (1.0 + d * 1.25);
+            const double slew = tubePrev - sat;
+            tubePrev = sat;
+            shaped = sat - 0.06 * d * std::asinh(slew);
             break;
         }
 
-        case 1: // Tape: Airwindows ToTape5-inspired pre-emphasis + 3-tap iirMidRoller + Soften + HeadBump (ZERO brickwall clamp)
+        case 1: // Tape: Airwindows ToTape5 pre-emphasis + 3-tap iirMidRoller + HeadBump + unbounded tape curve
         {
-            const double inputGain = 1.0 + d * 2.5;
+            const double inputGain = 1.0 + d * 6.0;
             const double softenControl = d * d;
             const double tempRandy = 0.06 + (softenControl * 0.10);
             const double rollAmount = std::clamp((1.0 - (softenControl * 0.45)) / overallscale, 0.05, 0.99);
@@ -161,7 +98,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             const double invrandy = 1.0 - randy;
             const double halfRandy = randy * 0.5;
 
-            double inSample = x * inputGain + b * 0.45 * d;
+            double inSample = x * inputGain + b * 0.65 * d;
             if (tapeFlip < 1 || tapeFlip > 3)
                 tapeFlip = 1;
             const size_t fIdx = static_cast<size_t>(tapeFlip - 1);
@@ -172,77 +109,45 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             midRoller[fIdx] = (invrandy * midRoller[fIdx]) + (halfRandy * midRoller[fNext]) + (halfRandy * midRoller[fPrev]);
             const double highsSample = inSample - midRoller[fIdx];
 
-            // Negative-density Soften on HighsSample without clamping main signal
-            const double sub = 0.25 * d * highsSample * std::abs(highsSample) / (1.0 + std::abs(highsSample));
-            inSample -= sub;
+            // Gentle HF tape soften
+            inSample -= 0.18 * d * std::asinh(highsSample);
 
-            // Smooth 3rd-order tape curve with zero brickwall ceiling
-            const double tapeOut = inSample - (0.22 * d) * (inSample * inSample * inSample) / (1.0 + 0.35 * inSample * inSample);
+            // Unbounded tape saturation
+            const double tapeOut = std::asinh(inSample) * (1.0 + d * 1.25);
 
-            // ToTape5 cubic iirHeadBump
-            headBump[fIdx] += tapeOut * 0.04;
-            headBump[fIdx] -= headBump[fIdx] * headBump[fIdx] * headBump[fIdx] * headBumpFreq / (1.0 + 0.1 * headBump[fIdx] * headBump[fIdx]);
+            // Airwindows ToTape5 head bump
+            headBump[fIdx] += tapeOut * 0.03;
+            headBump[fIdx] -= headBump[fIdx] * headBumpFreq;
             headBump[fIdx] = (invrandy * headBump[fIdx]) + (halfRandy * headBump[fNext]) + (halfRandy * headBump[fPrev]);
             const double headBumpSum = headBump[0] + headBump[1] + headBump[2];
             tapeFlip = (tapeFlip % 3) + 1;
 
-            shaped = tapeOut + headBumpSum * (headBumpControl * 0.25);
+            shaped = tapeOut + headBumpSum * (headBumpControl * 0.20);
             break;
         }
 
-        case 2: // Mech: Airwindows Slew2 (2x oversampled ATA slew distortion — clamps slew rate dv/dt, NEVER amplitude!)
+        case 2: // Mech: Crossover deadzone + mechanical rattle crunch (unbounded, zero cancellation)
         {
-            const double ataOverall = 2.0 * overallscale;
-            const double threshold = std::pow(1.0 - d * 0.88, 4.0) / ataOverall;
-            const double threshUp = threshold * (b >= 0.0 ? 1.0 : (1.0 + 0.75 * b));
-            const double threshDn = threshold * (b <= 0.0 ? 1.0 : (1.0 - 0.75 * b));
-            constexpr double ataHighTweak = 0.0041;
-            constexpr double ataDecay = 0.915965594177219;
-
-            const double dry = x;
-            const double halfDry = (x + lataLast1 + ((-lataLast2 + lataLast3) * ataHighTweak)) * 0.5;
-            double halfWay = halfDry;
-            lataLast3 = lataLast2;
-            lataLast2 = lataLast1;
-            lataLast1 = x;
-
-            double clamp = halfWay - lataLastOut;
-            if (clamp > threshUp)
-                halfWay = lataLastOut + threshUp;
-            else if (-clamp > threshDn)
-                halfWay = lataLastOut - threshDn;
-            lataLastOut = halfWay;
-
-            lataC = halfWay - halfDry;
-            if (lataFlip) { lataA *= ataDecay; lataB *= ataDecay; lataA += lataC; lataB -= lataC; lataC = lataA; }
-            else          { lataB *= ataDecay; lataA *= ataDecay; lataB += lataC; lataA -= lataC; lataC = lataB; }
-            const double halfDiff = lataC * ataDecay;
-            lataFlip = !lataFlip;
-
-            double cur = x;
-            clamp = cur - lataLastOut;
-            if (clamp > threshUp)
-                cur = lataLastOut + threshUp;
-            else if (-clamp > threshDn)
-                cur = lataLastOut - threshDn;
-            lataLastOut = cur;
-
-            lataC = cur - dry;
-            if (lataFlip) { lataA *= ataDecay; lataB *= ataDecay; lataA += lataC; lataB -= lataC; lataC = lataA; }
-            else          { lataB *= ataDecay; lataA *= ataDecay; lataB += lataC; lataA -= lataC; lataC = lataB; }
-            const double fullDiff = lataC * ataDecay;
-            lataFlip = !lataFlip;
-
-            shaped = dry + ((fullDiff + halfDiff + lataPrevDiff) / 0.734);
-            lataPrevDiff = fullDiff * 0.5;
+            const double gain = 1.0 + d * 4.5;
+            rattlePhase += (28.0 + d * 85.0) / sampleRate;
+            if (rattlePhase >= 1.0)
+                rattlePhase -= 1.0;
+            const double rattle = std::sin(kTwoPi * rattlePhase) * (0.20 * d * std::abs(x));
+            const double thresh = 0.04 + d * 0.20;
+            const double v = x * gain + b * 0.65 * d + rattle;
+            double dz = 0.0;
+            if (v > thresh)
+                dz = v - thresh;
+            else if (v < -thresh)
+                dz = v + thresh;
+            shaped = dz;
             break;
         }
 
-        case 3: // Amp: Airwindows Drive (interleaved IIR highpass + unclamped cubic overdrive, ZERO ±1.0 clamp / limiter)
+        case 3: // Amp: Interleaved IIR highpass + hard asymmetric overdrive (zero clamp / limiter)
         {
-            const double driveone = std::pow(d * 2.0, 2.0);
             const double iirAmount = std::clamp(0.005 / overallscale, 0.0, 0.5);
-            double s = x + b * 0.35 * d;
+            double s = x + b * 0.50 * d;
             if (drvFlip)
             {
                 drvIirA = (drvIirA * (1.0 - iirAmount)) + (s * iirAmount);
@@ -255,30 +160,21 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             }
             drvFlip = !drvFlip;
 
-            constexpr double glitch = 0.60;
-            double out = driveone;
-            while (out > glitch)
-            {
-                out -= glitch;
-                const double denom = 1.0 + 1.15 * s * s;
-                s -= (s * (std::abs(s) * glitch) * (std::abs(s) * glitch)) / denom;
-                s *= 1.30;
-            }
-            const double denom = 1.0 + 1.15 * s * s;
-            s -= (s * (std::abs(s) * out) * (std::abs(s) * out)) / denom;
-            s *= (1.0 + out * 0.50);
-            shaped = s;
+            const double u = s * (1.0 + d * 8.5);
+            const double asym = (u >= 0.0) ? std::asinh(u * 1.35) : (std::asinh(u * 0.85) * 1.15);
+            shaped = asym * (1.0 + d * 1.40);
             break;
         }
 
-        case 4: // Fold: Surge XT sst-waveshapers DAFx-17 Buchla 259 ADAA Wavefolder (exact unity entry at d->0, zero clamping)
+        case 4: // Fold: Unbounded West-Coast wavefolder (adds folding harmonics on top of growing fundamental, zero ±1 clamp)
         {
-            const double inFold = x * (0.20 + d * 2.40) + b * 0.35 * d;
-            shaped = buchlaFolder.process(inFold);
+            const double gain = 1.0 + d * 2.5;
+            const double foldFreq = 1.5 + d * 6.5;
+            shaped = x * gain + (d * 2.2) * std::sin(foldFreq * x + b * 1.5 * d);
             break;
         }
 
-        case 5: // FM: 2x oversampled trigonometric self-phase modulation (zero clamping)
+        case 5: // FM: 2x oversampled self-phase modulation (zero clamping)
         {
             const double midX = 0.5 * (prevIn + x);
             const double eps = 1.2 + d * 6.5;
@@ -287,51 +183,23 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             fmState = 0.5 * fmState + 0.5 * m1;
             const double m2 = std::sin(eps * x + fmState * fb + b * d);
             fmState = 0.5 * fmState + 0.5 * m2;
-            shaped = x + d * m2;
+            shaped = x * (1.0 + d * 2.0) + (d * 1.6) * m2;
             break;
         }
 
-        case 6: // Bit: Airwindows DeRez2 (continuous rate/bit derez + soften + dry-transition + uLaw, NO ±1.0 clamp)
+        case 6: // Bit: Clean sample-rate decimation + midpoint bit quantizer (unbounded, zero level drop)
         default:
         {
-            const double rateParam = 1.0 - d * 0.90;
-            const double bitParam = 1.0 - d * 0.88;
-            const double targetA = std::min(1.0, std::pow(rateParam, 3.0) + 0.0005) / overallscale;
-            const double soften = (1.0 + std::min(1.0, std::pow(rateParam, 3.0) + 0.0005)) * 0.5;
-            const double targetB = std::pow(1.0 - bitParam, 3.0) / 3.0;
-            constexpr double hard = 0.65;
-
-            drIncA = ((drIncA * 99.0) + targetA) / 100.0;
-            drIncB = ((drIncB * 99.0) + targetB) / 100.0;
-
-            drPos += drIncA;
-            double outSample = drHeld;
-            if (drPos > 1.0)
+            const double stepSamples = 1.0 + d * d * 24.0 * (sampleRate / 44100.0);
+            holdCounter += 1.0;
+            if (holdCounter >= stepSamples)
             {
-                drPos -= 1.0;
-                drHeld = (drLastIn * drPos) + (x * (1.0 - drPos));
-                outSample = (outSample * (1.0 - soften)) + (drHeld * soften);
+                holdCounter -= stepSamples;
+                const double quantStep = 0.004 + std::pow(d, 2.2) * 0.40;
+                const double driven = (x + b * 0.45 * d) * (1.0 + d * 2.2);
+                holdSample = std::round(driven / quantStep) * quantStep;
             }
-            drLastIn = x;
-
-            if (outSample != drLastOut)
-            {
-                const double tmp = outSample;
-                outSample = (outSample * hard) + (drLastDry * (1.0 - hard));
-                drLastOut = tmp;
-            }
-            else
-            {
-                drLastOut = outSample;
-            }
-            drLastDry = x;
-
-            double biased = outSample + b * 0.45 * d;
-            if (drIncB > 0.0005)
-            {
-                biased -= std::fmod(biased, drIncB);
-            }
-            shaped = biased;
+            shaped = holdSample;
             break;
         }
     }
@@ -430,44 +298,23 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double g = std::tan(kPi * fc / sampleRate);
     const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
-    // Zavalishin TPT ZDF SVF: purely linear at Flt Drive = 0%, unclamped cubic OTA feedback saturation when driven (NO tanh/clamp limiter)
-    if (drive <= 0.0005)
-    {
-        const double a1 = 1.0 / (1.0 + g * (g + k));
-        const double a2 = g * a1;
-        const double a3 = g * a2;
-        const double v3 = v0 - ic2eq;
-        const double v1 = a1 * ic1eq + a2 * v3;
-        const double v2 = ic2eq + a2 * ic1eq + a3 * v3;
-        ic1eq = 2.0 * v1 - ic1eq;
-        ic2eq = 2.0 * v2 - ic2eq;
-        lpOut = v2;
-        bpOut = v1;
-        hpOut = v0 - k * v1 - v2;
-        return;
-    }
-
-    const double preGain = 1.0 + drive * 2.5;
-    const double inDriven = v0 * preGain;
-    // Strictly monotonic non-limiting OTA cubic curve: f(u) = u - (0.18*drive)*u^3 / (1 + 0.5*u^2), f'(u) in [0.64, 1.0]
-    auto otaCurve = [drive](double u) noexcept
-    {
-        const double u2 = u * u;
-        return u - (0.18 * drive * u * u2) / (1.0 + 0.5 * u2);
-    };
+    // Pre-filter drive saturates cleanly before the linear ZDF SVF loop so resonance is NEVER damped or limited inside the filter
+    double svfIn = v0;
+    if (drive > 0.0005)
+        svfIn = std::asinh(v0 * (1.0 + drive * 6.0)) * (1.0 + drive * 1.15);
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
     const double a2 = g * a1;
-    const double v3 = inDriven - ic2eq;
-    const double v1 = otaCurve(a1 * ic1eq + a2 * v3);
-    const double v2 = ic2eq + g * v1;
-
-    ic1eq = otaCurve(2.0 * v1 - ic1eq);
+    const double a3 = g * a2;
+    const double v3 = svfIn - ic2eq;
+    const double v1 = a1 * ic1eq + a2 * v3;
+    const double v2 = ic2eq + a2 * ic1eq + a3 * v3;
+    ic1eq = 2.0 * v1 - ic1eq;
     ic2eq = 2.0 * v2 - ic2eq;
 
     lpOut = v2;
     bpOut = v1;
-    hpOut = inDriven - k * v1 - v2;
+    hpOut = svfIn - k * v1 - v2;
 }
 
 PluginProcessor::PluginProcessor()

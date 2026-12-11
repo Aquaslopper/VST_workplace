@@ -41,74 +41,23 @@ private:
     static constexpr int maxVoices = 8;
     static constexpr int numOscs = 3;
 
-    struct WestCoastFolderADAA
-    {
-        static constexpr int pts = 14;
-        std::array<double, pts> xs {};
-        std::array<double, pts> ys {};
-        std::array<double, pts> slopes {};
-        std::array<double, pts> intercepts {};
-        double xPrev = 0.0;
-        double adPrev = 0.0;
-        bool initialized = false;
-
-        WestCoastFolderADAA() noexcept;
-
-        void reset() noexcept
-        {
-            xPrev = 0.0;
-            adPrev = 0.0;
-            initialized = false;
-        }
-
-        double process(double x) noexcept;
-    };
-
     struct DistStage
     {
         double dcX1 = 0.0;
         double dcY1 = 0.0;
         double prevIn = 0.0;
-
-        // Airwindows Tube2 state
         double tubePrev = 0.0;
-
-        // Airwindows ToTape5 state
         std::array<double, 3> midRoller {};
         std::array<double, 3> headBump {};
         int tapeFlip = 1;
         uint32_t tapeRng = 17;
-
-        // Airwindows Slew2 (2x oversampled ATA) state
-        double lataLast1 = 0.0;
-        double lataLast2 = 0.0;
-        double lataLast3 = 0.0;
-        double lataLastOut = 0.0;
-        double lataA = 0.0;
-        double lataB = 0.0;
-        double lataC = 0.0;
-        double lataPrevDiff = 0.0;
-        bool lataFlip = false;
-
-        // Airwindows Drive state
+        double rattlePhase = 0.0;
         double drvIirA = 0.0;
         double drvIirB = 0.0;
         bool drvFlip = false;
-
-        // Surge XT WestCoastFolderADAA state
-        WestCoastFolderADAA buchlaFolder;
-
-        // FM state
         double fmState = 0.0;
-
-        // Airwindows DeRez2 state
-        double drPos = 0.0;
-        double drIncA = 1.0;
-        double drIncB = 0.0;
-        double drHeld = 0.0;
-        double drLastIn = 0.0;
-        double drLastOut = 0.0;
-        double drLastDry = 0.0;
+        double holdCounter = 0.0;
+        double holdSample = 0.0;
 
         void reset() noexcept
         {
@@ -120,27 +69,13 @@ private:
             headBump.fill(0.0);
             tapeFlip = 1;
             tapeRng = 17;
-            lataLast1 = 0.0;
-            lataLast2 = 0.0;
-            lataLast3 = 0.0;
-            lataLastOut = 0.0;
-            lataA = 0.0;
-            lataB = 0.0;
-            lataC = 0.0;
-            lataPrevDiff = 0.0;
-            lataFlip = false;
+            rattlePhase = 0.0;
             drvIirA = 0.0;
             drvIirB = 0.0;
             drvFlip = false;
-            buchlaFolder.reset();
             fmState = 0.0;
-            drPos = 0.0;
-            drIncA = 1.0;
-            drIncB = 0.0;
-            drHeld = 0.0;
-            drLastIn = 0.0;
-            drLastOut = 0.0;
-            drLastDry = 0.0;
+            holdCounter = 0.0;
+            holdSample = 0.0;
         }
 
         double process(double x, int type, double drive, double bias, double sampleRate) noexcept;
