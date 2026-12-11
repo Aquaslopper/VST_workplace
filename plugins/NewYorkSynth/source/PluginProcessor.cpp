@@ -78,28 +78,27 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
 
     switch (type)
     {
-        case 0: // Tube: Classic asymmetric triode saturation (positive tanh, softer negative grid knee -> even + odd harmonics)
+        case 0: // Tube: Asymmetric triode distortion
         {
-            wet = ((u >= 0.0) ? std::tanh(u) : (u / (1.0 - 0.72 * u) * 1.15)) * dGain;
+            wet = (u >= 0.0) ? std::pow(u, 0.65) : -std::pow(-u, 0.78);
             break;
         }
 
-        case 1: // Tape: Warm gradual symmetric hyperbolic tangent tape saturation
+        case 1: // Tape: Symmetric tape saturation
         {
-            wet = std::tanh(u * 0.50) * dGain;
+            wet = ((u >= 0.0) ? 1.0 : -1.0) * std::pow(std::abs(u), 0.58);
             break;
         }
 
-        case 2: // Mech: Steep hard-knee square clip with class-B zero-crossing crossover crunch
+        case 2: // Mech: Mechanical crunch
         {
-            const double t = std::tanh(u * 2.8);
-            wet = (t - 0.22 * std::sin(kPi * t)) * dGain;
+            wet = ((u >= 0.0) ? 1.0 : -1.0) * std::pow(std::abs(u), 0.45) + 0.30 * std::sin(3.0 * u);
             break;
         }
 
-        case 3: // Amp: Sharp asymmetric guitar-amp overdrive (strong even + odd harmonics)
+        case 3: // Amp: Asymmetric amp overdrive
         {
-            wet = ((u >= 0.0) ? std::tanh(u * 1.80) : (std::tanh(u * 0.50) * 1.35)) * dGain;
+            wet = (u >= 0.0) ? std::pow(u, 0.45) : -std::pow(-u, 0.68);
             break;
         }
 
