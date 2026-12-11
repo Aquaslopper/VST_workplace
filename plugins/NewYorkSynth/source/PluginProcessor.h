@@ -287,7 +287,7 @@ private:
     double lfoToCutoffA = 0.0;
     double nyParallelA = 0.35;
     double busDriveA = 0.45;
-    double gainRedA = 0.0;
+    double gainRedA = 1.0;
     double spreadA = 0.40;
     double volGainA = 1.0;
 

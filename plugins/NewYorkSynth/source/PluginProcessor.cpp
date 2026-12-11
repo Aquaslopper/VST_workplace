@@ -749,7 +749,7 @@ PluginProcessor::PluginProcessor()
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.35f, pctAttrs);
         auto gainRed = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("gain_red", 1), "Gain Red",
-            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, gainRedAttrs);
+            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 1.0f, gainRedAttrs);
         auto vol = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("out_vol", 1), "Vol",
             juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, dbAttrs);
