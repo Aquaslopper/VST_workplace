@@ -39,72 +39,111 @@ inline double midiNoteToHz(int note, double semisOffset) noexcept
 double PluginProcessor::DistStage::process(double x, int type, double drive, double bias, double sampleRate) noexcept
 {
     if (drive <= 0.0005)
+    {
+        prevIn = x;
         return x;
+    }
 
     const double d = std::clamp(drive, 0.0, 1.0);
     const double b = std::clamp(bias, -1.0, 1.0);
+
+    // Pre-distortion AC coupling tilt (~280 Hz) + envelope sag so flat waveforms (Pulse/Square)
+    // curve dynamically across every cycle just like real transformer/capacitor-coupled analog stages
+    const double preR = 1.0 - std::exp(-kTwoPi * std::min(280.0, 0.35 * sampleRate) / sampleRate);
+    const double preHp = x - preHpX1 + (1.0 - preR) * preHpY1;
+    preHpX1 = x;
+    preHpY1 = preHp;
+
+    const double sagAtt = 1.0 - std::exp(-1.0 / (0.012 * sampleRate));
+    const double sagRel = 1.0 - std::exp(-1.0 / (0.090 * sampleRate));
+    const double absX = std::abs(x);
+    envSag += ((absX > envSag) ? sagAtt : sagRel) * (absX - envSag);
+
     double shaped = x;
 
     switch (type)
     {
-        case 0: // Tube: hot asymmetric triode saturation + 2nd-harmonic octave edge
+        case 0: // Tube: AC-coupled triode saturation + dynamic cathode bias sag + 2nd-harmonic warmth
         {
+            const double sloped = 0.45 * x + 0.55 * preHp;
             const double gain = 1.0 + d * 24.0;
-            const double v = x * gain + b * 1.1;
-            const double pos = std::tanh(v + 0.45 * v * v);
-            const double neg = std::tanh(v * 0.78);
-            const double octWarmth = d * 0.35 * std::abs(x);
+            const double sagBias = b * 1.15 - envSag * (0.45 + 0.65 * d);
+            const double v = sloped * gain + sagBias;
+            const double pos = std::tanh(v + 0.55 * v * v);
+            const double neg = std::tanh(v * 0.70);
+            const double octWarmth = d * 0.38 * std::abs(sloped);
             shaped = ((v >= 0.0 ? pos : neg) + octWarmth) * 0.78;
             break;
         }
 
-        case 1: // Tape: warm hysteresis + HF slew compression + punchy saturation
+        case 1: // Tape: transformer tilt + magnetic hysteresis flux + HF slew compression
         {
+            const double sloped = 0.50 * x + 0.50 * preHp;
             const double gain = 1.0 + d * 20.0;
-            const double lpCoef = 1.0 - std::exp(-kTwoPi * std::min(8500.0 - d * 4200.0, 0.42 * sampleRate) / sampleRate);
-            lpState += lpCoef * (x - lpState);
-            const double warm = 0.60 * lpState + 0.40 * x;
-            const double v = warm * gain + b * 0.85;
-            shaped = (0.80 * std::tanh(v) + 0.25 * std::tanh(v * 0.45)) * 0.85;
+            const double v = sloped * gain + b * 0.90;
+            const double sat = 0.75 * std::tanh(v) + 0.25 * std::tanh(v * 0.45);
+            const double fluxCutoff = std::min(1600.0 + (1.0 - d) * 6500.0, 0.42 * sampleRate);
+            const double fluxCoef = 1.0 - std::exp(-kTwoPi * fluxCutoff / sampleRate);
+            magFlux += fluxCoef * (sat - magFlux);
+            shaped = (0.68 * magFlux + 0.32 * sat) * 0.92;
             break;
         }
 
-        case 2: // Mech: true pre-gain deadzone notch + envelope-driven physical gear rattle
+        case 2: // Mech: steep coupling droop + pre-gain deadzone gate + edge-struck gear/spring chatter
         {
-            rattlePhase += (32.0 + d * 115.0) / sampleRate;
+            const double sloped = 0.25 * x + 0.75 * preHp;
+            const double edge = std::min(2.5, std::abs(x - prevIn));
+
+            // Damped physical spring/gear resonator struck by waveform transitions
+            const double omega = kTwoPi * std::min(360.0 + d * 880.0, 0.35 * sampleRate) / sampleRate;
+            springVel += edge * omega * (0.45 + 0.90 * d) * (x >= prevIn ? 1.0 : -1.0);
+            springVel -= omega * omega * springPos;
+            springVel *= std::clamp(1.0 - (45.0 + (1.0 - d) * 140.0) / sampleRate, 0.75, 0.9995);
+            springPos = std::clamp(springPos + springVel, -1.8, 1.8);
+
+            rattlePhase += (35.0 + d * 125.0) / sampleRate;
             if (rattlePhase >= 1.0)
                 rattlePhase -= 1.0;
+            const double am = 0.65 + 0.35 * std::sin(kTwoPi * rattlePhase);
 
-            const double rattle = std::sin(kTwoPi * rattlePhase) * (0.45 * d * std::min(1.0, std::abs(x) * 2.0));
-            const double thresh = 0.05 + d * 0.58;
-            const double biased = x + b * 0.45;
+            const double thresh = 0.10 + d * 0.82;
+            const double biased = sloped + b * 0.55;
             double dz = 0.0;
             if (biased > thresh)
                 dz = biased - thresh;
             else if (biased < -thresh)
                 dz = biased + thresh;
 
-            const double gain = 1.0 + d * 12.0;
-            shaped = std::tanh((dz * gain) + rattle) * 0.92;
+            const double gain = 1.0 + d * 13.0;
+            shaped = std::tanh((dz * gain * am) + springPos * (0.45 + 0.65 * d)) * 0.92;
             break;
         }
 
-        case 3: // Amp: aggressive diode asymmetry + mid-forward bite
+        case 3: // Amp: bright-cap edge emphasis + cascaded asymmetric diode/triode stages + cab presence
         {
-            const double lpCoef = 1.0 - std::exp(-kTwoPi * std::min(4800.0, 0.42 * sampleRate) / sampleRate);
-            const double gain = 1.0 + d * 32.0;
-            const double v = x * gain + b * 1.25;
-            const double asym = (v >= 0.0) ? std::tanh(v * 1.8) : std::tanh(v * 0.45);
-            lpState += lpCoef * (asym - lpState);
-            const double presence = asym - lpState;
-            shaped = (0.72 * lpState + (0.45 + 0.65 * d) * presence) * 0.88;
+            const double edgeHpCoef = 1.0 - std::exp(-kTwoPi * std::min(1600.0, 0.42 * sampleRate) / sampleRate);
+            lpState += edgeHpCoef * (x - lpState);
+            const double brightIn = 0.40 * x + 0.60 * preHp + (0.45 + 0.75 * d) * (x - lpState);
+
+            const double gain1 = 1.0 + d * 18.0;
+            const double v1 = brightIn * gain1 + b * 1.15 - envSag * 0.35 * d;
+            const double stage1 = (v1 >= 0.0) ? std::tanh(v1 * 1.4) : std::tanh(v1 * 0.55);
+
+            const double v2 = stage1 * (1.5 + d * 4.5) - 0.18 * b;
+            const double stage2 = (v2 >= 0.0) ? std::tanh(v2 * 1.9) : std::tanh(v2 * 0.42);
+
+            const double cabCoef = 1.0 - std::exp(-kTwoPi * std::min(3200.0, 0.42 * sampleRate) / sampleRate);
+            magFlux += cabCoef * (stage2 - magFlux);
+            const double presence = stage2 - magFlux;
+            shaped = (0.70 * magFlux + (0.55 + 0.70 * d) * presence) * 0.90;
             break;
         }
 
-        case 4: // Fold: multi-stage West-Coast wavefolder
+        case 4: // Fold: multi-stage West-Coast wavefolder (pre-tilted so Pulse folds across full cycle)
         {
+            const double sloped = 0.65 * x + 0.35 * preHp;
             const double foldGain = 1.0 + d * 18.0;
-            const double v = (x * foldGain) + b * 2.2;
+            const double v = (sloped * foldGain) + b * 2.2;
             shaped = std::sin(v * 1.55) * 0.80;
             break;
         }
@@ -136,6 +175,8 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             break;
         }
     }
+
+    prevIn = x;
 
     // DC blocker (~9 Hz) so asymmetric Bias never shifts speaker center
     const double r = 1.0 - std::exp(-kTwoPi * 9.0 / sampleRate);
@@ -566,6 +607,11 @@ void PluginProcessor::resetSynthState()
     lfoShValue = 0.0;
     lfoPrevHalf = 0.0;
     nyCompEnv = 0.0;
+    nyHpX1.fill(0.0);
+    nyHpY1.fill(0.0);
+    nyLowState.fill(0.0);
+    nyMidState.fill(0.0);
+    nyHighState.fill(0.0);
 
     cutoffA = static_cast<double>(cutoffParam->get());
     resoA = static_cast<double>(resoParam->get());
@@ -842,9 +888,14 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         ? (1.0 - std::exp(-1.0 / (glideMs * 0.001 * currentSampleRate)))
         : 1.0;
 
-    // NY Parallel Compression envelopes (fast punchy 2 ms attack / 75 ms release)
-    const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.002 * currentSampleRate));
-    const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.075 * currentSampleRate));
+    // NY Parallel Compression (classic 16:1 FET/VCA slam: 0.8 ms fast attack / 135 ms rhythmic release)
+    const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.0008 * currentSampleRate));
+    const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.135 * currentSampleRate));
+    // Classic NY Smile EQ crossovers (55 Hz HPF, 140 Hz low-shelf, 750 Hz mid-scoop, 6.5 kHz air-shelf)
+    const double nyHpR = 1.0 - std::exp(-kTwoPi * std::min(55.0, 0.35 * currentSampleRate) / currentSampleRate);
+    const double nyLowC = 1.0 - std::exp(-kTwoPi * std::min(140.0, 0.35 * currentSampleRate) / currentSampleRate);
+    const double nyMidC = 1.0 - std::exp(-kTwoPi * std::min(750.0, 0.35 * currentSampleRate) / currentSampleRate);
+    const double nyHighC = 1.0 - std::exp(-kTwoPi * std::min(6500.0, 0.42 * currentSampleRate) / currentSampleRate);
 
     auto midiIt = midiMessages.cbegin();
     const auto midiEnd = midiMessages.cend();
@@ -1086,34 +1137,64 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
         if (nyParallel > 0.0005)
         {
-            const double texL = busDist[0].process(sumL, busFlavor, std::max(0.05, busDrive), 0.08 * busDrive, currentSampleRate);
-            const double texR = busDist[1].process(sumR, busFlavor, std::max(0.05, busDrive), -0.08 * busDrive, currentSampleRate);
-
-            const double det = std::max(std::abs(texL), std::abs(texR));
+            // 1. Extreme 16:1 NY parallel compressor (-28 dBFS threshold, fast 0.8 ms attack, 135 ms release, upward tail lift)
+            const double det = std::max(std::abs(sumL), std::abs(sumR));
             const double envCoef = (det > nyCompEnv) ? nyAttCoef : nyRelCoef;
             nyCompEnv += envCoef * (det - nyCompEnv);
 
-            // Fast 8:1 NY parallel slam with upward harmonic makeup
-            constexpr double threshold = 0.08;
-            double compGain = 1.8;
-            if (nyCompEnv > threshold)
-            {
-                const double ratioOut = threshold + (nyCompEnv - threshold) * 0.125;
-                compGain = (ratioOut / nyCompEnv) * 2.1;
-            }
-            const double slammedL = std::tanh(texL * compGain);
-            const double slammedR = std::tanh(texR * compGain);
+            const double envDb = 20.0 * std::log10(std::max(nyCompEnv, 1.0e-5));
+            constexpr double threshDb = -28.0;
+            const double overDb = std::max(0.0, envDb - threshDb);
+            const double grDb = overDb * 0.9375; // 16:1 ratio
+            const double compGainDb = std::min(14.0, 14.0 - grDb);
+            const double compGain = std::pow(10.0, compGainDb / 20.0);
 
-            // 0% -> 50% adds slammed NY texture underneath full clean transient;
-            // 50% -> 100% crossfades into full parallel saturation
-            const double cleanWeight = (nyParallel <= 0.5) ? 1.0 : (1.0 - (nyParallel - 0.5) * 2.0);
-            const double nyWeight = (nyParallel <= 0.5) ? (nyParallel * 1.6) : (0.8 + (nyParallel - 0.5) * 0.4);
+            const double compL = sumL * compGain;
+            const double compR = sumR * compGain;
+
+            // 2. Classic NY "Smile" EQ on the crushed bus (55 Hz HPF + 140 Hz body + 750 Hz mid dip + 6.5 kHz air)
+            auto applySmile = [&](double in, size_t ch) noexcept
+            {
+                const double hp = in - nyHpX1[ch] + (1.0 - nyHpR) * nyHpY1[ch];
+                nyHpX1[ch] = in;
+                nyHpY1[ch] = hp;
+                nyLowState[ch] += nyLowC * (hp - nyLowState[ch]);
+                nyMidState[ch] += nyMidC * (hp - nyMidState[ch]);
+                nyHighState[ch] += nyHighC * (hp - nyHighState[ch]);
+                const double boxBand = nyMidState[ch] - nyLowState[ch];
+                const double airBand = hp - nyHighState[ch];
+                return hp + 0.65 * nyLowState[ch] - 0.30 * boxBand + 0.75 * airBand;
+            };
+
+            const double eqL = applySmile(compL, 0);
+            const double eqR = applySmile(compR, 1);
+
+            // 3. Parallel Bus Texture Saturation (Flavor + Bus Drive)
+            const double texL = busDist[0].process(eqL, busFlavor, std::max(0.06, busDrive), 0.08 * busDrive, currentSampleRate);
+            const double texR = busDist[1].process(eqR, busFlavor, std::max(0.06, busDrive), -0.08 * busDrive, currentSampleRate);
+            const double slammedL = std::tanh(texL * 0.92);
+            const double slammedR = std::tanh(texR * 0.92);
+
+            // 4. Loudness-compensated NY Parallel blend:
+            // 0% -> 50%: dry stays punchy (1.0 -> 0.62) while crushed Smile-EQ NY bus rises (0.0 -> 0.54)
+            // 50% -> 100%: dry fades out (0.62 -> 0.0) into pure slammed NY compression (0.54 -> 0.94)
+            const double cleanWeight = (nyParallel <= 0.5)
+                ? (1.0 - 0.38 * (nyParallel * 2.0))
+                : (0.62 * (1.0 - (nyParallel - 0.5) * 2.0));
+            const double nyWeight = (nyParallel <= 0.5)
+                ? (nyParallel * 2.0 * 0.54)
+                : (0.54 + (nyParallel - 0.5) * 2.0 * 0.40);
             outSampleL = sumL * cleanWeight + slammedL * nyWeight;
             outSampleR = sumR * cleanWeight + slammedR * nyWeight;
         }
         else
         {
             nyCompEnv *= (1.0 - nyRelCoef);
+            nyHpX1.fill(0.0);
+            nyHpY1.fill(0.0);
+            nyLowState.fill(0.0);
+            nyMidState.fill(0.0);
+            nyHighState.fill(0.0);
         }
 
         // Master Vol + transparent soft ceiling above +3 dBFS
