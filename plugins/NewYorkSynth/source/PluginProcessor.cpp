@@ -47,87 +47,92 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
 
     switch (type)
     {
-        case 0: // Tube: asymmetric triode saturation + 2nd-order even harmonics
+        case 0: // Tube: hot asymmetric triode saturation + 2nd-harmonic octave edge
         {
-            const double gain = 1.0 + d * 11.0;
-            const double v = x * gain + b * 0.85;
-            const double pos = std::tanh(v + 0.22 * v * v);
-            const double neg = std::tanh(v * 0.92);
-            shaped = (v >= 0.0 ? pos : neg) * 0.72;
+            const double gain = 1.0 + d * 24.0;
+            const double v = x * gain + b * 1.1;
+            const double pos = std::tanh(v + 0.45 * v * v);
+            const double neg = std::tanh(v * 0.78);
+            const double octWarmth = d * 0.35 * std::abs(x);
+            shaped = ((v >= 0.0 ? pos : neg) + octWarmth) * 0.78;
             break;
         }
 
-        case 1: // Tape: warm hysteresis + HF slew compression + odd saturation
+        case 1: // Tape: warm hysteresis + HF slew compression + punchy saturation
         {
-            const double gain = 1.0 + d * 9.0;
-            const double lpCoef = 1.0 - std::exp(-kTwoPi * std::min(9500.0 - d * 4200.0, 0.42 * sampleRate) / sampleRate);
+            const double gain = 1.0 + d * 20.0;
+            const double lpCoef = 1.0 - std::exp(-kTwoPi * std::min(8500.0 - d * 4200.0, 0.42 * sampleRate) / sampleRate);
             lpState += lpCoef * (x - lpState);
-            const double warm = 0.65 * lpState + 0.35 * x;
-            const double v = warm * gain + b * 0.6;
-            shaped = (0.85 * std::tanh(v) + 0.15 * std::tanh(v * 0.5)) * 0.85;
+            const double warm = 0.60 * lpState + 0.40 * x;
+            const double v = warm * gain + b * 0.85;
+            shaped = (0.80 * std::tanh(v) + 0.25 * std::tanh(v * 0.45)) * 0.85;
             break;
         }
 
-        case 2: // Mech: mechanical rattle + crossover deadzone + physical micro-flutter
+        case 2: // Mech: true pre-gain deadzone notch + envelope-driven physical gear rattle
         {
-            const double gain = 1.0 + d * 10.0;
-            rattlePhase += (28.0 + d * 85.0) / sampleRate;
+            rattlePhase += (32.0 + d * 115.0) / sampleRate;
             if (rattlePhase >= 1.0)
                 rattlePhase -= 1.0;
-            const double rattle = std::sin(kTwoPi * rattlePhase) * (0.12 * d * std::min(1.0, std::abs(x) * 2.5));
-            const double thresh = 0.04 + d * 0.22;
-            const double v = x * gain + b * 0.7 + rattle;
+
+            const double rattle = std::sin(kTwoPi * rattlePhase) * (0.45 * d * std::min(1.0, std::abs(x) * 2.0));
+            const double thresh = 0.05 + d * 0.58;
+            const double biased = x + b * 0.45;
             double dz = 0.0;
-            if (v > thresh)
-                dz = v - thresh;
-            else if (v < -thresh)
-                dz = v + thresh;
-            shaped = std::tanh(dz * 1.15) * 0.9;
+            if (biased > thresh)
+                dz = biased - thresh;
+            else if (biased < -thresh)
+                dz = biased + thresh;
+
+            const double gain = 1.0 + d * 12.0;
+            shaped = std::tanh((dz * gain) + rattle) * 0.92;
             break;
         }
 
-        case 3: // Amp: mid-pushed diode asymmetry + cabinet edge
+        case 3: // Amp: aggressive diode asymmetry + mid-forward bite
         {
-            const double lpCoef = 1.0 - std::exp(-kTwoPi * std::min(5800.0, 0.42 * sampleRate) / sampleRate);
-            const double gain = 1.0 + d * 16.0;
-            const double v = x * gain + b * 0.95;
-            const double asym = (v >= 0.0) ? (v / (1.0 + 0.9 * v)) : (v / (1.0 - 1.6 * v));
+            const double lpCoef = 1.0 - std::exp(-kTwoPi * std::min(4800.0, 0.42 * sampleRate) / sampleRate);
+            const double gain = 1.0 + d * 32.0;
+            const double v = x * gain + b * 1.25;
+            const double asym = (v >= 0.0) ? std::tanh(v * 1.8) : std::tanh(v * 0.45);
             lpState += lpCoef * (asym - lpState);
-            shaped = (0.75 * lpState + 0.25 * asym) * 0.85;
+            const double presence = asym - lpState;
+            shaped = (0.72 * lpState + (0.45 + 0.65 * d) * presence) * 0.88;
             break;
         }
 
-        case 4: // Fold: West-Coast wavefolder
+        case 4: // Fold: multi-stage West-Coast wavefolder
         {
-            const double foldGain = 1.0 + d * 8.5;
-            const double v = (x * foldGain) + b * 1.25;
-            shaped = std::sin(v * 1.45) * 0.72;
+            const double foldGain = 1.0 + d * 18.0;
+            const double v = (x * foldGain) + b * 2.2;
+            shaped = std::sin(v * 1.55) * 0.80;
             break;
         }
 
-        case 5: // FM: self-phase modulation grit
+        case 5: // FM: unclamped feedback self-phase modulation growl
         {
-            const double gain = 1.0 + d * 7.5;
-            const double mod = std::sin(kPi * std::clamp(x * gain + fmState * (0.4 + d * 0.85) + b * 0.8, -4.0, 4.0));
-            fmState = 0.55 * fmState + 0.45 * mod;
-            shaped = mod * 0.75;
+            const double gain = 1.0 + d * 14.0;
+            const double phaseArg = kPi * (x * gain + fmState * (0.55 + d * 1.45) + b * 1.2);
+            const double mod = std::sin(phaseArg);
+            fmState = 0.45 * fmState + 0.55 * mod;
+            shaped = mod * 0.82;
             break;
         }
 
-        case 6: // Bit: smooth sample-rate decimation + bit steps + rectification
+        case 6: // Bit: aggressive sample-rate decimation + bit steps + rectification
         default:
         {
-            const double stepSamples = 1.0 + d * d * 24.0 * (sampleRate / 44100.0);
+            const double stepSamples = 1.0 + d * d * 48.0 * (sampleRate / 44100.0);
             holdCounter += 1.0;
             if (holdCounter >= stepSamples)
             {
                 holdCounter -= stepSamples;
-                const double levels = 2.0 + (1.0 - d) * 30.0;
-                const double biased = x + b * 0.55;
-                const double rect = biased + std::abs(b) * 0.45 * (std::abs(biased) - biased);
+                const double levels = 1.5 + (1.0 - d) * 22.0;
+                const double biased = x + b * 0.65;
+                const double rect = biased + std::abs(b) * 0.55 * (std::abs(biased) - biased);
                 holdSample = std::round(std::clamp(rect, -1.5, 1.5) * levels) / levels;
             }
-            shaped = holdSample * 0.85;
+            shaped = holdSample * 0.90;
             break;
         }
     }
@@ -138,7 +143,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     dcX1 = shaped;
     dcY1 = dcOut;
 
-    const double blend = std::clamp(d * 2.5, 0.0, 1.0);
+    const double blend = std::clamp(d * 4.0, 0.0, 1.0);
     return x + blend * (dcOut - x);
 }
 
@@ -147,10 +152,10 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
 {
     const double fc = std::clamp(cutoffHz, 20.0, 0.45 * sampleRate);
     const double g = std::tan(kPi * fc / sampleRate);
-    const double k = 2.0 - 1.92 * std::clamp(resNorm, 0.0, 0.96);
+    const double k = std::max(0.04, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
-    const double driveGain = 1.0 + drive * 3.5;
-    const double drivenIn = (drive > 0.001) ? (std::tanh(v0 * driveGain) / driveGain) * (1.0 + 0.55 * drive) : v0;
+    const double driveGain = 1.0 + drive * 3.0;
+    const double drivenIn = (drive > 0.001) ? (std::tanh(v0 * driveGain) / driveGain) * (1.0 + 0.65 * drive) : v0;
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
     const double a2 = g * a1;
@@ -160,17 +165,10 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double v1 = a1 * ic1eq + a2 * v3;
     const double v2 = ic2eq + a2 * ic1eq + a3 * v3;
 
-    if (drive > 0.001)
-    {
-        const double s = 1.0 + drive * 2.5;
-        ic1eq = std::tanh((2.0 * v1 - ic1eq) * s) / s;
-        ic2eq = 2.0 * v2 - ic2eq;
-    }
-    else
-    {
-        ic1eq = 2.0 * v1 - ic1eq;
-        ic2eq = 2.0 * v2 - ic2eq;
-    }
+    // Gentle resonant headroom limiting so high Reso sings cleanly before saturating
+    const double s = 0.42 * (1.0 + drive * 1.15);
+    ic1eq = std::tanh((2.0 * v1 - ic1eq) * s) / s;
+    ic2eq = 2.0 * v2 - ic2eq;
 
     lpOut = v2;
     bpOut = v1;
@@ -348,13 +346,13 @@ PluginProcessor::PluginProcessor()
     {
         auto cutoff = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("flt_cutoff", 1), "Cutoff",
-            juce::NormalisableRange<float>(20.0f, 20000.0f, 0.0f, 0.28f), 4500.0f, freqAttrs);
+            juce::NormalisableRange<float>(20.0f, 20000.0f, 0.0f, 0.28f), 1800.0f, freqAttrs);
         auto reso = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("flt_reso", 1), "Reso",
-            juce::NormalisableRange<float>(0.0f, 0.95f, 0.0f), 0.22f, pctAttrs);
+            juce::NormalisableRange<float>(0.0f, 0.95f, 0.0f), 0.35f, pctAttrs);
         auto envAmt = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("flt_env", 1), "Env Amt",
-            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.45f, signedPctAttrs);
+            juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.35f, signedPctAttrs);
         auto fltDrive = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("flt_drive", 1), "Flt Drive",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.25f, pctAttrs);
@@ -1056,10 +1054,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             voice.svf1.process(monoPreFlt, modCutoff, reso, fltDrive, currentSampleRate, lp1, bp1, hp1);
 
             double filteredMono = lp1;
-            if (fltMode == 0) // LP24
+            if (fltMode == 0) // LP24: dual paired resonant stages for bold analog peak
             {
                 double lp2 = 0.0, bp2 = 0.0, hp2 = 0.0;
-                voice.svf2.process(lp1, modCutoff, reso * 0.45, fltDrive * 0.6, currentSampleRate, lp2, bp2, hp2);
+                voice.svf2.process(lp1, modCutoff, reso * 0.85, fltDrive * 0.5, currentSampleRate, lp2, bp2, hp2);
                 filteredMono = lp2;
             }
             else if (fltMode == 2) // BP12
