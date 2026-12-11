@@ -68,62 +68,108 @@ private:
     {
         double dcX1 = 0.0;
         double dcY1 = 0.0;
-        double preHpX1 = 0.0;
-        double preHpY1 = 0.0;
-        double c2X1 = 0.0;
-        double c2Y1 = 0.0;
-        double lpState = 0.0;
-        double jaHPrev = 0.0;
-        double jaM = 0.0;
-        double jaHdPrev = 0.0;
-        double headBumpState = 0.0;
-        double svfIc1 = 0.0;
-        double svfIc2 = 0.0;
-        double fmvLow = 0.0;
-        double fmvMid = 0.0;
-        double cabLp = 0.0;
-        double cabMid = 0.0;
         double prevIn = 0.0;
-        double slewOut = 0.0;
-        double springPos = 0.0;
-        double springVel = 0.0;
-        double fmState = 0.0;
-        double holdSample = 0.0;
-        double holdPhasor = 0.0;
-        double prevCrushed = 0.0;
+
+        // Airwindows Tube2 state
+        double tubePrev = 0.0;
+
+        // Airwindows ToTape5 state
+        std::array<double, 3> midRoller {};
+        std::array<double, 3> headBump {};
+        int tapeFlip = 1;
+        uint32_t tapeRng = 17;
+
+        // Airwindows Slew2 (2x oversampled ATA) state
+        double lataLast1 = 0.0;
+        double lataLast2 = 0.0;
+        double lataLast3 = 0.0;
+        double lataLastOut = 0.0;
+        double lataA = 0.0;
+        double lataB = 0.0;
+        double lataC = 0.0;
+        double lataPrevDiff = 0.0;
+        bool lataFlip = false;
+
+        // Airwindows Drive state
+        double drvIirA = 0.0;
+        double drvIirB = 0.0;
+        bool drvFlip = false;
+
+        // Surge XT WestCoastFolderADAA state
         WestCoastFolderADAA buchlaFolder;
+
+        // FM state
+        double fmState = 0.0;
+
+        // Airwindows DeRez2 state
+        double drPos = 0.0;
+        double drIncA = 1.0;
+        double drIncB = 0.0;
+        double drHeld = 0.0;
+        double drLastIn = 0.0;
+        double drLastOut = 0.0;
+        double drLastDry = 0.0;
 
         void reset() noexcept
         {
             dcX1 = 0.0;
             dcY1 = 0.0;
-            preHpX1 = 0.0;
-            preHpY1 = 0.0;
-            c2X1 = 0.0;
-            c2Y1 = 0.0;
-            lpState = 0.0;
-            jaHPrev = 0.0;
-            jaM = 0.0;
-            jaHdPrev = 0.0;
-            headBumpState = 0.0;
-            svfIc1 = 0.0;
-            svfIc2 = 0.0;
-            fmvLow = 0.0;
-            fmvMid = 0.0;
-            cabLp = 0.0;
-            cabMid = 0.0;
             prevIn = 0.0;
-            slewOut = 0.0;
-            springPos = 0.0;
-            springVel = 0.0;
-            fmState = 0.0;
-            holdSample = 0.0;
-            holdPhasor = 0.0;
-            prevCrushed = 0.0;
+            tubePrev = 0.0;
+            midRoller.fill(0.0);
+            headBump.fill(0.0);
+            tapeFlip = 1;
+            tapeRng = 17;
+            lataLast1 = 0.0;
+            lataLast2 = 0.0;
+            lataLast3 = 0.0;
+            lataLastOut = 0.0;
+            lataA = 0.0;
+            lataB = 0.0;
+            lataC = 0.0;
+            lataPrevDiff = 0.0;
+            lataFlip = false;
+            drvIirA = 0.0;
+            drvIirB = 0.0;
+            drvFlip = false;
             buchlaFolder.reset();
+            fmState = 0.0;
+            drPos = 0.0;
+            drIncA = 1.0;
+            drIncB = 0.0;
+            drHeld = 0.0;
+            drLastIn = 0.0;
+            drLastOut = 0.0;
+            drLastDry = 0.0;
         }
 
         double process(double x, int type, double drive, double bias, double sampleRate) noexcept;
+    };
+
+    struct Pressure5Bus
+    {
+        double muSpeedA = 1000.0;
+        double muSpeedB = 1000.0;
+        double muCoeffA = 1.0;
+        double muCoeffB = 1.0;
+        double lastL = 0.0;
+        double lastR = 0.0;
+        double slewMax = 0.0;
+        bool flip = false;
+
+        void reset() noexcept
+        {
+            muSpeedA = 1000.0;
+            muSpeedB = 1000.0;
+            muCoeffA = 1.0;
+            muCoeffB = 1.0;
+            lastL = 0.0;
+            lastR = 0.0;
+            slewMax = 0.0;
+            flip = false;
+        }
+
+        void process(double& L, double& R, double sampleRate) noexcept;
     };
 
     struct TptSvf
@@ -254,11 +300,9 @@ private:
     // Global LFO with zero-DC symmetric Warp state
     double lfoPhase = 0.0;
 
-    // Bus NY Parallel Compression + Smile EQ + Texture state
+    // Bus NY Parallel Compression (Airwindows Pressure5) + Smile EQ + Texture state
     std::array<DistStage, 2> busDist {};
-    double nyCompEnv = 0.0;
-    std::array<double, 2> nyScHpX1 {};
-    std::array<double, 2> nyScHpY1 {};
+    Pressure5Bus nyPressure {};
     std::array<double, 2> nyHpX1 {};
     std::array<double, 2> nyHpY1 {};
     std::array<double, 2> nyLowState {};

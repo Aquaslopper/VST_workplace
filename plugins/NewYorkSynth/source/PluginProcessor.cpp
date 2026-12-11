@@ -51,27 +51,6 @@ inline double midiNoteToHz(int note, double semisOffset) noexcept
 {
     return 440.0 * std::pow(2.0, (static_cast<double>(note) + semisOffset - 69.0) / 12.0);
 }
-
-inline double langevin(double x) noexcept
-{
-    const double ax = std::abs(x);
-    if (ax < 1.0e-3)
-        return x / 3.0;
-    if (ax > 20.0)
-        return (x > 0.0 ? 1.0 : -1.0) - (1.0 / x);
-    return (1.0 / std::tanh(x)) - (1.0 / x);
-}
-
-inline double dLangevin(double x) noexcept
-{
-    const double ax = std::abs(x);
-    if (ax < 1.0e-3)
-        return 1.0 / 3.0;
-    if (ax > 20.0)
-        return 1.0 / (x * x);
-    const double c = 1.0 / std::tanh(x);
-    return (1.0 / (x * x)) - (c * c) + 1.0;
-}
 } // namespace
 
 PluginProcessor::WestCoastFolderADAA::WestCoastFolderADAA() noexcept
@@ -131,165 +110,208 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     if (drive <= 0.0005)
     {
         prevIn = x;
-        slewOut = x;
-        jaHPrev = 0.0;
+        tubePrev = x;
+        lataLast1 = x;
+        lataLast2 = x;
+        lataLast3 = x;
+        lataLastOut = x;
+        drHeld = x;
+        drLastIn = x;
+        drLastOut = x;
+        drLastDry = x;
         return x;
     }
 
     const double d = std::clamp(drive, 0.0, 1.0);
     const double b = std::clamp(bias, -1.0, 1.0);
+    const double overallscale = std::max(0.25, sampleRate / 44100.0);
 
     double shaped = x;
 
     switch (type)
     {
-        case 0: // Tube: Airwindows Tube2-inspired asymmetric sharpen + continuous powerfactor polynomial (zero output limiter/divider)
+        case 0: // Tube: Airwindows Tube2 (asymmetric sharpen + powerfactor + slew hysteresis, NO ±1.0/±0.52 brickwall clamp)
         {
-            const double inGain = 1.0 + d * 2.8;
-            const double v = x * inGain + b * 0.45 * d;
-            double u = std::tanh(v * 0.72);
-            const double pf = 10.0 - 8.2 * d; // continuous powerfactor 10 -> 1.8
-            const double asymPad = pf;
-            const double gainScaling = 1.0 / (pf + 1.0);
-            const double outputScaling = 1.0 + 1.0 / pf;
-            double ua = u / asymPad;
-            double sharpen = -ua;
-            sharpen = (sharpen > 0.0)
-                ? (1.0 + std::sqrt(std::min(1.0, sharpen)))
-                : (1.0 - std::sqrt(std::min(1.0, -sharpen)));
-            ua -= ua * std::abs(ua) * sharpen * 0.25;
-            u = ua * asymPad;
-            const double mag = std::pow(std::abs(u), pf);
-            const double factor = ((u >= 0.0) ? mag : -mag) * gainScaling;
-            const double tubeOut = (u - factor) * outputScaling * (1.0 + d * 0.35);
-            shaped = x + std::min(1.0, d * 4.0) * (tubeOut - x);
+            const double iterations = 1.0 - d;
+            const double powerfactor = (9.0 * iterations) + 1.0;
+            const double asymPad = powerfactor;
+            const double gainscaling = 1.0 / (powerfactor + 1.0);
+            const double outputscaling = 1.0 + (1.0 / powerfactor);
+
+            const double u = x * (1.0 + d * 2.0) + b * 0.45 * d;
+            double core = std::clamp(u, -1.0, 1.0);
+            const double over = u - core;
+
+            core /= asymPad;
+            double sharpen = -core;
+            sharpen = (sharpen > 0.0) ? (1.0 + std::sqrt(sharpen)) : (1.0 - std::sqrt(-sharpen));
+            core -= core * std::abs(core) * sharpen * 0.25;
+            core *= asymPad;
+
+            const double mag = std::pow(std::abs(core), powerfactor);
+            const double factor = ((core >= 0.0) ? mag : -mag) * gainscaling;
+            core = (core - factor) * outputscaling;
+
+            double out = core + over * gainscaling;
+            const double slew = tubePrev - out;
+            tubePrev = out;
+            const double sNorm = std::min(4.0, std::abs(slew));
+            const double slewMod = (slew > 0.0) ? (1.0 + std::sqrt(sNorm) * 0.5) : (1.0 - std::sqrt(sNorm) * 0.5);
+            const double slewCore = std::clamp(out, -1.0, 1.0);
+            out -= slewCore * std::abs(slewCore) * slewMod * gainscaling;
+            shaped = out;
             break;
         }
 
-        case 1: // Tape: Chowdhury BYOD Jiles-Atherton Hysteresis + Airwindows ToTape5 cubic iirHeadBump
+        case 1: // Tape: Airwindows ToTape5 (pow(1+d,3) drive + 3-tap iirMidRoller + Soften + HeadBump + sin tape curve, no brickwall clamp)
         {
-            const double satGain = 1.0 + d * 4.2;
-            const double H = x * satGain + b * 0.45 * d;
-            const double T = 1.0 / sampleRate;
-            constexpr double dAlpha = 0.75;
-            const double H_d = ((1.0 + dAlpha) / T) * (H - jaHPrev) - dAlpha * jaHdPrev;
+            const double inputGain = std::pow(1.0 + d, 3.0);
+            const double softenControl = d * d;
+            const double tempRandy = 0.06 + (softenControl * 0.10);
+            const double rollAmount = std::clamp((1.0 - (softenControl * 0.45)) / overallscale, 0.05, 0.99);
+            const double headBumpControl = softenControl * softenControl;
+            const double headBumpFreq = 0.044 / overallscale;
 
-            constexpr double M_s = 1.35;
-            constexpr double a = M_s / 3.0; // exact small-signal slope L'(0)=1/3 -> M_s/(3a)=1.0
-            constexpr double alpha = 1.6e-3;
-            const double c = 0.22 + 0.12 * std::max(0.0, b);
-            const double nc = 1.0 - c;
-            const double k = 0.32 + 0.28 * d + 0.30 * std::max(0.0, -b);
+            tapeRng ^= tapeRng << 13;
+            tapeRng ^= tapeRng >> 17;
+            tapeRng ^= tapeRng << 5;
+            const double randy = (static_cast<double>(tapeRng) / 4294967295.0) * tempRandy;
+            const double invrandy = 1.0 - randy;
+            const double halfRandy = randy * 0.5;
 
-            constexpr int substeps = 4;
-            const double dtSub = T / substeps;
-            const double dH = (H - jaHPrev) / substeps;
-            double curH = jaHPrev;
-            for (int s = 0; s < substeps; ++s)
+            double inSample = x * inputGain + b * 0.45 * d;
+            double highsSample = 0.0;
+            if (tapeFlip < 1 || tapeFlip > 3)
+                tapeFlip = 1;
+            const size_t fIdx = static_cast<size_t>(tapeFlip - 1);
+            const size_t fNext = (fIdx + 1) % 3;
+            const size_t fPrev = (fIdx + 2) % 3;
+
+            midRoller[fIdx] = (midRoller[fIdx] * (1.0 - rollAmount)) + (inSample * rollAmount);
+            midRoller[fIdx] = (invrandy * midRoller[fIdx]) + (halfRandy * midRoller[fNext]) + (halfRandy * midRoller[fPrev]);
+            highsSample = inSample - midRoller[fIdx];
+
+            // Negative-density Soften on HighsSample (ToTape5)
+            double br = std::min(1.57079633, std::abs(highsSample) * 1.57079633);
+            double sub = 1.0 - std::cos(br);
+            if (highsSample < 0.0)
+                sub = -sub;
+            inSample -= sub;
+
+            // ToTape5 sin bridge-rectifier tape curve without hard brickwall at pi/2
+            const double absIn = std::abs(inSample);
+            if (absIn <= 1.57079633)
             {
-                const double q = (curH + jaM * alpha) / a;
-                const double mDiff = langevin(q) * M_s - jaM;
-                const double delta = (H_d >= 0.0) ? 1.0 : -1.0;
-                const double kap1 = ((delta * mDiff) > 0.0) ? nc : 0.0;
-                const double lp = dLangevin(q);
-                const double denomRaw = nc * delta * k - alpha * mDiff;
-                const double f1Denom = (std::abs(denomRaw) < 0.05) ? (delta * 0.05) : denomRaw;
-                const double f1 = kap1 * mDiff / f1Denom;
-                const double f2 = lp * (c * M_s / a);
-                const double f3 = std::max(0.15, 1.0 - lp * (c * M_s * alpha / a));
-                jaM += (H_d * (f1 + f2) / f3) * dtSub;
-                curH += dH;
+                const double s = std::sin(absIn);
+                inSample = (inSample >= 0.0) ? s : -s;
             }
-            jaHPrev = H;
-            jaHdPrev = std::clamp(H_d, -1.0e5, 1.0e5);
-
-            // Airwindows ToTape5 cubic iirHeadBump (warm saturated low-end bump)
-            const double hbFreq = 0.044 * (44100.0 / sampleRate);
-            headBumpState += jaM * 0.045;
-            headBumpState -= headBumpState * headBumpState * headBumpState * hbFreq;
-            shaped = jaM + (0.45 * d) * headBumpState;
-            break;
-        }
-
-        case 2: // Mech: Asymmetric edge slew + gear-teeth backlash + struck spring (zero output divider!)
-        {
-            const double inMech = x * (1.0 + d * 2.2) + b * 0.35 * d;
-            const double baseSlew = 0.28 * std::exp(-1.2 * d) * (44100.0 / sampleRate);
-            const double slewUp = baseSlew * (b >= 0.0 ? 1.0 : (1.0 + 0.75 * b));
-            const double slewDn = baseSlew * (b <= 0.0 ? 1.0 : (1.0 - 0.75 * b));
-            const double diff = inMech - slewOut;
-            if (diff > slewUp)
-                slewOut += slewUp;
-            else if (diff < -slewDn)
-                slewOut -= slewDn;
             else
-                slewOut = inMech;
+            {
+                const double excess = absIn - 1.57079633;
+                const double s = 1.0 + excess * 0.12;
+                inSample = (inSample >= 0.0) ? s : -s;
+            }
 
-            const double notch = d * 0.06;
-            double mech = slewOut;
-            if (std::abs(mech) < notch)
-                mech *= 0.25;
+            // ToTape5 cubic iirHeadBump
+            headBump[fIdx] += inSample * 0.05;
+            headBump[fIdx] -= headBump[fIdx] * headBump[fIdx] * headBump[fIdx] * headBumpFreq;
+            headBump[fIdx] = (invrandy * headBump[fIdx]) + (halfRandy * headBump[fNext]) + (halfRandy * headBump[fPrev]);
+            const double headBumpSum = headBump[0] + headBump[1] + headBump[2];
+            tapeFlip = (tapeFlip % 3) + 1;
+
+            shaped = inSample + headBumpSum * (headBumpControl * 0.35);
+            break;
+        }
+
+        case 2: // Mech: Airwindows Slew2 (2x oversampled ATA slew distortion — clamps slew rate dv/dt, NEVER amplitude!)
+        {
+            const double ataOverall = 2.0 * overallscale;
+            const double threshold = std::pow(1.0 - d * 0.88, 4.0) / ataOverall;
+            const double threshUp = threshold * (b >= 0.0 ? 1.0 : (1.0 + 0.75 * b));
+            const double threshDn = threshold * (b <= 0.0 ? 1.0 : (1.0 - 0.75 * b));
+            constexpr double ataHighTweak = 0.0041;
+            constexpr double ataDecay = 0.915965594177219;
+
+            const double dry = x;
+            const double halfDry = (x + lataLast1 + ((-lataLast2 + lataLast3) * ataHighTweak)) * 0.5;
+            double halfWay = halfDry;
+            lataLast3 = lataLast2;
+            lataLast2 = lataLast1;
+            lataLast1 = x;
+
+            double clamp = halfWay - lataLastOut;
+            if (clamp > threshUp)
+                halfWay = lataLastOut + threshUp;
+            else if (-clamp > threshDn)
+                halfWay = lataLastOut - threshDn;
+            lataLastOut = halfWay;
+
+            lataC = halfWay - halfDry;
+            if (lataFlip) { lataA *= ataDecay; lataB *= ataDecay; lataA += lataC; lataB -= lataC; lataC = lataA; }
+            else          { lataB *= ataDecay; lataA *= ataDecay; lataB += lataC; lataA -= lataC; lataC = lataB; }
+            const double halfDiff = lataC * ataDecay;
+            lataFlip = !lataFlip;
+
+            double cur = x;
+            clamp = cur - lataLastOut;
+            if (clamp > threshUp)
+                cur = lataLastOut + threshUp;
+            else if (-clamp > threshDn)
+                cur = lataLastOut - threshDn;
+            lataLastOut = cur;
+
+            lataC = cur - dry;
+            if (lataFlip) { lataA *= ataDecay; lataB *= ataDecay; lataA += lataC; lataB -= lataC; lataC = lataA; }
+            else          { lataB *= ataDecay; lataA *= ataDecay; lataB += lataC; lataA -= lataC; lataC = lataB; }
+            const double fullDiff = lataC * ataDecay;
+            lataFlip = !lataFlip;
+
+            shaped = dry + ((fullDiff + halfDiff + lataPrevDiff) / 0.734);
+            lataPrevDiff = fullDiff * 0.5;
+            break;
+        }
+
+        case 3: // Amp: Airwindows Drive (interleaved IIR highpass + iterative cubic glitch=0.60, NO ±1.0 brickwall clamp)
+        {
+            const double driveone = std::pow(d * 2.0, 2.0);
+            const double iirAmount = std::clamp(0.005 / overallscale, 0.0, 0.5);
+            double s = x + b * 0.35 * d;
+            if (drvFlip)
+            {
+                drvIirA = (drvIirA * (1.0 - iirAmount)) + (s * iirAmount);
+                s -= drvIirA;
+            }
             else
-                mech -= (mech > 0.0 ? notch * 0.75 : -notch * 0.75);
-
-            const double edge = std::min(2.0, std::abs(x - prevIn));
-            const double omega = kTwoPi * std::min(420.0 + d * 900.0, 0.35 * sampleRate) / sampleRate;
-            springVel += edge * omega * (0.25 + 0.60 * d) * (x >= prevIn ? 1.0 : -1.0);
-            springVel -= omega * omega * springPos;
-            springVel *= std::clamp(1.0 - (60.0 + (1.0 - d) * 140.0) / sampleRate, 0.75, 0.9995);
-            springPos += springVel;
-
-            shaped = mech + springPos * (0.30 * d);
-            break;
-        }
-
-        case 3: // Amp: Airwindows Drive stacked cubic preamp + smooth FMV Tone Stack + power stage + 4x12 Cab
-        {
-            const double pre = x * (1.0 + d * 2.5) + b * 0.35 * d;
-            const double driveAmt = d * 1.35;
-            double s1 = pre;
-            constexpr double glitch = 0.55;
-            double rem = driveAmt;
-            while (rem > glitch)
             {
-                rem -= glitch;
-                const double c = std::clamp(s1, -1.2, 1.2);
-                s1 -= (c * (std::abs(c) * glitch) * (std::abs(c) * glitch)) * 0.45;
-                s1 *= (1.0 + glitch * 0.45);
+                drvIirB = (drvIirB * (1.0 - iirAmount)) + (s * iirAmount);
+                s -= drvIirB;
             }
+            drvFlip = !drvFlip;
+
+            double core = std::clamp(s, -1.0, 1.0);
+            const double over = s - core;
+            constexpr double glitch = 0.60;
+            double out = driveone;
+            while (out > glitch)
             {
-                const double c = std::clamp(s1, -1.2, 1.2);
-                s1 -= (c * (std::abs(c) * rem) * (std::abs(c) * rem)) * 0.45;
-                s1 *= (1.0 + rem * 0.45);
+                out -= glitch;
+                core -= (core * (std::abs(core) * glitch) * (std::abs(core) * glitch));
+                core *= (1.0 + glitch);
             }
-
-            const double lowC = 1.0 - std::exp(-kTwoPi * std::min(150.0, 0.35 * sampleRate) / sampleRate);
-            const double midC = 1.0 - std::exp(-kTwoPi * std::min(620.0, 0.35 * sampleRate) / sampleRate);
-            fmvLow += lowC * (s1 - fmvLow);
-            fmvMid += midC * (s1 - fmvMid);
-            const double midB = fmvMid - fmvLow;
-            const double hiB = s1 - fmvMid;
-            const double toneOut = s1 + d * (0.28 * fmvLow - 0.32 * midB + 0.45 * hiB);
-
-            const double s2 = (2.0 / kPi) * std::atan(toneOut * (1.0 + d * 1.2)) * (1.0 + d * 0.45);
-            const double cabC = 1.0 - std::exp(-kTwoPi * std::min(3800.0, 0.42 * sampleRate) / sampleRate);
-            const double cabMidC = 1.0 - std::exp(-kTwoPi * std::min(1250.0, 0.42 * sampleRate) / sampleRate);
-            cabLp += cabC * (s2 - cabLp);
-            cabMid += cabMidC * (cabLp - cabMid);
-            const double cabOut = cabLp + (0.35 * d) * (cabLp - cabMid);
-            shaped = x + std::min(1.0, d * 4.0) * (cabOut - x);
+            core -= (core * (std::abs(core) * out) * (std::abs(core) * out));
+            core *= (1.0 + out);
+            shaped = core + over;
             break;
         }
 
-        case 4: // Fold: Surge XT sst-waveshapers DAFx-17 Buchla 259 ADAA Wavefolder (exact unity entry at d=0)
+        case 4: // Fold: Surge XT sst-waveshapers DAFx-17 Buchla 259 ADAA Wavefolder (exact unity entry at d->0, zero clamping)
         {
-            const double inFold = x * (0.12 + d * 2.15) + b * 0.35 * d;
-            const double folded = buchlaFolder.process(inFold) * 1.6667;
-            shaped = folded;
+            const double inFold = x * (0.20 + d * 2.40) + b * 0.35 * d;
+            shaped = buchlaFolder.process(inFold);
             break;
         }
 
-        case 5: // FM: 2x oversampled trigonometric self-phase modulation (no artificial ceiling divider)
+        case 5: // FM: 2x oversampled trigonometric self-phase modulation (zero clamping)
         {
             const double midX = 0.5 * (prevIn + x);
             const double eps = 1.2 + d * 6.5;
@@ -298,37 +320,140 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             fmState = 0.5 * fmState + 0.5 * m1;
             const double m2 = std::sin(eps * x + fmState * fb + b * d);
             fmState = 0.5 * fmState + 0.5 * m2;
-            shaped = x + d * 0.85 * m2;
+            shaped = x + d * m2;
             break;
         }
 
-        case 6: // Bit: Airwindows DeRez2 + MusicDSP #139 continuous bit/rate crusher with edge soften
+        case 6: // Bit: Airwindows DeRez2 (continuous rate/bit derez + soften + dry-transition + uLaw, NO ±1.0 clamp)
         default:
         {
-            const double bits = 10.0 - 8.4 * std::pow(d, 0.42);
-            const double step = 1.0 / std::pow(2.0, bits);
-            const double normFreq = 1.0 / (1.0 + d * d * 55.0 * (sampleRate / 44100.0));
-            holdPhasor += normFreq;
-            if (holdPhasor >= 1.0)
+            const double rateParam = 1.0 - d * 0.90;
+            const double bitParam = 1.0 - d * 0.88;
+            const double targetA = std::min(1.0, std::pow(rateParam, 3.0) + 0.0005) / overallscale;
+            const double soften = (1.0 + std::min(1.0, std::pow(rateParam, 3.0) + 0.0005)) * 0.5;
+            const double targetB = std::pow(1.0 - bitParam, 3.0) / 3.0;
+            constexpr double hard = 0.65;
+
+            drIncA = ((drIncA * 99.0) + targetA) / 100.0;
+            drIncB = ((drIncB * 99.0) + targetB) / 100.0;
+
+            drPos += drIncA;
+            double outSample = drHeld;
+            if (drPos > 1.0)
             {
-                holdPhasor -= 1.0;
-                const double biased = x + b * 0.45 * d;
-                prevCrushed = holdSample;
-                holdSample = step * std::floor(biased / step + 0.5);
+                drPos -= 1.0;
+                drHeld = (drLastIn * drPos) + (x * (1.0 - drPos));
+                outSample = (outSample * (1.0 - soften)) + (drHeld * soften);
             }
-            shaped = 0.85 * holdSample + 0.15 * prevCrushed;
+            drLastIn = x;
+
+            if (outSample != drLastOut)
+            {
+                const double tmp = outSample;
+                outSample = (outSample * hard) + (drLastDry * (1.0 - hard));
+                drLastOut = tmp;
+            }
+            else
+            {
+                drLastOut = outSample;
+            }
+            drLastDry = x;
+
+            double biased = outSample + b * 0.45 * d;
+            if (drIncB > 0.0005)
+            {
+                biased -= std::fmod(biased, drIncB);
+            }
+            shaped = biased;
             break;
         }
     }
 
     prevIn = x;
 
-    // 9 Hz DC blocker so asymmetric Bias never shifts speaker center
-    const double r = 1.0 - std::exp(-kTwoPi * 9.0 / sampleRate);
-    const double dcOut = shaped - dcX1 + (1.0 - r) * dcY1;
+    // 9 Hz DC blocker only when Bias is active so zero-bias Distortion preserves waveform DC purity
+    if (std::abs(b) > 0.0005)
+    {
+        const double r = 1.0 - std::exp(-kTwoPi * 9.0 / sampleRate);
+        const double dcOut = shaped - dcX1 + (1.0 - r) * dcY1;
+        dcX1 = shaped;
+        dcY1 = dcOut;
+        return dcOut;
+    }
+
     dcX1 = shaped;
-    dcY1 = dcOut;
-    return dcOut;
+    dcY1 = shaped;
+    return shaped;
+}
+
+void PluginProcessor::Pressure5Bus::process(double& L, double& R, double sampleRate) noexcept
+{
+    // Airwindows Pressure5 vari-mu compressor (WITHOUT ClipOnly2 safety limiter!)
+    const double overallscale = std::max(0.25, sampleRate / 44100.0);
+    constexpr double threshold = 1.0 - (0.65 * 0.95); // 0.3825
+    constexpr double muMakeupGain = 1.0 / threshold;  // 2.614 into vari-mu stage
+    double release = std::pow(1.28 - 0.50, 5.0) * 32768.0;
+    const double fastest = std::sqrt(release) / overallscale;
+    release /= overallscale;
+    constexpr double mewinessRef = 0.55;
+
+    double inL = L * muMakeupGain;
+    double inR = R * muMakeupGain;
+    const double inputSense = std::max(std::abs(inL), std::abs(inR));
+
+    double mewiness = std::sin(mewinessRef);
+    bool positivemu = true;
+    if (mewiness < 0.0)
+    {
+        positivemu = false;
+        mewiness = -mewiness;
+    }
+
+    if (flip)
+    {
+        if (inputSense > threshold)
+        {
+            const double muVary = threshold / inputSense;
+            const double muAttack = std::sqrt(std::abs(muSpeedA));
+            muCoeffA = muCoeffA * (muAttack - 1.0) + ((muVary < threshold) ? threshold : muVary);
+            muCoeffA /= muAttack;
+        }
+        else
+        {
+            muCoeffA = (muCoeffA * ((muSpeedA * muSpeedA) - 1.0) + 1.0) / (muSpeedA * muSpeedA);
+        }
+        const double muNewSpeed = muSpeedA * (muSpeedA - 1.0) + std::abs(inputSense * release) + fastest;
+        muSpeedA = muNewSpeed / muSpeedA;
+    }
+    else
+    {
+        if (inputSense > threshold)
+        {
+            const double muVary = threshold / inputSense;
+            const double muAttack = std::sqrt(std::abs(muSpeedB));
+            muCoeffB = muCoeffB * (muAttack - 1.0) + ((muVary < threshold) ? threshold : muVary);
+            muCoeffB /= muAttack;
+        }
+        else
+        {
+            muCoeffB = (muCoeffB * ((muSpeedB * muSpeedB) - 1.0) + 1.0) / (muSpeedB * muSpeedB);
+        }
+        const double muNewSpeed = muSpeedB * (muSpeedB - 1.0) + std::abs(inputSense * release) + fastest;
+        muSpeedB = muNewSpeed / muSpeedB;
+    }
+
+    const double baseCoeff = flip ? muCoeffA : muCoeffB;
+    const double shapedCoeff = positivemu ? (baseCoeff * baseCoeff) : std::sqrt(baseCoeff);
+    const double coeff = (shapedCoeff * mewiness) + (baseCoeff * (1.0 - mewiness));
+    inL *= coeff;
+    inR *= coeff;
+    flip = !flip;
+
+    slewMax = std::max(std::abs(inL - lastL), std::abs(inR - lastR));
+    lastL = inL;
+    lastR = inR;
+    L = inL;
+    R = inR;
 }
 
 void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm, double drive, double sampleRate,
@@ -792,9 +917,7 @@ void PluginProcessor::resetSynthState()
     modWheel = 0.0;
     lastPlayedHz = 0.0;
     lfoPhase = 0.0;
-    nyCompEnv = 0.0;
-    nyScHpX1.fill(0.0);
-    nyScHpY1.fill(0.0);
+    nyPressure.reset();
     nyHpX1.fill(0.0);
     nyHpY1.fill(0.0);
     nyLowState.fill(0.0);
@@ -1106,10 +1229,6 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         ? (1.0 - std::exp(-4.6 / (glideMs * 0.001 * currentSampleRate)))
         : 1.0;
 
-    // NY Parallel Compression (8:1 parallel bus: -18 dBFS threshold, 5 ms attack, 120 ms release, 85 Hz SC HPF, +6 dB static return)
-    const double nyAttCoef = 1.0 - std::exp(-1.0 / (0.005 * currentSampleRate));
-    const double nyRelCoef = 1.0 - std::exp(-1.0 / (0.120 * currentSampleRate));
-    const double nyScHpR = 1.0 - std::exp(-kTwoPi * std::min(85.0, 0.35 * currentSampleRate) / currentSampleRate);
     // Output Peak Limiter release (80 ms exponential recovery in dB domain)
     const double limRelCoef = std::exp(-1.0 / (0.080 * currentSampleRate));
     // Classic NY Smile EQ crossovers (55 Hz HPF, 140 Hz low-shelf, 750 Hz mid-scoop, 6.5 kHz air-shelf)
@@ -1337,8 +1456,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 }
             }
 
-            const double preFltL = voiceL * 0.14;
-            const double preFltR = voiceR * 0.14;
+            const double preFltL = voiceL * 0.35;
+            const double preFltR = voiceR * 0.35;
 
             // Key tracking + Env + Warped LFO filter modulation + stereo L/R filter Spread
             const double keyFactor = std::pow(voice.currentFreqHz / 261.63, keyTrk);
@@ -1394,31 +1513,15 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         if (std::abs(sumR) < 1.18e-23)
             sumR = static_cast<double>(fpdR) * 1.18e-17;
 
-        // Signature NY PARALLEL Bus: Downward 8:1 Parallel Compressor (-18 dBFS thresh, +6 dB static return) + Smile EQ + Texture
+        // Signature NY PARALLEL Bus: Dry stays 100% UNTOUCHED; Parallel aux runs Airwindows Pressure5 + Smile EQ + Flavor/Bus Drive
         double outSampleL = sumL;
         double outSampleR = sumR;
 
         if (nyParallel > 0.0005)
         {
-            const double scL = sumL - nyScHpX1[0] + (1.0 - nyScHpR) * nyScHpY1[0];
-            nyScHpX1[0] = sumL;
-            nyScHpY1[0] = scL;
-            const double scR = sumR - nyScHpX1[1] + (1.0 - nyScHpR) * nyScHpY1[1];
-            nyScHpX1[1] = sumR;
-            nyScHpY1[1] = scR;
-
-            const double det = std::max(std::abs(scL), std::abs(scR));
-            const double envCoef = (det > nyCompEnv) ? nyAttCoef : nyRelCoef;
-            nyCompEnv += envCoef * (det - nyCompEnv);
-
-            const double envDb = 20.0 * std::log10(std::max(nyCompEnv, 1.0e-5));
-            constexpr double threshDb = -18.0;
-            constexpr double slope = 0.875; // 8:1 ratio
-            const double grDb = (envDb > threshDb) ? (slope * (envDb - threshDb)) : 0.0;
-
-            const double compGain = std::pow(10.0, -grDb / 20.0) * 2.0; // +6 dB static parallel bus return
-            const double compL = sumL * compGain;
-            const double compR = sumR * compGain;
+            double nyL = sumL;
+            double nyR = sumR;
+            nyPressure.process(nyL, nyR, currentSampleRate);
 
             // Classic NY "Smile" EQ on the parallel bus (55 Hz HPF + 140 Hz body + 750 Hz mid dip + 6.5 kHz air)
             auto applySmile = [&](double in, size_t ch) noexcept
@@ -1434,26 +1537,19 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 return hp + 0.55 * nyLowState[ch] - 0.25 * boxBand + 0.65 * airBand;
             };
 
-            const double eqL = applySmile(compL, 0);
-            const double eqR = applySmile(compR, 1);
+            const double eqL = applySmile(nyL, 0);
+            const double eqR = applySmile(nyR, 1);
 
             const double texL = busDist[0].process(eqL, busFlavor, busDrive, 0.08 * busDrive, currentSampleRate);
             const double texR = busDist[1].process(eqR, busFlavor, busDrive, -0.08 * busDrive, currentSampleRate);
 
-            const double cleanWeight = (nyParallel <= 0.5)
-                ? 1.0
-                : (1.0 - (nyParallel - 0.5) * 2.0);
-            const double nyWeight = (nyParallel <= 0.5)
-                ? (nyParallel * 2.0 * 0.65)
-                : (0.65 + (nyParallel - 0.5) * 2.0 * 0.35);
-            outSampleL = sumL * cleanWeight + texL * nyWeight;
-            outSampleR = sumR * cleanWeight + texR * nyWeight;
+            // True New York Parallel: Dry stays 100% untouched (1.0), parallel return adds on top (0% -> 100%)
+            outSampleL = sumL + nyParallel * texL;
+            outSampleR = sumR + nyParallel * texR;
         }
         else
         {
-            nyCompEnv *= (1.0 - nyRelCoef);
-            nyScHpX1.fill(0.0);
-            nyScHpY1.fill(0.0);
+            nyPressure.reset();
             nyHpX1.fill(0.0);
             nyHpY1.fill(0.0);
             nyLowState.fill(0.0);
