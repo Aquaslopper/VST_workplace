@@ -45,7 +45,25 @@ private:
     {
         double dcX1 = 0.0;
         double dcY1 = 0.0;
+        double preHpX1 = 0.0;
+        double preHpY1 = 0.0;
+        double c2X1 = 0.0;
+        double c2Y1 = 0.0;
         double lpState = 0.0;
+        double gridCapBias = 0.0;
+        double jaHPrev = 0.0;
+        double jaM = 0.0;
+        double slewM = 0.0;
+        double svfIc1 = 0.0;
+        double svfIc2 = 0.0;
+        double fmvLow = 0.0;
+        double fmvMid = 0.0;
+        double cabLp = 0.0;
+        double cabMid = 0.0;
+        double envSag = 0.0;
+        double prevIn = 0.0;
+        double springPos = 0.0;
+        double springVel = 0.0;
         double fmState = 0.0;
         double holdSample = 0.0;
         double holdCounter = 0.0;
@@ -55,7 +73,25 @@ private:
         {
             dcX1 = 0.0;
             dcY1 = 0.0;
+            preHpX1 = 0.0;
+            preHpY1 = 0.0;
+            c2X1 = 0.0;
+            c2Y1 = 0.0;
             lpState = 0.0;
+            gridCapBias = 0.0;
+            jaHPrev = 0.0;
+            jaM = 0.0;
+            slewM = 0.0;
+            svfIc1 = 0.0;
+            svfIc2 = 0.0;
+            fmvLow = 0.0;
+            fmvMid = 0.0;
+            cabLp = 0.0;
+            cabMid = 0.0;
+            envSag = 0.0;
+            prevIn = 0.0;
+            springPos = 0.0;
+            springVel = 0.0;
             fmState = 0.0;
             holdSample = 0.0;
             holdCounter = 0.0;
@@ -187,13 +223,20 @@ private:
     double lfoPrevHalf = 0.0;
     uint32_t lfoRng = 0x5A17C0DEu;
 
-    // Bus NY Parallel Compression + Texture state
+    // Bus NY Parallel Compression + Smile EQ + Texture state
     std::array<DistStage, 2> busDist {};
     double nyCompEnv = 0.0;
+    std::array<double, 2> nyScHpX1 {};
+    std::array<double, 2> nyScHpY1 {};
+    std::array<double, 2> nyHpX1 {};
+    std::array<double, 2> nyHpY1 {};
+    std::array<double, 2> nyLowState {};
+    std::array<double, 2> nyMidState {};
+    std::array<double, 2> nyHighState {};
 
     double currentSampleRate = 44100.0;
-    double cutoffA = 4500.0;
-    double resoA = 0.22;
+    double cutoffA = 1800.0;
+    double resoA = 0.35;
     double nyParallelA = 0.35;
     double busDriveA = 0.45;
     double volGainA = 1.0;
