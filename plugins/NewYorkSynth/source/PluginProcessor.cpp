@@ -123,7 +123,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
                 ? (vg2 / (1.0 + 0.25 * vg2) + 0.15 * vg2)
                 : (-0.65 * (1.0 - std::exp(std::max(-12.0, vg2 * 1.40 / 0.65))) + 0.12 * vg2);
 
-            shaped = -s2 * (2.10 + 0.75 * d);
+            shaped = -s2 * (0.88 - 0.06 * d);
             break;
         }
 
@@ -134,7 +134,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             const double xRec = x + (0.45 + 1.25 * d) * (x - lpState);
 
             // Jiles-Atherton magnetic hysteresis (4x RK2 substeps)
-            const double hTarget = xRec * (0.95 + d * 3.0) + b * 0.75 + 0.18 * d;
+            const double hTarget = xRec * (0.95 + d * 2.2) + b * 0.75 + 0.18 * d;
             const double dHTotal = hTarget - jaHPrev;
 
             constexpr double a = 0.65;
@@ -171,7 +171,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             jaHPrev = hTarget;
 
             // Magnetic flux self-erasure / slew saturation (preserves transient punch)
-            const double maxSlew = (0.40 - 0.28 * d) * (44100.0 / sampleRate);
+            const double maxSlew = (0.44 - 0.18 * d) * (44100.0 / sampleRate);
             slewM += std::clamp(jaM - slewM, -maxSlew, maxSlew);
 
             // Resonant ~115 Hz head bump + un-limited magnetic oxide harmonic push
@@ -186,38 +186,38 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             svfIc1 = 2.0 * bumpBp - svfIc1;
             svfIc2 = 2.0 * bumpLp - svfIc2;
 
-            const double tapeWarm = 0.75 * std::sin(slewM * (0.9 + 0.55 * d)) + 0.45 * slewM + 0.35 * d * slewM * slewM;
-            shaped = (tapeWarm + (0.30 + 0.35 * d) * bumpBp) * (1.0 + 0.25 * d);
+            const double tapeWarm = 0.75 * std::sin(slewM * (0.9 + 0.42 * d)) + 0.45 * slewM + 0.30 * d * slewM * slewM;
+            shaped = (tapeWarm + (0.30 + 0.35 * d) * bumpBp) * (0.95 + 0.35 * d);
             break;
         }
 
         case 2: // Mech: steep coupling droop + pre-gain deadzone gate + edge-struck gear/spring chatter
         {
             const double sloped = 0.25 * x + 0.75 * preHp;
-            const double edge = std::min(3.5, std::abs(x - prevIn));
+            const double edge = std::min(3.0, std::abs(x - prevIn));
 
             // Damped physical spring/gear resonator struck by waveform transitions
             const double omega = kTwoPi * std::min(360.0 + d * 880.0, 0.35 * sampleRate) / sampleRate;
-            springVel += edge * omega * (0.45 + 0.90 * d) * (x >= prevIn ? 1.0 : -1.0);
+            springVel += edge * omega * (0.40 + 0.75 * d) * (x >= prevIn ? 1.0 : -1.0);
             springVel -= omega * omega * springPos;
             springVel *= std::clamp(1.0 - (45.0 + (1.0 - d) * 140.0) / sampleRate, 0.75, 0.9995);
-            springPos = std::clamp(springPos + springVel, -3.5, 3.5);
+            springPos = std::clamp(springPos + springVel, -3.0, 3.0);
 
             rattlePhase += (35.0 + d * 125.0) / sampleRate;
             if (rattlePhase >= 1.0)
                 rattlePhase -= 1.0;
             const double am = 0.65 + 0.35 * std::sin(kTwoPi * rattlePhase);
 
-            const double thresh = 0.10 + d * 0.82;
-            const double biased = sloped + b * 0.55;
+            const double thresh = 0.10 + d * 0.45;
+            const double biased = sloped + b * 0.50;
             double dz = 0.0;
             if (biased > thresh)
                 dz = biased - thresh;
             else if (biased < -thresh)
                 dz = biased + thresh;
 
-            const double gain = 1.0 + d * 8.0;
-            shaped = (dz * gain * am) + springPos * (0.55 + 0.85 * d);
+            const double rawMech = (dz * (1.15 + d * 2.4) * am) + springPos * (0.32 + 0.32 * d);
+            shaped = rawMech * (0.92 - 0.18 * d);
             break;
         }
 
@@ -228,7 +228,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             c2X1 = x;
             c2Y1 = ampIn;
 
-            const double g1 = 1.4 + d * 5.5;
+            const double g1 = 1.4 + d * 5.0;
             const double v1 = ampIn * g1 + b * 0.70 - envSag * 0.28 * d;
             const double s1 = (v1 >= 0.0) ? (v1 / (1.0 + 0.55 * v1) + 0.12 * v1) : (std::tanh(v1 * 1.1) + 0.10 * v1);
 
@@ -254,7 +254,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
                                  + (1.30 + 0.90 * d) * highBand
                                  + (0.85 + 1.15 * d) * svfBp;
 
-            const double g2 = 1.5 + d * 5.0;
+            const double g2 = 1.5 + d * 4.5;
             const double v2 = toneOut * g2 - b * 0.35;
             const double s2 = (v2 >= 0.0) ? (std::tanh(v2) + 0.15 * v2) : (v2 / (1.0 - 0.65 * v2));
 
@@ -262,26 +262,38 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             const double cabMidC = 1.0 - std::exp(-kTwoPi * std::min(1250.0, 0.42 * sampleRate) / sampleRate);
             cabLp += cabC * (s2 - cabLp);
             cabMid += cabMidC * (cabLp - cabMid);
-            shaped = (0.78 * cabLp + (0.50 + 0.50 * d) * (cabLp - cabMid)) * (1.35 + 0.40 * d);
+            shaped = (0.78 * cabLp + (0.50 + 0.50 * d) * (cabLp - cabMid)) * (0.82 + 0.08 * d);
             break;
         }
 
-        case 4: // Fold: multi-stage West-Coast wavefolder (pre-tilted so Pulse folds across full cycle)
+        case 4: // Fold: Buchla 259-inspired 5-cell parallel wavefolder (balanced alternating slope reversals)
         {
             const double sloped = 0.65 * x + 0.35 * preHp;
-            const double foldGain = 1.0 + d * 24.0;
-            const double v = (sloped * foldGain) + b * 2.2;
-            shaped = std::sin(v * 1.55);
+            const double inFold = sloped * (1.0 + d * 3.8) + b * 0.75;
+            auto foldCell = [](double v, double th) noexcept
+            {
+                if (v > th) return (v - th);
+                if (v < -th) return (v + th);
+                return 0.0;
+            };
+            const double c1 = foldCell(inFold, 0.32);
+            const double c2 = foldCell(inFold, 0.66);
+            const double c3 = foldCell(inFold, 1.02);
+            const double c4 = foldCell(inFold, 1.40);
+            const double c5 = foldCell(inFold, 1.82);
+            const double folded = inFold - 1.65 * c1 + 1.65 * c2 - 1.55 * c3 + 1.45 * c4 - 1.30 * c5;
+            shaped = folded * (0.88 - 0.12 * d);
             break;
         }
 
-        case 5: // FM: unclamped feedback self-phase modulation growl
+        case 5: // FM: progressive self-phase modulation (smooth entry from 1% Drive)
         {
-            const double gain = 1.0 + d * 18.0;
-            const double phaseArg = kPi * (x * gain + fmState * (0.55 + d * 1.65) + b * 1.2);
+            const double gain = 0.40 + d * 1.15;
+            const double fb = 0.15 + d * 1.05;
+            const double phaseArg = kPi * (x * gain + fmState * fb + b * 0.45 * d);
             const double mod = std::sin(phaseArg);
             fmState = 0.45 * fmState + 0.55 * mod;
-            shaped = mod;
+            shaped = mod * 1.05;
             break;
         }
 
@@ -293,9 +305,9 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             if (holdCounter >= stepSamples)
             {
                 holdCounter -= stepSamples;
-                const double levels = 1.5 + (1.0 - d) * 22.0;
-                const double biased = x + b * 0.65;
-                const double rect = biased + std::abs(b) * 0.55 * (std::abs(biased) - biased);
+                const double levels = 2.0 + (1.0 - d) * 24.0;
+                const double biased = x + b * 0.50;
+                const double rect = biased + std::abs(b) * 0.45 * (std::abs(biased) - biased);
                 holdSample = std::round(rect * levels) / levels;
             }
             shaped = holdSample;
@@ -311,7 +323,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     dcX1 = shaped;
     dcY1 = dcOut;
 
-    const double blend = std::clamp(d * 3.5, 0.0, 1.0);
+    const double blend = std::clamp(d * 1.5, 0.0, 1.0);
     return x + blend * (dcOut - x);
 }
 
@@ -322,9 +334,12 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double g = std::tan(kPi * fc / sampleRate);
     const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
 
-    // Only apply gentle soft drive when Flt Drive > 0; at 0% the filter is completely un-limited
+    // Gain-compensated OTA transistor drive (0% = completely linear; >0% adds even/odd character without boosting or limiting)
+    const double preGain = 1.0 + drive * 2.4;
+    const double postComp = 1.0 / (1.0 + drive * 2.15);
+    const double inScaled = v0 * preGain;
     const double drivenIn = (drive > 0.001)
-        ? (v0 * (1.0 + drive * 3.5)) / (1.0 + 0.22 * drive * std::abs(v0 * (1.0 + drive * 3.5)))
+        ? (inScaled + 0.14 * drive * inScaled * inScaled - 0.06 * drive * inScaled * inScaled * inScaled)
         : v0;
 
     const double a1 = 1.0 / (1.0 + g * (g + k));
@@ -335,20 +350,12 @@ void PluginProcessor::TptSvf::process(double v0, double cutoffHz, double resNorm
     const double v1 = a1 * ic1eq + a2 * v3;
     const double v2 = ic2eq + a2 * ic1eq + a3 * v3;
 
-    if (drive > 0.001)
-    {
-        const double rawIc1 = 2.0 * v1 - ic1eq;
-        ic1eq = rawIc1 / (1.0 + 0.18 * drive * std::abs(rawIc1));
-    }
-    else
-    {
-        ic1eq = std::clamp(2.0 * v1 - ic1eq, -100.0, 100.0);
-    }
+    ic1eq = std::clamp(2.0 * v1 - ic1eq, -100.0, 100.0);
     ic2eq = std::clamp(2.0 * v2 - ic2eq, -100.0, 100.0);
 
-    lpOut = v2;
-    bpOut = v1;
-    hpOut = drivenIn - k * v1 - v2;
+    lpOut = v2 * postComp;
+    bpOut = v1 * postComp;
+    hpOut = (drivenIn - k * v1 - v2) * postComp;
 }
 
 PluginProcessor::PluginProcessor()
@@ -1054,18 +1061,26 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double busDrive = busDriveA + (busDriveB - busDriveA) * ramp;
         const double masterVol = volGainA + (volGainB - volGainA) * ramp;
 
-        // Global LFO with LFO Warp distortion
+        // Global LFO with phase-skew + ChowPhaser LDR exponential power-curve Warp (zero tanh clipping)
         lfoPhase += lfoInc;
         if (lfoPhase >= 1.0)
             lfoPhase -= 1.0;
 
-        const double pureLfo = std::sin(kTwoPi * lfoPhase);
-        double lfoVal = pureLfo;
+        double lfoVal = std::sin(kTwoPi * lfoPhase);
         if (lfoWarp > 0.001)
         {
-            // Asymmetric clipped + folded + chaotic stepped S&H blend
-            const double asymShaped = std::tanh((pureLfo + 0.35 * lfoWarp) * (1.0 + lfoWarp * 4.5));
-            const double folded = std::sin(pureLfo * kPi * (1.0 + lfoWarp * 2.2));
+            // Phase skew morphs symmetric Sine continuously toward steep-rise / long-fall wave (split: 0.5 -> 0.08)
+            const double split = 0.5 - 0.42 * std::min(1.0, lfoWarp * 1.4);
+            const double skewPhase = (lfoPhase < split)
+                ? (0.5 * lfoPhase / split)
+                : (0.5 + 0.5 * (lfoPhase - split) / (1.0 - split));
+            const double skewedWave = std::sin(kTwoPi * skewPhase);
+
+            // ChowPhaser-style exponential power curve + rhythmic S&H motion above 50%
+            const double expPow = std::pow(2.0, lfoWarp * 2.2);
+            const double uni = std::clamp(0.5 * (skewedWave + 1.0), 0.0, 1.0);
+            const double curved = 2.0 * std::pow(uni, expPow) - 1.0;
+
             const double halfWrap = (lfoPhase < 0.5) ? 0.0 : 1.0;
             if (halfWrap != lfoPrevHalf)
             {
@@ -1075,18 +1090,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 lfoRng ^= lfoRng << 5;
                 lfoShValue = (static_cast<double>(lfoRng & 0xFFFFu) / 32767.5) - 1.0;
             }
-            const double stepped = lfoShValue;
-            if (lfoWarp < 0.5)
-            {
-                const double t = lfoWarp * 2.0;
-                lfoVal = pureLfo + t * (asymShaped - pureLfo);
-            }
-            else
-            {
-                const double t = (lfoWarp - 0.5) * 2.0;
-                const double wild = 0.55 * folded + 0.45 * stepped;
-                lfoVal = asymShaped + t * (wild - asymShaped);
-            }
+            const double shMix = (lfoWarp > 0.5) ? ((lfoWarp - 0.5) * 0.70) : 0.0;
+            lfoVal = curved + shMix * (lfoShValue - curved);
         }
 
         const double lfoModDepth = 1.0 + modWheel * 1.5;
@@ -1174,7 +1179,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                         sq += polyBlep(p, dt);
                         sq -= polyBlep(std::fmod(p + 0.5, 1.0), dt);
                         voice.triStates[idx] = dt * sq + (1.0 - dt * 0.5) * voice.triStates[idx];
-                        oscSample = std::clamp(voice.triStates[idx] * 3.6, -1.2, 1.2);
+                        oscSample = voice.triStates[idx] * 3.8;
                         break;
                     }
 
@@ -1231,8 +1236,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 }
             }
 
-            const double monoPreFlt = 0.5 * (voiceL + voiceR) * 0.62;
-            const double sidePreFlt = 0.5 * (voiceL - voiceR) * 0.62;
+            const double monoPreFlt = 0.5 * (voiceL + voiceR) * 0.21;
+            const double sidePreFlt = 0.5 * (voiceL - voiceR) * 0.21;
 
             // Key tracking + Env + Warped LFO filter modulation
             const double keyFactor = std::pow(voice.currentFreqHz / 261.63, keyTrk);
@@ -1298,7 +1303,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             const double compL = sumL * compGain;
             const double compR = sumR * compGain;
 
-            // 2. Classic NY "Smile" EQ on the parallel bus (55 Hz HPF + 140 Hz body + 750 Hz mid dip + 6.5 kHz air)
+            // 2. Classic NY "Smile" EQ on the parallel bus (55 Hz HPF + 140 Hz body + 750 Hz mid dip + 6.5 kHz air, unity-trimmed)
             auto applySmile = [&](double in, size_t ch) noexcept
             {
                 const double hp = in - nyHpX1[ch] + (1.0 - nyHpR) * nyHpY1[ch];
@@ -1309,25 +1314,25 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                 nyHighState[ch] += nyHighC * (hp - nyHighState[ch]);
                 const double boxBand = nyMidState[ch] - nyLowState[ch];
                 const double airBand = hp - nyHighState[ch];
-                return hp + 0.72 * nyLowState[ch] - 0.32 * boxBand + 0.85 * airBand;
+                return (hp + 0.65 * nyLowState[ch] - 0.32 * boxBand + 0.75 * airBand) * 0.68;
             };
 
             const double eqL = applySmile(compL, 0);
             const double eqR = applySmile(compR, 1);
 
-            // 3. Parallel Bus Texture Saturation (Flavor + Bus Drive) — zero output limiter
-            const double texL = busDist[0].process(eqL, busFlavor, std::max(0.06, busDrive), 0.08 * busDrive, currentSampleRate);
-            const double texR = busDist[1].process(eqR, busFlavor, std::max(0.06, busDrive), -0.08 * busDrive, currentSampleRate);
+            // 3. Parallel Bus Texture Saturation (Flavor + Bus Drive) — zero forced minimum drive, zero output limiter
+            const double texL = busDist[0].process(eqL * 2.2, busFlavor, busDrive, 0.08 * busDrive, currentSampleRate) / 2.2;
+            const double texR = busDist[1].process(eqR * 2.2, busFlavor, busDrive, -0.08 * busDrive, currentSampleRate) / 2.2;
 
-            // 4. Classic NY Aux Send blend:
-            //    0% -> 50%: untouched dry (1.0) + parallel NY return rising underneath (0.0 -> 1.0)
-            //    50% -> 100%: dry fades out (1.0 -> 0.0) into pure NY return (1.0)
+            // 4. Balanced NY Aux Send blend:
+            //    0% -> 50%: untouched dry (1.0) + parallel NY return rising underneath (0.0 -> 0.55)
+            //    50% -> 100%: dry fades out (1.0 -> 0.0) as NY return rises to full solo (0.55 -> 1.0)
             const double cleanWeight = (nyParallel <= 0.5)
                 ? 1.0
                 : (1.0 - (nyParallel - 0.5) * 2.0);
             const double nyWeight = (nyParallel <= 0.5)
-                ? (nyParallel * 2.0)
-                : 1.0;
+                ? (nyParallel * 2.0 * 0.55)
+                : (0.55 + (nyParallel - 0.5) * 2.0 * 0.45);
             outSampleL = sumL * cleanWeight + texL * nyWeight;
             outSampleR = sumR * cleanWeight + texR * nyWeight;
         }
