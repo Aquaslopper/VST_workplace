@@ -34,6 +34,27 @@ inline double midiNoteToHz(int note, double semisOffset) noexcept
 {
     return 440.0 * std::pow(2.0, (static_cast<double>(note) + semisOffset - 69.0) / 12.0);
 }
+
+inline double langevin(double x) noexcept
+{
+    const double ax = std::abs(x);
+    if (ax < 1.0e-4)
+        return x / 3.0;
+    if (ax > 20.0)
+        return (x > 0.0 ? 1.0 : -1.0) - (1.0 / x);
+    return (1.0 / std::tanh(x)) - (1.0 / x);
+}
+
+inline double dLangevin(double x) noexcept
+{
+    const double ax = std::abs(x);
+    if (ax < 1.0e-4)
+        return 1.0 / 3.0;
+    if (ax > 20.0)
+        return 1.0 / (x * x);
+    const double s = std::sinh(x);
+    return (1.0 / (x * x)) - (1.0 / (s * s));
+}
 } // namespace
 
 double PluginProcessor::DistStage::process(double x, int type, double drive, double bias, double sampleRate) noexcept
@@ -41,14 +62,14 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     if (drive <= 0.0005)
     {
         prevIn = x;
+        jaHPrev = 0.0;
         return x;
     }
 
     const double d = std::clamp(drive, 0.0, 1.0);
     const double b = std::clamp(bias, -1.0, 1.0);
 
-    // Pre-distortion AC coupling tilt (~280 Hz) + envelope sag so flat waveforms (Pulse/Square)
-    // curve dynamically across every cycle just like real transformer/capacitor-coupled analog stages
+    // Input coupling capacitor HPF (~280 Hz) + supply sag envelope
     const double preR = 1.0 - std::exp(-kTwoPi * std::min(280.0, 0.35 * sampleRate) / sampleRate);
     const double preHp = x - preHpX1 + (1.0 - preR) * preHpY1;
     preHpX1 = x;
@@ -63,29 +84,111 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
 
     switch (type)
     {
-        case 0: // Tube: AC-coupled triode saturation + dynamic cathode bias sag + 2nd-harmonic warmth
+        case 0: // Tube: Two-stage Class-A 12AX7 triode with Miller RC + grid conduction bias excursion
         {
-            const double sloped = 0.45 * x + 0.55 * preHp;
-            const double gain = 1.0 + d * 24.0;
-            const double sagBias = b * 1.15 - envSag * (0.45 + 0.65 * d);
-            const double v = sloped * gain + sagBias;
-            const double pos = std::tanh(v + 0.55 * v * v);
-            const double neg = std::tanh(v * 0.70);
-            const double octWarmth = d * 0.38 * std::abs(sloped);
-            shaped = ((v >= 0.0 ? pos : neg) + octWarmth) * 0.78;
+            const double millerFc = std::min(1250.0 - d * 450.0, 0.42 * sampleRate);
+            const double millerC = 1.0 - std::exp(-kTwoPi * millerFc / sampleRate);
+            lpState += millerC * ((0.40 * x + 0.60 * preHp) - lpState);
+            const double gridIn1 = (1.0 - 0.80 * d) * x + (0.80 * d) * lpState;
+
+            // Grid current charges coupling cap negative -> dynamic duty-cycle shift & even harmonics
+            const double g1 = 1.2 + d * 2.8;
+            const double v1Raw = gridIn1 * g1 + b * 0.90 - gridCapBias;
+            if (v1Raw > 0.05)
+            {
+                const double ig = (v1Raw - 0.05) * (0.55 + 0.95 * d);
+                const double chg = 1.0 - std::exp(-1.0 / (0.002 * sampleRate));
+                gridCapBias += chg * (ig * 0.65 - gridCapBias);
+            }
+            else
+            {
+                const double rel = 1.0 - std::exp(-1.0 / (0.025 * sampleRate));
+                gridCapBias *= (1.0 - rel);
+            }
+            gridCapBias = std::clamp(gridCapBias, -1.5, 2.0);
+
+            const double vg1 = v1Raw - 0.42 * d;
+            const double s1 = (vg1 >= 0.0)
+                ? (vg1 / (1.0 + 0.40 * vg1))
+                : (-0.48 * (1.0 - std::exp(std::max(-12.0, vg1 * (1.3 + 0.8 * d) / 0.48))));
+
+            // Interstage coupling cap (~190 Hz) into Stage 2 inverting triode
+            const double c2R = 1.0 - std::exp(-kTwoPi * std::min(190.0, 0.35 * sampleRate) / sampleRate);
+            const double s1Ac = s1 - c2X1 + (1.0 - c2R) * c2Y1;
+            c2X1 = s1;
+            c2Y1 = s1Ac;
+
+            const double vg2 = -s1Ac * (1.25 + d * 1.45) - 0.25 * d + b * 0.35;
+            const double s2 = (vg2 >= 0.0)
+                ? (vg2 / (1.0 + 0.42 * vg2))
+                : (-0.52 * (1.0 - std::exp(std::max(-12.0, vg2 * 1.35 / 0.52))));
+
+            shaped = -s2 * (1.95 + 0.20 * d);
             break;
         }
 
-        case 1: // Tape: transformer tilt + magnetic hysteresis flux + HF slew compression
+        case 1: // Tape: Record Pre-Emphasis -> Jiles-Atherton Hysteresis -> Slew Ceiling -> Head Bump
         {
-            const double sloped = 0.50 * x + 0.50 * preHp;
-            const double gain = 1.0 + d * 20.0;
-            const double v = sloped * gain + b * 0.90;
-            const double sat = 0.75 * std::tanh(v) + 0.25 * std::tanh(v * 0.45);
-            const double fluxCutoff = std::min(1600.0 + (1.0 - d) * 6500.0, 0.42 * sampleRate);
-            const double fluxCoef = 1.0 - std::exp(-kTwoPi * fluxCutoff / sampleRate);
-            magFlux += fluxCoef * (sat - magFlux);
-            shaped = (0.68 * magFlux + 0.32 * sat) * 0.92;
+            const double preC = 1.0 - std::exp(-kTwoPi * std::min(1200.0, 0.42 * sampleRate) / sampleRate);
+            lpState += preC * (x - lpState);
+            const double xRec = x + (0.45 + 1.15 * d) * (x - lpState);
+
+            // Jiles-Atherton magnetic hysteresis (4x RK2 substeps for stability on Pulse edges)
+            const double hTarget = xRec * (0.95 + d * 2.4) + b * 0.75 + 0.18 * d;
+            const double dHTotal = hTarget - jaHPrev;
+
+            constexpr double a = 0.65;
+            constexpr double alpha = 0.10;
+            const double c = 0.14 + 0.18 * std::max(0.0, b);
+            const double k = 0.55 + 0.65 * std::max(0.0, -b) + 0.45 * d;
+
+            constexpr int substeps = 4;
+            const double dH = dHTotal / substeps;
+            const double delta = (dH >= 0.0) ? 1.0 : -1.0;
+            double H = jaHPrev;
+
+            for (int s = 0; s < substeps; ++s)
+            {
+                auto deriv = [&](double hVal, double mVal) noexcept
+                {
+                    const double he = hVal + alpha * mVal;
+                    const double mAn = langevin(he / a);
+                    const double dmAn = dLangevin(he / a) / a;
+                    const double diff = mAn - mVal;
+                    const double deltaM = ((delta * diff) > 0.0) ? 1.0 : 0.0;
+                    const double rawDenom = k * delta - alpha * diff;
+                    const double denom = (delta > 0.0) ? std::max(0.05, rawDenom) : std::min(-0.05, rawDenom);
+                    const double dMirr = deltaM * (1.0 - c) * diff / denom;
+                    const double res = (dMirr + c * dmAn) / (1.0 + c - alpha * dMirr);
+                    return std::clamp(res, 0.0, 2.5);
+                };
+
+                const double k1 = deriv(H, jaM) * dH;
+                const double k2 = deriv(H + 0.5 * dH, std::clamp(jaM + 0.5 * k1, -1.2, 1.2)) * dH;
+                H += dH;
+                jaM = std::clamp(jaM + k2, -1.2, 1.2);
+            }
+            jaHPrev = hTarget;
+
+            // Magnetic flux self-erasure / slew-rate ceiling
+            const double maxSlew = (0.28 - 0.235 * d) * (44100.0 / sampleRate);
+            slewM += std::clamp(jaM - slewM, -maxSlew, maxSlew);
+
+            // Resonant ~115 Hz head bump + soft magnetic oxide saturation
+            const double g = std::tan(kPi * std::min(115.0, 0.35 * sampleRate) / sampleRate);
+            constexpr double kBump = 0.72;
+            const double a1 = 1.0 / (1.0 + g * (g + kBump));
+            const double a2 = g * a1;
+            const double a3 = g * a2;
+            const double v3 = slewM - svfIc2;
+            const double bumpBp = a1 * svfIc1 + a2 * v3;
+            const double bumpLp = svfIc2 + a2 * svfIc1 + a3 * v3;
+            svfIc1 = 2.0 * bumpBp - svfIc1;
+            svfIc2 = 2.0 * bumpLp - svfIc2;
+
+            const double tapeWarm = std::sin(std::clamp(slewM * (1.0 + 0.55 * d), -1.35, 1.35))
+                                  + 0.32 * d * slewM * slewM;
+            shaped = (tapeWarm + (0.22 + 0.25 * d) * bumpBp) * 0.92;
             break;
         }
 
@@ -119,23 +222,52 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
             break;
         }
 
-        case 3: // Amp: bright-cap edge emphasis + cascaded asymmetric diode/triode stages + cab presence
+        case 3: // Amp: Cascaded 12AX7 Triodes + Interstage FMV Tone Stack + 900 Hz Mid-Push + 4x12 Cab
         {
-            const double edgeHpCoef = 1.0 - std::exp(-kTwoPi * std::min(1600.0, 0.42 * sampleRate) / sampleRate);
-            lpState += edgeHpCoef * (x - lpState);
-            const double brightIn = 0.40 * x + 0.60 * preHp + (0.45 + 0.75 * d) * (x - lpState);
+            // Tight guitar input coupling (~150 Hz) + Stage 1 12AX7 triode
+            const double ampHpR = 1.0 - std::exp(-kTwoPi * std::min(150.0, 0.35 * sampleRate) / sampleRate);
+            const double ampIn = x - c2X1 + (1.0 - ampHpR) * c2Y1;
+            c2X1 = x;
+            c2Y1 = ampIn;
 
-            const double gain1 = 1.0 + d * 18.0;
-            const double v1 = brightIn * gain1 + b * 1.15 - envSag * 0.35 * d;
-            const double stage1 = (v1 >= 0.0) ? std::tanh(v1 * 1.4) : std::tanh(v1 * 0.55);
+            const double g1 = 1.4 + d * 4.2;
+            const double v1 = ampIn * g1 + b * 0.70 - envSag * 0.28 * d;
+            const double s1 = (v1 >= 0.0) ? (v1 / (1.0 + 0.75 * v1)) : std::tanh(v1 * 1.1);
 
-            const double v2 = stage1 * (1.5 + d * 4.5) - 0.18 * b;
-            const double stage2 = (v2 >= 0.0) ? std::tanh(v2 * 1.9) : std::tanh(v2 * 0.42);
+            // Passive interstage FMV tone stack + 900 Hz preamp mid-push SVF before Stage 2
+            const double lowC = 1.0 - std::exp(-kTwoPi * std::min(150.0, 0.35 * sampleRate) / sampleRate);
+            const double midC = 1.0 - std::exp(-kTwoPi * std::min(620.0, 0.35 * sampleRate) / sampleRate);
+            fmvLow += lowC * (s1 - fmvLow);
+            fmvMid += midC * (s1 - fmvMid);
+            const double midBand = fmvMid - fmvLow;
+            const double highBand = s1 - fmvMid;
 
-            const double cabCoef = 1.0 - std::exp(-kTwoPi * std::min(3200.0, 0.42 * sampleRate) / sampleRate);
-            magFlux += cabCoef * (stage2 - magFlux);
-            const double presence = stage2 - magFlux;
-            shaped = (0.70 * magFlux + (0.55 + 0.70 * d) * presence) * 0.90;
+            const double g = std::tan(kPi * std::min(900.0, 0.40 * sampleRate) / sampleRate);
+            constexpr double kMid = 0.85;
+            const double a1 = 1.0 / (1.0 + g * (g + kMid));
+            const double a2 = g * a1;
+            const double a3 = g * a2;
+            const double v3 = s1 - svfIc2;
+            const double svfBp = a1 * svfIc1 + a2 * v3;
+            const double svfLp = svfIc2 + a2 * svfIc1 + a3 * v3;
+            svfIc1 = 2.0 * svfBp - svfIc1;
+            svfIc2 = 2.0 * svfLp - svfIc2;
+
+            const double toneOut = 0.65 * fmvLow - 0.30 * midBand
+                                 + (1.30 + 0.90 * d) * highBand
+                                 + (0.85 + 1.05 * d) * svfBp;
+
+            // Stage 2: Second 12AX7 + Push-Pull Power Stage
+            const double g2 = 1.5 + d * 4.2;
+            const double v2 = toneOut * g2 - b * 0.35;
+            const double s2 = (v2 >= 0.0) ? std::tanh(v2 * 1.15) : (v2 / (1.0 - 0.85 * v2));
+
+            // 4x12 Speaker Cab voice (~3.5 kHz cone rolloff + ~1.25 kHz speaker bite)
+            const double cabC = 1.0 - std::exp(-kTwoPi * std::min(3500.0, 0.42 * sampleRate) / sampleRate);
+            const double cabMidC = 1.0 - std::exp(-kTwoPi * std::min(1250.0, 0.42 * sampleRate) / sampleRate);
+            cabLp += cabC * (s2 - cabLp);
+            cabMid += cabMidC * (cabLp - cabMid);
+            shaped = (0.78 * cabLp + (0.50 + 0.45 * d) * (cabLp - cabMid)) * 1.25;
             break;
         }
 
@@ -184,7 +316,7 @@ double PluginProcessor::DistStage::process(double x, int type, double drive, dou
     dcX1 = shaped;
     dcY1 = dcOut;
 
-    const double blend = std::clamp(d * 4.0, 0.0, 1.0);
+    const double blend = std::clamp(d * 3.5, 0.0, 1.0);
     return x + blend * (dcOut - x);
 }
 
