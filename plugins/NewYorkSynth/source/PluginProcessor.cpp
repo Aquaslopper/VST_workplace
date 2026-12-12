@@ -707,6 +707,36 @@ PluginProcessor::PluginProcessor()
             juce::ParameterID("lfo_cut", 1), "To Cut",
             juce::NormalisableRange<float>(-1.0f, 1.0f, 0.0f), 0.0f, signedPctAttrs);
 
+        // Depth knobs under To Pitch / To Cut: full real range of what they modulate
+        // (pitch = +/-2 octaves like the osc pitch knobs, cut = the whole 20 Hz..20 kHz
+        // filter span in octaves). Defaults keep the old hardcoded 6.0 st / 3.5 oct.
+        const auto depthStAttrs = juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction([](float v, int)
+            {
+                return (v > 0.0f ? "+" : "") + juce::String(v, 1) + " st";
+            })
+            .withValueFromStringFunction([](const juce::String& text)
+            {
+                return text.trim().getFloatValue();
+            });
+        const auto depthOctAttrs = juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction([](float v, int)
+            {
+                return (v > 0.0f ? "+" : "") + juce::String(v, 1) + " oct";
+            })
+            .withValueFromStringFunction([](const juce::String& text)
+            {
+                return text.trim().getFloatValue();
+            });
+
+        auto lfoDepth = std::make_unique<juce::AudioProcessorParameterGroup>("lfo_depth", "LFO Depth", "|");
+        auto pitchDepth = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("lfo_pitchdepth", 1), "Pitch Depth",
+            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 6.0f, depthStAttrs);
+        auto cutDepth = std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("lfo_cutdepth", 1), "Cut Depth",
+            juce::NormalisableRange<float>(-10.0f, 10.0f, 0.1f), 3.5f, depthOctAttrs);
+
         attackParam = att.get();
         decayParam = dec.get();
         sustainParam = sus.get();
@@ -715,6 +745,8 @@ PluginProcessor::PluginProcessor()
         lfoWarpParam = lfoWarp.get();
         lfoToPitchParam = toPitch.get();
         lfoToCutoffParam = toCut.get();
+        lfoPitchDepthParam = pitchDepth.get();
+        lfoCutDepthParam = cutDepth.get();
 
         envRow1->addChild(std::move(att));
         envRow1->addChild(std::move(dec));
@@ -722,12 +754,15 @@ PluginProcessor::PluginProcessor()
         envRow2->addChild(std::move(rel));
         lfoDest->addChild(std::move(toPitch));
         lfoDest->addChild(std::move(toCut));
+        lfoDepth->addChild(std::move(pitchDepth));
+        lfoDepth->addChild(std::move(cutDepth));
 
         modGroup->addChild(std::move(envRow1));
         modGroup->addChild(std::move(envRow2));
         modGroup->addChild(std::move(lfoRate));
         modGroup->addChild(std::move(lfoWarp));
         modGroup->addChild(std::move(lfoDest));
+        modGroup->addChild(std::move(lfoDepth));
         addParameterGroup(std::move(modGroup));
     }
 
@@ -872,6 +907,7 @@ void PluginProcessor::resetSynthState()
     modWheel = 0.0;
     lastPlayedHz = 0.0;
     lfoPhase = 0.0;
+    lfoSmooth = 0.0;
     nyPressure.reset();
     nyHpX1.fill(0.0);
     nyHpY1.fill(0.0);
@@ -879,7 +915,7 @@ void PluginProcessor::resetSynthState()
     nyMidState.fill(0.0);
     nyHighState.fill(0.0);
     limiterGrDb = 0.0;
-    spreadBufR.fill(0.0);
+    spreadBufM.fill(0.0);
     spreadWriteIdx = 0;
 
     for (int o = 0; o < numOscs; ++o)
@@ -902,6 +938,8 @@ void PluginProcessor::resetSynthState()
     lfoWarpA = static_cast<double>(lfoWarpParam->get());
     lfoToPitchA = static_cast<double>(lfoToPitchParam->get());
     lfoToCutoffA = static_cast<double>(lfoToCutoffParam->get());
+    lfoPitchDepthA = static_cast<double>(lfoPitchDepthParam->get());
+    lfoCutDepthA = static_cast<double>(lfoCutDepthParam->get());
     nyParallelA = static_cast<double>(nyParallelParam->get());
     busDriveA = static_cast<double>(busDriveParam->get());
     gainRedA = static_cast<double>(gainRedParam->get());
@@ -1179,6 +1217,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     const double lfoWarpB = static_cast<double>(lfoWarpParam->get());
     const double lfoToPitchB = static_cast<double>(lfoToPitchParam->get());
     const double lfoToCutoffB = static_cast<double>(lfoToCutoffParam->get());
+    const double lfoPitchDepthB = static_cast<double>(lfoPitchDepthParam->get());
+    const double lfoCutDepthB = static_cast<double>(lfoCutDepthParam->get());
 
     const int busFlavor = busFlavorParam->getIndex();
     const double busDriveB = static_cast<double>(busDriveParam->get());
@@ -1193,6 +1233,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
     // Output Peak Limiter release (80 ms exponential recovery in dB domain)
     const double limRelCoef = std::exp(-1.0 / (0.080 * currentSampleRate));
+    // LFO stop: glide-to-zero time constant (100 ms) once Rate is turned off
+    const double lfoStopCoef = 1.0 - std::exp(-1.0 / (0.10 * currentSampleRate));
     // Classic NY Smile EQ crossovers (55 Hz HPF, 140 Hz low-shelf, 750 Hz mid-scoop, 6.5 kHz air-shelf)
     const double nyHpR = 1.0 - std::exp(-kTwoPi * std::min(55.0, 0.35 * currentSampleRate) / currentSampleRate);
     const double nyLowC = 1.0 - std::exp(-kTwoPi * std::min(140.0, 0.35 * currentSampleRate) / currentSampleRate);
@@ -1219,10 +1261,13 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double fltClip = fltClipA + (fltClipB - fltClipA) * ramp;
         const double keyTrk = keyTrkA + (keyTrkB - keyTrkA) * ramp;
         const double sustainLvl = sustainA + (sustainB - sustainA) * ramp;
-        const double lfoInc = (lfoRateA + (lfoRateB - lfoRateA) * ramp) / currentSampleRate;
+        const double lfoRate = lfoRateA + (lfoRateB - lfoRateA) * ramp;
+        const double lfoInc = lfoRate / currentSampleRate;
         const double lfoWarp = lfoWarpA + (lfoWarpB - lfoWarpA) * ramp;
         const double lfoToPitch = lfoToPitchA + (lfoToPitchB - lfoToPitchA) * ramp;
         const double lfoToCutoff = lfoToCutoffA + (lfoToCutoffB - lfoToCutoffA) * ramp;
+        const double lfoPitchDepth = lfoPitchDepthA + (lfoPitchDepthB - lfoPitchDepthA) * ramp;
+        const double lfoCutDepth = lfoCutDepthA + (lfoCutDepthB - lfoCutDepthA) * ramp;
         const double nyParallel = nyParallelA + (nyParallelB - nyParallelA) * ramp;
         const double busDrive = busDriveA + (busDriveB - busDriveA) * ramp;
         const double gainRed = gainRedA + (gainRedB - gainRedA) * ramp;
@@ -1230,22 +1275,40 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double masterVol = volGainA + (volGainB - volGainA) * ramp;
 
         // Global LFO with zero-DC symmetric FM/harmonic Warp (never pulls pitch/cutoff negative)
-        lfoPhase += lfoInc;
-        if (lfoPhase >= 1.0)
-            lfoPhase -= 1.0;
+        double lfoTarget = 0.0;
 
-        const double lfoTheta = kTwoPi * lfoPhase;
-        double lfoVal = std::sin(lfoTheta);
-        if (lfoWarp > 0.001)
+        if (lfoRate > 0.001) // LFO is running
         {
-            const double warped = std::sin(lfoTheta + lfoWarp * 1.2 * std::sin(lfoTheta))
-                                + lfoWarp * 0.35 * std::sin(3.0 * lfoTheta + lfoWarp * 1.5 * std::sin(lfoTheta));
-            lfoVal = warped / (1.0 + lfoWarp * 0.28);
+            lfoPhase += lfoInc;
+            if (lfoPhase >= 1.0)
+                lfoPhase -= 1.0;
+            const double lfoTheta = kTwoPi * lfoPhase;
+            lfoTarget = std::sin(lfoTheta);
+            if (lfoWarp > 0.001)
+            {
+                const double warped = std::sin(lfoTheta + lfoWarp * 1.2 * std::sin(lfoTheta))
+                                    + lfoWarp * 0.35 * std::sin(3.0 * lfoTheta + lfoWarp * 1.5 * std::sin(lfoTheta));
+                lfoTarget = warped / (1.0 + lfoWarp * 0.28);
+            }
+            lfoSmooth = lfoTarget; // track exactly while running
+        }
+        else
+        {
+            // LFO stopped: glide the frozen value back to 0 (no click, no stuck offset)
+            lfoSmooth += (0.0 - lfoSmooth) * lfoStopCoef;
+            lfoTarget = lfoSmooth;
+            if (std::abs(lfoSmooth) < 0.0001)
+            {
+                lfoSmooth = 0.0;
+                lfoPhase = 0.0; // clean start for the next time you turn it up
+            }
         }
 
+        const double lfoVal = lfoTarget;
+
         const double lfoModDepth = 1.0 + modWheel * 1.5;
-        const double lfoPitchSemis = lfoVal * lfoToPitch * 6.0 * lfoModDepth;
-        const double lfoCutOctaves = lfoVal * lfoToCutoff * 3.5 * lfoModDepth;
+        const double lfoPitchSemis = lfoVal * lfoToPitch * lfoPitchDepth * lfoModDepth;
+        const double lfoCutOctaves = lfoVal * lfoToCutoff * lfoCutDepth * lfoModDepth;
 
         double sumL = 0.0;
         double sumR = 0.0;
@@ -1443,20 +1506,26 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             sumR += filteredR * amp;
         }
 
-        // Fixed L/R Haas micro-delay spread (12 ms to 40 ms on Right channel when Spread > 0)
-        spreadBufR[spreadWriteIdx] = sumR;
+        // M/S-anchored Haas spread: the delay is applied to the MID only (curved 0 -> 40 ms
+        // by spread^2) and the dry-vs-delayed difference is injected antisymmetrically
+        // (+L / -R), so the effect scales smoothly instead of jumping, mono content actually
+        // widens, the image never pulls to the left, and the mono sum stays echo-free.
+        const double midNow = 0.5 * (sumL + sumR);
+        spreadBufM[spreadWriteIdx] = midNow;
         if (spread > 1.0e-5)
         {
             const double sr = (currentSampleRate > 0.0) ? currentSampleRate : 44100.0;
-            // 0 to 40 ms Haas spread
-            const double delaySec = 0.040 * spread;
+            const double delaySec = 0.040 * spread * spread;
             const double delaySamples = std::clamp(delaySec * sr, 0.0, 8190.0);
             const double readPos = static_cast<double>(spreadWriteIdx) - delaySamples;
             const double wrapped = (readPos < 0.0) ? (readPos + 8192.0) : readPos;
             const size_t idx0 = static_cast<size_t>(wrapped) & 8191;
             const size_t idx1 = (idx0 + 1) & 8191;
             const double frac = wrapped - std::floor(wrapped);
-            sumR = spreadBufR[idx0] + frac * (spreadBufR[idx1] - spreadBufR[idx0]);
+            const double midDelayed = spreadBufM[idx0] + frac * (spreadBufM[idx1] - spreadBufM[idx0]);
+            const double ghost = 0.5 * spread * (midNow - midDelayed);
+            sumL += ghost;
+            sumR -= ghost;
         }
         spreadWriteIdx = (spreadWriteIdx + 1) & 8191;
 
@@ -1581,6 +1650,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     lfoWarpA = lfoWarpB;
     lfoToPitchA = lfoToPitchB;
     lfoToCutoffA = lfoToCutoffB;
+    lfoPitchDepthA = lfoPitchDepthB;
+    lfoCutDepthA = lfoCutDepthB;
     nyParallelA = nyParallelB;
     busDriveA = busDriveB;
     gainRedA = gainRedB;
