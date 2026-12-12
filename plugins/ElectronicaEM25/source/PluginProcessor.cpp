@@ -891,7 +891,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
 {
-    return new BasePluginEditor(*this);
+    // Hardware panel layout: controls above, 49-key instrument keyboard below.
+    return new BasePluginEditor(*this, true);
 }
 
 bool PluginProcessor::hasEditor() const

@@ -19,6 +19,7 @@ constexpr int kMiniControlHeight = 68;
 constexpr int kFaderWidth = 44;
 constexpr int kFaderRowHeight = 88;
 constexpr int kMaxFlatColumns = 4;
+constexpr int kKeyboardHeight = 116;
 
 const juce::Colour kLabelColour        { 0xFFD9D4C8 };
 const juce::Colour kWarningLabelColour { 0xFFE84A4A };
@@ -298,8 +299,9 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RotaryControl)
 };
 
-BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef)
-    : AudioProcessorEditor(processorRef)
+BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef, bool withKeyboard)
+    : AudioProcessorEditor(processorRef),
+      showKeyboard(withKeyboard)
 {
     setLookAndFeel(&lookAndFeel);
     buildControls();
@@ -314,10 +316,11 @@ BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef)
         ? 380
         : (kSidePadding * 2 + totalColsWidth);
 
-    const int height = sections.empty()
+    const int height = (sections.empty()
         ? 110
         : (kHeaderHeight + kTopPadding + (hasSectionHeaders ? kSectionHeaderHeight : 0)
-           + maxSectionHeight + kBottomPadding);
+           + maxSectionHeight + kBottomPadding))
+        + (showKeyboard ? kKeyboardHeight : 0);
 
     setOpaque(true);
     setSize(width, height);
@@ -444,13 +447,16 @@ void BasePluginEditor::paint(juce::Graphics& g)
     lookAndFeel.drawHardwarePanel(g, bounds);
     lookAndFeel.drawHeaderBar(g, bounds.withHeight(kHeaderHeight), processor.getName());
 
+    if (showKeyboard)
+        drawKeyboard(g, getLocalBounds().removeFromBottom(kKeyboardHeight));
+
     if (sections.empty())
         return;
 
     const bool hasSectionHeaders = sections.size() > 1 || sections[0].title.isNotEmpty();
     const int contentTop = kHeaderHeight + kTopPadding;
     const int dividerTop = kHeaderHeight + 10;
-    const int dividerBottom = getHeight() - 12;
+    const int dividerBottom = getHeight() - (showKeyboard ? kKeyboardHeight : 0) - 12;
 
     int colX = kSidePadding;
     for (size_t col = 0; col < sections.size(); ++col)
@@ -559,4 +565,63 @@ void BasePluginEditor::showContextMenuForParameter(juce::AudioProcessorParameter
                 param.endChangeGesture();
             }
         });
+}
+
+void BasePluginEditor::drawKeyboard(juce::Graphics& g, juce::Rectangle<int> area)
+{
+    // Recessed key bed with the same seam language as the header bar
+    g.setColour(juce::Colour(0xFF21201D));
+    g.fillRect(area);
+
+    g.setColour(juce::Colour(0xFF151412));
+    g.drawHorizontalLine(area.getY(),
+                         static_cast<float>(area.getX()), static_cast<float>(area.getRight()));
+    g.setColour(juce::Colour(0xFF494741).withAlpha(0.42f));
+    g.drawHorizontalLine(area.getY() + 1,
+                         static_cast<float>(area.getX()), static_cast<float>(area.getRight()));
+
+    // 49 keys, C to C (4 1/12 octaves, manual section 3): 29 white + 20 black
+    constexpr int numWhite = 29;
+    const auto bed = area.reduced(8, 0);
+    const float whiteW = static_cast<float>(bed.getWidth()) / static_cast<float>(numWhite);
+    const int whiteTop = area.getY() + 9;
+    const int whiteBottom = area.getBottom() - 4;
+    const int whiteH = whiteBottom - whiteTop;
+    if (whiteH <= 4 || whiteW <= 2.0f)
+        return;
+
+    for (int i = 0; i < numWhite; ++i)
+    {
+        const float x0 = static_cast<float>(bed.getX()) + static_cast<float>(i) * whiteW;
+        const auto key = juce::Rectangle<float>(x0, static_cast<float>(whiteTop),
+                                                whiteW - 1.0f, static_cast<float>(whiteH));
+        g.setColour(juce::Colour(0xFFDAD5C9));
+        g.fillRoundedRectangle(key, 2.5f);
+        g.setColour(juce::Colour(0xFF9F9A8E).withAlpha(0.45f));
+        g.drawHorizontalLine(key.getBottom() - 1.0f, key.getX() + 1.0f, key.getRight() - 1.0f);
+    }
+
+    // Black keys sit after C, D, F, G, A of each of the four octaves
+    constexpr int pattern[5] = { 0, 1, 3, 4, 5 };
+    const float blackW = whiteW * 0.62f;
+    const float blackH = static_cast<float>(whiteH) * 0.62f;
+
+    for (int oct = 0; oct < 4; ++oct)
+    {
+        for (const int off : pattern)
+        {
+            const int whiteIdx = oct * 7 + off;
+            const float boundary = static_cast<float>(bed.getX())
+                                 + static_cast<float>(whiteIdx + 1) * whiteW;
+            const auto key = juce::Rectangle<float>(boundary - blackW * 0.5f,
+                                                    static_cast<float>(whiteTop),
+                                                    blackW, blackH);
+            g.setColour(juce::Colours::black.withAlpha(0.30f));
+            g.fillRoundedRectangle(key.translated(0.0f, 2.0f), 2.0f);
+            g.setColour(juce::Colour(0xFF171613));
+            g.fillRoundedRectangle(key, 2.0f);
+            g.setColour(juce::Colour(0xFF4A4842).withAlpha(0.65f));
+            g.drawHorizontalLine(key.getY() + 1.0f, key.getX() + 1.0f, key.getRight() - 1.0f);
+        }
+    }
 }
