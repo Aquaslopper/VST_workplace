@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "BasePluginEditor.h"
+#include "ButtonParameter.h"
 #include "FaderParameter.h"
+#include "HorizontalFaderParameter.h"
 #include <algorithm>
 #include <cmath>
 
@@ -149,28 +151,36 @@ PluginProcessor::PluginProcessor()
         shape->addChild(std::move(interval));
         group->addChild(std::move(shape));
 
-        auto pitch = std::make_unique<FaderParameter>(
-            juce::ParameterID("trn_pitch", 1), "Transposer Pitch", semiRange, 0.0f, semiAttrs);
+        // ris. 5: horizontal TRANSPOSER slide potentiometer.
+        auto pitch = std::make_unique<HorizontalFaderParameter>(
+            juce::ParameterID("trn_pitch", 1), "Transposer", semiRange, 0.0f, semiAttrs);
         pPitch = pitch.get();
-        group->addChild(std::move(pitch));
 
-        auto octave = std::make_unique<juce::AudioParameterBool>(
+        // ris. 5: OCTAVE pushbutton with indicator.
+        auto octave = std::make_unique<ButtonParameter>(
             juce::ParameterID("trn_octave", 1), "Transposer Octave", false);
         pOctave = octave.get();
-        group->addChild(std::move(octave));
 
         auto volume = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("trn_volume", 1), "Transposer Volume", levelRange, 0.8f, pctAttrs);
         pVolume = volume.get();
-        group->addChild(std::move(volume));
+
+        auto mainGrp = std::make_unique<juce::AudioProcessorParameterGroup>(
+            "transposer.main", "Main", "|");
+        mainGrp->addChild(std::move(volume));
+        mainGrp->addChild(std::move(octave));
+        group->addChild(std::move(mainGrp));
+        group->addChild(std::move(pitch));
 
         addParameterGroup(std::move(group));
     }
 
-    // ---- STRINGS column ----
+    // ---- STRINGS column (ris. 2: attack/decay faders + tails button + register faders) ----
     {
         auto group = std::make_unique<juce::AudioProcessorParameterGroup>(
             "strings", "Strings", "|");
+        auto env = std::make_unique<juce::AudioProcessorParameterGroup>(
+            "strings.env", "Envelope", "|");
         auto reg = std::make_unique<juce::AudioProcessorParameterGroup>(
             "strings.reg", "Registers", "|");
 
@@ -187,22 +197,24 @@ PluginProcessor::PluginProcessor()
             pStrLvl[static_cast<size_t>(i)] = p.get();
             reg->addChild(std::move(p));
         }
-        group->addChild(std::move(reg));
 
-        auto attack = std::make_unique<juce::AudioParameterFloat>(
+        auto attack = std::make_unique<FaderParameter>(
             juce::ParameterID("str_attack", 1), "Strings Attack", envTimeRange, 0.12f, timeAttrs);
         pStrAttack = attack.get();
-        group->addChild(std::move(attack));
+        env->addChild(std::move(attack));
 
-        auto decay = std::make_unique<juce::AudioParameterFloat>(
+        auto decay = std::make_unique<FaderParameter>(
             juce::ParameterID("str_decay", 1), "Strings Decay", envTimeRange, 0.8f, timeAttrs);
         pStrDecay = decay.get();
-        group->addChild(std::move(decay));
+        env->addChild(std::move(decay));
 
-        auto tails = std::make_unique<juce::AudioParameterBool>(
+        auto tails = std::make_unique<ButtonParameter>(
             juce::ParameterID("str_tails", 1), "Strings Tails", true);
         pTails = tails.get();
-        group->addChild(std::move(tails));
+        env->addChild(std::move(tails));
+
+        group->addChild(std::move(env));
+        group->addChild(std::move(reg));
 
         addParameterGroup(std::move(group));
     }
@@ -241,11 +253,12 @@ PluginProcessor::PluginProcessor()
         auto sections = std::make_unique<juce::AudioProcessorParameterGroup>(
             "selector.sections", "Sections", "|");
 
-        auto selStr = std::make_unique<juce::AudioParameterBool>(
+        // ris. 4: three pushbuttons with section indicators.
+        auto selStr = std::make_unique<ButtonParameter>(
             juce::ParameterID("sel_strings", 1), "Strings On", true);
-        auto selOrg = std::make_unique<juce::AudioParameterBool>(
+        auto selOrg = std::make_unique<ButtonParameter>(
             juce::ParameterID("sel_organ", 1), "Organ On", false);
-        auto selWnd = std::make_unique<juce::AudioParameterBool>(
+        auto selWnd = std::make_unique<ButtonParameter>(
             juce::ParameterID("sel_winds", 1), "Winds On", false);
 
         pSelStrings = selStr.get();
@@ -259,10 +272,20 @@ PluginProcessor::PluginProcessor()
         addParameterGroup(std::move(group));
     }
 
-    // ---- WINDS column (ДУХОВЫЕ) ----
+    // ---- WINDS column (ris. 1 / manual 6.2.3: 16 faders, rows in the manual's
+    //      enumeration order — VIBRATO, registers, MODULATOR, ENVELOPE + poly/mono
+    //      switch after the 12th fader, then FILTER) ----
     {
         auto group = std::make_unique<juce::AudioProcessorParameterGroup>(
             "winds", "Winds", "|");
+
+        auto vib = std::make_unique<juce::AudioProcessorParameterGroup>(
+            "winds.vib", "Vibrato", "|");
+        auto vibrato = std::make_unique<FaderParameter>(
+            juce::ParameterID("wnd_vibrato", 1), "Winds Vibrato", levelRange, 0.35f, pctAttrs);
+        pVibrato = vibrato.get();
+        vib->addChild(std::move(vibrato));
+        group->addChild(std::move(vib));
 
         auto reg = std::make_unique<juce::AudioProcessorParameterGroup>(
             "winds.reg", "Registers", "|");
@@ -283,29 +306,25 @@ PluginProcessor::PluginProcessor()
 
         auto lfo = std::make_unique<juce::AudioProcessorParameterGroup>(
             "winds.lfo", "Modulator", "|");
-        auto vibrato = std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("wnd_vibrato", 1), "Winds Vibrato", levelRange, 0.35f, pctAttrs);
-        auto speed = std::make_unique<juce::AudioParameterFloat>(
+        auto speed = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_speed", 1), "Winds Speed", speedRange, 4.5f, hzAttrs);
-        auto delay = std::make_unique<juce::AudioParameterFloat>(
+        auto delay = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_delay", 1), "Winds Delay", lfoDelayRange, 0.25f, timeAttrs);
-        pVibrato = vibrato.get();
         pSpeed = speed.get();
         pDelay = delay.get();
-        lfo->addChild(std::move(vibrato));
         lfo->addChild(std::move(speed));
         lfo->addChild(std::move(delay));
         group->addChild(std::move(lfo));
 
         auto env = std::make_unique<juce::AudioProcessorParameterGroup>(
             "winds.env", "Envelope", "|");
-        auto attack = std::make_unique<juce::AudioParameterFloat>(
+        auto attack = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_attack", 1), "Winds Attack", envTimeRange, 0.03f, timeAttrs);
-        auto decay = std::make_unique<juce::AudioParameterFloat>(
+        auto decay = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_decay", 1), "Winds Decay", envTimeRange, 0.4f, timeAttrs);
-        auto sustain = std::make_unique<juce::AudioParameterFloat>(
+        auto sustain = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_sustain", 1), "Winds Sustain", levelRange, 0.7f, pctAttrs);
-        auto release = std::make_unique<juce::AudioParameterFloat>(
+        auto release = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_release", 1), "Winds Release", envTimeRange, 0.5f, timeAttrs);
         pWndAttack = attack.get();
         pWndDecay = decay.get();
@@ -315,17 +334,24 @@ PluginProcessor::PluginProcessor()
         env->addChild(std::move(decay));
         env->addChild(std::move(sustain));
         env->addChild(std::move(release));
+
+        // ris. 1: the poly/mono trigger switch sits after the 12th fader, at the
+        // end of the envelope group (manual 6.2.3, item 4).
+        auto mono = std::make_unique<ButtonParameter>(
+            juce::ParameterID("wnd_mono", 1), "Winds Mono", false);
+        pWndMono = mono.get();
+        env->addChild(std::move(mono));
         group->addChild(std::move(env));
 
         auto filter = std::make_unique<juce::AudioProcessorParameterGroup>(
             "winds.filter", "Filter", "|");
-        auto envAmount = std::make_unique<juce::AudioParameterFloat>(
+        auto envAmount = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_env", 1), "Winds Env Amount", levelRange, 0.55f, pctAttrs);
-        auto modAmount = std::make_unique<juce::AudioParameterFloat>(
+        auto modAmount = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_mod", 1), "Winds Modulator", levelRange, 0.3f, pctAttrs);
-        auto cutoff = std::make_unique<juce::AudioParameterFloat>(
+        auto cutoff = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_cutoff", 1), "Winds Cutoff", cutoffRange, 2400.0f, hzAttrs);
-        auto accent = std::make_unique<juce::AudioParameterFloat>(
+        auto accent = std::make_unique<FaderParameter>(
             juce::ParameterID("wnd_accent", 1), "Winds Accent", levelRange, 0.35f, pctAttrs);
         pEnvAmount = envAmount.get();
         pModAmount = modAmount.get();
@@ -336,11 +362,6 @@ PluginProcessor::PluginProcessor()
         filter->addChild(std::move(cutoff));
         filter->addChild(std::move(accent));
         group->addChild(std::move(filter));
-
-        auto mono = std::make_unique<juce::AudioParameterBool>(
-            juce::ParameterID("wnd_mono", 1), "Winds Mono", false);
-        pWndMono = mono.get();
-        group->addChild(std::move(mono));
 
         addParameterGroup(std::move(group));
     }
@@ -661,6 +682,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
         // ---- global pitch: СТРОЙ + ТРАНСПОЗЕР + ОКТАВА + pedal + ВИБРАТО ----
         pitchSm.tick();
+        for (auto& s : strSm) s.tick();
+        for (auto& s : orgSm) s.tick();
+        for (auto& s : wndSm) s.tick();
         const double semis = pitchSm.cur
             + (octaveUp ? 12.0 : 0.0)
             + pedalValue * interval
