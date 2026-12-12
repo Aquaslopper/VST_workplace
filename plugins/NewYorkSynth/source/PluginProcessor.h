@@ -240,6 +240,8 @@ private:
     juce::AudioParameterFloat* lfoWarpParam = nullptr;
     juce::AudioParameterFloat* lfoToPitchParam = nullptr;
     juce::AudioParameterFloat* lfoToCutoffParam = nullptr;
+    juce::AudioParameterFloat* lfoPitchDepthParam = nullptr;
+    juce::AudioParameterFloat* lfoCutDepthParam = nullptr;
 
     // Parameters: NY Parallel & Output
     juce::AudioParameterChoice* busFlavorParam = nullptr;
@@ -260,6 +262,7 @@ private:
 
     // Global LFO with zero-DC symmetric Warp state
     double lfoPhase = 0.0;
+    double lfoSmooth = 0.0;
 
     // Bus NY Parallel Compression (Airwindows Pressure5) + Smile EQ + Texture state
     std::array<DistStage, 2> busDist {};
@@ -270,7 +273,7 @@ private:
     std::array<double, 2> nyMidState {};
     std::array<double, 2> nyHighState {};
     double limiterGrDb = 0.0;
-    std::array<double, 8192> spreadBufR {};
+    std::array<double, 8192> spreadBufM {};
     size_t spreadWriteIdx = 0;
 
     double currentSampleRate = 44100.0;
@@ -289,6 +292,8 @@ private:
     double lfoWarpA = 0.15;
     double lfoToPitchA = 0.0;
     double lfoToCutoffA = 0.0;
+    double lfoPitchDepthA = 6.0;
+    double lfoCutDepthA = 3.5;
     double nyParallelA = 0.35;
     double busDriveA = 0.45;
     double gainRedA = 1.0;
