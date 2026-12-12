@@ -1,5 +1,5 @@
 #include "PluginProcessor.h"
-#include "BasePluginEditor.h"
+#include "PluginEditor.h"
 #include "ButtonParameter.h"
 #include "FaderParameter.h"
 #include "HorizontalFaderParameter.h"
@@ -8,8 +8,8 @@
 
 namespace
 {
-// Per voice/register contribution scaling: keeps worst-case peaks (all drawbars up,
-// 16 keys) near unity before the volume knob.
+// Per voice/register contribution scaling: keeps worst-case peaks (all drawbars
+// up, 16 keys) near unity before the ГРОМКОСТЬ control.
 constexpr double kSectionScale = 0.08;
 constexpr double kFixedLpHz = 3200.0;      // selector output filter
 constexpr double kChorusBaseDelay = 0.016; // s
@@ -20,6 +20,43 @@ constexpr double kChorusWet = 0.60;
 constexpr double kMaxPhaseInc = 0.45;      // keep dividers below Nyquist
 
 const char* kStateTag = "ElectronicaEM25";
+
+// polyBLEP residual: band-limits the square edges of the divider outputs.
+// t is the normalised phase [0,1), dt the phase increment of THIS square.
+inline double polyBlep(double t, double dt)
+{
+    if (dt <= 0.0)
+        return 0.0;
+    if (t < dt)
+    {
+        const double x = t / dt;
+        return x + x - x * x - 1.0;
+    }
+    if (t > 1.0 - dt)
+    {
+        const double x = (t - 1.0) / dt;
+        return x * x + x + x + 1.0;
+    }
+    return 0.0;
+}
+
+// One band-limited square from a normalised phase.
+// A square is +1 over [0,0.5) and -1 over [0.5,1), with a falling edge at 0 and
+// a rising edge at 0.5; the BLEP corrections restore the missing high harmonics
+// without aliasing.
+inline double blepSquare(double phase, double inc)
+{
+    double sq = phase < 0.5 ? 1.0 : -1.0;
+    phase = phase - std::floor(phase);
+    // falling edge at phase == 0
+    sq += polyBlep(phase, inc);
+    // rising edge at phase == 0.5
+    double p2 = phase - 0.5;
+    if (p2 < 0.0)
+        p2 += 1.0;
+    sq -= polyBlep(p2, inc);
+    return sq;
+}
 
 juce::AudioParameterFloatAttributes makePctAttributes()
 {
@@ -393,6 +430,15 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     slpA2 = g * slpA1;
     slpA3 = g * slpA2;
 
+    // Top-octave generator: one oscillator per semitone at the top of the range.
+    for (int i = 0; i < 12; ++i)
+    {
+        const int note = kMasterOctaveBase + i;
+        masterInc[static_cast<size_t>(i)] =
+            440.0 * std::pow(2.0, static_cast<double>(note - 69) / 12.0) * invSampleRate;
+        masterPhase[static_cast<size_t>(i)] = 0.0;
+    }
+
     // Airwindows-style xorshift32 seeds (setup, not the audio thread).
     fpdL = static_cast<uint32_t>(juce::Random::getSystemRandom().nextInt()) | 1u;
     fpdR = static_cast<uint32_t>(juce::Random::getSystemRandom().nextInt()) | 1u;
@@ -432,6 +478,16 @@ void PluginProcessor::startVoice(int note)
         if (candidate.active && candidate.keyDown && candidate.note == note)
             return;
 
+    // СПАД lamp on = "без наслоения": the new attack clears the tails that are
+    // still decaying, so releasing notes never layer under a held chord.
+    if (pTails->get())
+        for (auto& candidate : voices)
+            if (candidate.active && !candidate.keyDown && candidate.strEnv > 0.0)
+            {
+                candidate.strEnv = 0.0;
+                candidate.strStage = strIdle;
+            }
+
     Voice* v = nullptr;
 
     // Reuse the same note while its release is still ringing.
@@ -462,14 +518,6 @@ void PluginProcessor::startVoice(int note)
     v->ringRelease = false;
     v->note = note;
     v->age = ++ageCounter;
-    v->phase = {};
-
-    // Divider frequencies: 8' is concert pitch, 16'/4'/2' are octave taps.
-    const double f8 = 440.0 * std::pow(2.0, static_cast<double>(note - 69) / 12.0);
-    v->baseInc[0] = f8 * 0.5 * invSampleRate;
-    v->baseInc[1] = f8 * invSampleRate;
-    v->baseInc[2] = f8 * 2.0 * invSampleRate;
-    v->baseInc[3] = f8 * 4.0 * invSampleRate;
 
     // STRINGS/ORGAN: polyphonic attack, restarts from the current level.
     v->strStage = strAttack;
@@ -488,27 +536,21 @@ void PluginProcessor::startVoice(int note)
 
 void PluginProcessor::releaseVoice(int note)
 {
-    const bool tails = pTails->get();
     bool releasedAny = false;
 
     for (auto& v : voices)
     {
-        if (v.active && v.keyDown && v.note == note)
+        if (note >= 0 && v.active && v.keyDown && v.note == note)
         {
             v.keyDown = false;
             releasedAny = true;
 
-            // Кнопка СПАД: with tails the decay runs its course (tails overlap);
-            // without tails the note is cut immediately.
-            if (tails)
-            {
-                v.strStage = strRelease;
-            }
-            else
-            {
-                v.strEnv = 0.0;
-                v.strStage = strIdle;
-            }
+            // Кнопка-лампа СПАД: the hardware switch selects "спад с наслоением"
+            // (lamp off: released notes keep ringing under the next chord) or
+            // "без наслоения" (lamp on: a new key press cuts the old tails).
+            // The decay itself always runs — the earlier code had the lamp
+            // inverted and cut the envelope to zero instead.
+            v.strStage = strRelease;
 
             // Tentative: only the last release (section enters release stage) keeps ringing.
             v.ringRelease = true;
@@ -538,7 +580,7 @@ void PluginProcessor::handleMidiMessage(const juce::MidiMessage& message)
     else if (message.isNoteOff())
         releaseVoice(message.getNoteNumber());
     else if (message.isController() && message.getControllerNumber() == 64)
-        pedalTarget = message.getControllerValue() >= 64 ? 1.0 : 0.0; // accent pedal
+        pedalTarget = message.getControllerValue() >= 64 ? 1.0 : 0.0; // pitch-shift "pedal"
 }
 
 void PluginProcessor::resetSynthState()
@@ -552,6 +594,7 @@ void PluginProcessor::resetSynthState()
     windsStage = wndSustain;
     lfoPhase = 0.0;
     lfoLevel = 0.0;
+    masterPhase.fill(0.0);
     pedalValue = 0.0;
     pedalTarget = 0.0;
     slpIc1 = 0.0;
@@ -580,11 +623,14 @@ void PluginProcessor::resetSynthState()
 
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
+    // Notes clicked on the editor keyboard enter the same MIDI stream as the host's.
+    keyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
     processAudio(buffer, midiMessages);
 }
 
 void PluginProcessor::processBlock(juce::AudioBuffer<double>& buffer, juce::MidiBuffer& midiMessages)
 {
+    keyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
     processAudio(buffer, midiMessages);
 }
 
@@ -617,6 +663,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
     // ---- parameter targets + per-sample smoothing steps ----
     pitchSm.target(static_cast<double>(pTune->get()) * 0.01 + static_cast<double>(pPitch->get()), invN);
+    // ГРОМКОСТЬ is the instrument's level control (the pedal socket in hardware);
+    // the smoother ramps it so moves are click-free.
     volSm.target(static_cast<double>(pVolume->get()), invN);
     cutSm.target(static_cast<double>(pCutoff->get()), invN);
     lfoSpeedSm.target(static_cast<double>(pSpeed->get()), invN);
@@ -637,7 +685,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     // block-constant reads
     const bool octaveUp = pOctave->get();
     const double interval = static_cast<double>(pInterval->get());
-    const double vibratoDepth = static_cast<double>(pVibrato->get());
+    // ВИБРАТО acts on the ONE master generator, so it reaches every section
+    // (manual: "формирование всех тонов от одного генератора").
+    const double vibratoSemis = static_cast<double>(pVibrato->get()) * 1.2;
     const double gateStrings = pSelStrings->get() ? kSectionScale : 0.0;
     const double gateOrgan = pSelOrgan->get() ? kSectionScale : 0.0;
     const double gateWinds = pSelWinds->get() ? kSectionScale : 0.0;
@@ -651,7 +701,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
     const double lfoRamp = invSr / std::max(0.005, static_cast<double>(pDelay->get()));
     const double pedalRamp = invSr / std::max(0.005, static_cast<double>(pTime->get()));
-    const double lfoTarget = pSelWinds->get() ? 1.0 : 0.0;
+    // The modulator feeds the master generator: it always runs, its depth is ВИБРАТО.
+    const double lfoTarget = 1.0;
 
     const double vcfK = 1.0 / (0.7071 + 6.0 * static_cast<double>(pAccent->get()));
 
@@ -688,8 +739,24 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double semis = pitchSm.cur
             + (octaveUp ? 12.0 : 0.0)
             + pedalValue * interval
-            + lfoOut * vibratoDepth;
+            + lfoOut * vibratoSemis;
         const double pitchRatio = std::exp2(semis * (1.0 / 12.0));
+
+        // ---- top-octave generator: ONE oscillator bank, everything else divides it.
+        // The generator itself is what СТРОЙ / ТРАНСПОЗЕР / ОКТАВА / ВИБРАТО tune,
+        // so a transposition moves every register together and the octaves stay
+        // locked (manual: "формирование всех тонов от одного генератора").
+        for (int i = 0; i < 12; ++i)
+        {
+            const auto idx = static_cast<size_t>(i);
+            const double inc = std::min(masterInc[idx] * pitchRatio, kMaxPhaseInc);
+            masterPhase[idx] += inc;
+            if (masterPhase[idx] >= 1.0)
+            {
+                masterPhase[idx] -= std::floor(masterPhase[idx]);
+                masterCycles[idx] += 1.0;
+            }
+        }
 
         // ---- shared WINDS envelope (single generator, both trigger modes) ----
         if (windsStage == wndAttack)
@@ -726,19 +793,21 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         double wndSum = 0.0;
         const bool windsReleasing = (windsStage == wndRelease) && (windsEnv > 0.0);
 
+        // 16' is the one monophonic register (рис. 3): across the left half only the
+        // LEFTmost held key drives the 16' divider — like a single bass generator
+        // tracking the lowest note. Every other key still sounds its own 8'/4'
+        // dividers, so chords stay polyphonic; only the 16' term is gated.
+        // Keys already in release keep the bass line going until they die out.
+        int bassOwner = -1;
+        for (const auto& v : voices)
+            if (v.active && v.note < splitNote && (v.keyDown || v.ringRelease))
+                if (bassOwner < 0 || v.note < bassOwner)
+                    bassOwner = v.note;
+
         for (auto& v : voices)
         {
             if (!v.active)
                 continue;
-
-            // one phase accumulator per footage (divider taps), pitch tracks the master generator
-            for (int k = 0; k < 4; ++k)
-            {
-                const auto idx = static_cast<size_t>(k);
-                const double inc = std::min(v.baseInc[idx] * pitchRatio, kMaxPhaseInc);
-                v.phase[idx] += inc;
-                v.phase[idx] -= std::floor(v.phase[idx]);
-            }
 
             // per-voice STRINGS/ORGAN envelope (attack -> sustain -> decay-on-release)
             if (v.strStage == strAttack)
@@ -757,10 +826,42 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
                     v.strEnv = 0.0;
             }
 
-            const double s16 = v.phase[0] < 0.5 ? 1.0 : -1.0;
-            const double s8 = v.phase[1] < 0.5 ? 1.0 : -1.0;
-            const double s4 = v.phase[2] < 0.5 ? 1.0 : -1.0;
-            const double s2 = v.phase[3] < 0.5 ? 1.0 : -1.0;
+            // Divider taps off the ONE top-octave generator bank (C6..B6). A key
+            // further down the board is the same oscillator after extra flip-flop
+            // divisions, so every register is an integer division of the master:
+            // 8' at the key, 16' one division down, 4' and 2' one and two up.
+            // Integer divisions only, so the footages are exact octaves and stay
+            // locked to the generator whatever is transposed.
+            const int pc = v.note % 12;
+            const int keyOctave = v.note / 12;
+            const int masterOctave = kMasterOctaveBase / 12;
+            const double masterPh = masterPhase[static_cast<size_t>(pc)];
+            const double masterCyc = masterCycles[static_cast<size_t>(pc)];
+            const double masterFreqInc = std::min(masterInc[static_cast<size_t>(pc)] * pitchRatio, kMaxPhaseInc);
+
+            // one square at "octavesBelowMaster" octaves under the master oscillator
+            const auto dividedSquare = [&](int octavesBelowMaster) -> double
+            {
+                if (octavesBelowMaster < 0)
+                    return 0.0; // above the generator bank: not a tap this synth has
+                // A divide-by-2^n tap is the count of full master cycles at that
+                // division: take the unwrapped cycle count, not the wrapped phase
+                // (multiplying a wrapped phase aliases into a ~Nyquist buzz).
+                const double div = static_cast<double>(1 << octavesBelowMaster);
+                const double inc = std::min(masterFreqInc / div, kMaxPhaseInc);
+                const double cycles = masterCyc + masterPh;
+                const double dividedPhase = std::fmod(cycles / div, 1.0);
+                return blepSquare(dividedPhase, inc);
+            };
+
+            // 8' is the key's own pitch; 16' is a further octave down, 4' one
+            // octave up, 2' two octaves up. (16' one octave under 8' — not two —
+            // otherwise the 16' fader would sound a fourth too low.)
+            const int keyDown = masterOctave - keyOctave; // divisions from master to the key
+            const double f8  = dividedSquare(keyDown);
+            const double f16 = dividedSquare(keyDown + 1);
+            const double f4  = dividedSquare(keyDown - 1);
+            const double f2  = dividedSquare(keyDown - 2);
 
             const bool left = v.note < splitNote;
 
@@ -768,14 +869,19 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             {
                 if (left)
                 {
-                    strSum += v.strEnv * (s16 * strSm[0].cur + s8 * strSm[1].cur + s4 * strSm[2].cur);
-                    orgSum += v.strEnv * (s16 * orgSm[0].cur + s8 * orgSm[1].cur
-                                        + s4 * orgSm[2].cur + s2 * orgSm[3].cur);
+                    // 16' exists on the LEFT half only — the right half of the panel
+                    // has 8'/4' for STRINGS and 8'/4'/2' for ORGAN.
+                    const double s16 = (v.note == bassOwner) ? f16 : 0.0;
+                    strSum += v.strEnv * (s16 * strSm[0].cur + f8 * strSm[1].cur
+                                        + f4 * strSm[2].cur);
+                    orgSum += v.strEnv * (s16 * orgSm[0].cur + f8 * orgSm[1].cur
+                                        + f4 * orgSm[2].cur + f2 * orgSm[3].cur);
                 }
                 else
                 {
-                    strSum += v.strEnv * (s8 * strSm[3].cur + s4 * strSm[4].cur);
-                    orgSum += v.strEnv * (s8 * orgSm[4].cur + s4 * orgSm[5].cur + s2 * orgSm[6].cur);
+                    strSum += v.strEnv * (f8 * strSm[3].cur + f4 * strSm[4].cur);
+                    orgSum += v.strEnv * (f8 * orgSm[4].cur + f4 * orgSm[5].cur
+                                        + f2 * orgSm[6].cur);
                 }
             }
 
@@ -784,9 +890,13 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             if (wndGate)
             {
                 if (left)
-                    wndSum += s16 * wndSm[0].cur + s8 * wndSm[1].cur + s4 * wndSm[2].cur;
+                {
+                    const double w16 = (v.note == bassOwner) ? f16 : 0.0;
+                    wndSum += w16 * wndSm[0].cur + f8 * wndSm[1].cur
+                            + f4 * wndSm[2].cur;
+                }
                 else
-                    wndSum += s8 * wndSm[3].cur + s4 * wndSm[4].cur;
+                    wndSum += f8 * wndSm[3].cur + f4 * wndSm[4].cur;
             }
 
             if (!v.keyDown && v.strEnv <= 0.0 && !(v.ringRelease && windsReleasing))
@@ -797,6 +907,15 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         orgSum *= gateOrgan;
         wndSum *= gateWinds;
 
+        // СЕТЬ lamp: still lit while any voice is alive or a tail is ringing.
+        {
+            bool alive = windsEnv > 0.0;
+            for (const auto& v : voices)
+                if (v.active)
+                    alive = true;
+            sounding.store(alive, std::memory_order_relaxed);
+        }
+
         // ---- fixed selector output filter (STRINGS + ORGAN) ----
         const double scIn = strSum + orgSum;
         const double slpV3 = scIn - slpIc2;
@@ -804,7 +923,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         const double slpV2 = slpIc2 + slpA2 * slpIc1 + slpA3 * slpV3;
         slpIc1 = 2.0 * slpV1 - slpIc1;
         slpIc2 = 2.0 * slpV2 - slpIc2;
-        const double scOut = slpV2;
+        const double scOut = slpV2; // lowpass output of the 2-pole TPT SVF
 
         // ---- WINDS resonant lowpass: СРЕЗ + ОГИБАЮЩАЯ + МОДУЛЯТОР ----
         const double fcBase = cutSm.tick();
@@ -891,8 +1010,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
 {
-    // Hardware panel layout: controls above, 49-key instrument keyboard below.
-    return new BasePluginEditor(*this, true);
+    // EM-25 panel: controls above, 49-key playable keyboard + TRANSPOSER block below.
+    return new PluginEditor(*this);
 }
 
 bool PluginProcessor::hasEditor() const

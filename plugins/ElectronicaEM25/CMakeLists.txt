@@ -20,6 +20,11 @@ file(GLOB_RECURSE SourceFiles CONFIGURE_DEPENDS
 )
 target_sources(ElectronicaEM25 PRIVATE ${SourceFiles})
 
+juce_add_binary_data(ElectronicaEM25Assets SOURCES
+    assets/PTSansNarrow-Regular.ttf
+    assets/PTSansNarrow-Bold.ttf
+)
+
 target_compile_definitions(ElectronicaEM25
     PUBLIC
         JUCE_WEB_BROWSER=0
@@ -35,6 +40,7 @@ endif()
 
 target_link_libraries(ElectronicaEM25
     PRIVATE
+        ElectronicaEM25Assets
         PluginUI
         juce::juce_audio_processors
     PUBLIC

@@ -2,19 +2,24 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
-#include <vector>
 
 // Electronica EM-25 — Soviet polyphonic string synthesizer (1985).
 //
-// Signal flow follows the hardware schematics (reference/electr25/schematics):
-//   master generator (ShemaH) -> top-octave dividers in the keyboard (ShemaA/B)
-//   -> footage buses -> SELECTOR: register mix + attack/decay for STRINGS/ORGAN (ShemaD)
-//   -> fixed output filter -> CHORUS (ShemaG, always in the path, no panel controls)
-//   -> ГРОМКОСТЬ (volume) -> stereo out.
-// WINDS (ShemaE) taps the footage buses directly and has its own shared envelope,
-// resonant filter and modulator (LFO), whose pitch output modulates the master
-// generator — i.e. global vibrato — per the manual.
+// Signal flow follows the hardware (reference/electr25/schematics):
+//   ONE master top-octave generator controls every key's divider chain (ShemaH),
+//   the dividers in the keyboard (ShemaA/B) only divide it down, so every
+//   register is phase-locked to that one oscillator.
+//   -> footage buses per keyboard half (16'/8'/4'/2')
+//   -> STRINGS + ORGAN bus (ShemaD: shared attack/decay, fixed output filter)
+//   -> WINDS (ShemaE: own shared envelope, resonant filter, modulator)
+//   -> CHORUS on the whole mix (ShemaG: hardware-fixed, no panel control)
+//   -> ГРОМКОСТЬ -> output.
+//
+// Pedal: the EM-25 has no sustain pedal — the pedal socket shifts pitch
+// (ВРЕМЯ ramps it, ИНТЕРВАЛ sets how far). In a plugin the pedal is gone and
+// its one remaining job, overall level, is the ГРОМКОСТЬ control on the panel.
 class PluginProcessor final : public juce::AudioProcessor
 {
 public:
@@ -48,11 +53,28 @@ public:
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
+    // The 49 keys of the instrument (C2..C6); the editor keyboard uses the same range.
+    static constexpr int lowestNote = 36;   // C2
+    static constexpr int highestNote = 84;  // C6
+    static constexpr int splitNote = 60;    // first key of the right half
+
+    // Keyboard state shared with the editor (mouse-played notes enter the MIDI stream).
+    juce::MidiKeyboardState& getKeyboardState() noexcept { return keyboardState; }
+
+    // True while the instrument is making sound (any voice alive or a tail
+    // still ringing). The СЕТЬ lamp on the panel reads this.
+    bool isSounding() const noexcept { return sounding.load(std::memory_order_relaxed); }
+
+    // Panel section switches, exposed so the editor can repaint their lamps.
+    juce::AudioParameterBool* getStringsSwitch() const noexcept { return pSelStrings; }
+    juce::AudioParameterBool* getOrganSwitch() const noexcept { return pSelOrgan; }
+    juce::AudioParameterBool* getWindsSwitch() const noexcept { return pSelWinds; }
+    juce::AudioParameterBool* getTailsSwitch() const noexcept { return pTails; }
+    juce::AudioParameterBool* getOctaveSwitch() const noexcept { return pOctave; }
+
 private:
-    static constexpr int maxVoices = 16;
-    // Keyboard split (manual: left = accompaniment registers, right = solo registers).
-    // The exact split key is not documented in the scans; C4 is used here.
-    static constexpr int splitNote = 60;
+    // The EM-25 has one complete divider chain per key (full polyphony).
+    static constexpr int maxVoices = 32;
 
     // Linear block-to-block parameter smoother (A -> B interpolation, no zipper noise).
     struct Sm
@@ -76,8 +98,6 @@ private:
         bool ringRelease = false; // rides the shared WINDS release after the last key went up
         int note = 0;
         uint32_t age = 0;
-        std::array<double, 4> phase {};    // divider phases: 16', 8', 4', 2'
-        std::array<double, 4> baseInc {};
         double strEnv = 0.0;               // per-voice STRINGS/ORGAN attack/decay envelope
         int strStage = strIdle;
     };
@@ -91,31 +111,34 @@ private:
     void resetSynthState();
     int countHeldKeys() const;
 
+    juce::MidiKeyboardState keyboardState;
+    std::atomic<bool> sounding { false };
+
     // TRANSPOSER column (panel fig.5)
     juce::AudioParameterFloat* pTune = nullptr;      // СТРОЙ ±1/4 tone
     juce::AudioParameterFloat* pTime = nullptr;      // ВРЕМЯ — pedal shift ramp speed
     juce::AudioParameterFloat* pInterval = nullptr;  // ИНТЕРВАЛ — pedal shift interval
-    juce::AudioParameterFloat* pPitch = nullptr;     // ТРАНСПОЗЕР slider ±1 octave (fader)
+    juce::AudioParameterFloat* pPitch = nullptr;     // ТРАНСПОЗЕР lever ±1 octave
     juce::AudioParameterBool*  pOctave = nullptr;    // ОКТАВА button (+1 octave)
-    juce::AudioParameterFloat* pVolume = nullptr;    // ГРОМКОСТЬ
+    juce::AudioParameterFloat* pVolume = nullptr;    // ГРОМКОСТЬ (pedal level)
 
     // STRINGS column (shared attack/decay with ORGAN per manual 6.2.2)
     std::array<juce::AudioParameterFloat*, 5> pStrLvl {}; // 16'L, 8'L, 4'L, 8'R, 4'R
     juce::AudioParameterFloat* pStrAttack = nullptr;
     juce::AudioParameterFloat* pStrDecay = nullptr;
-    juce::AudioParameterBool*  pTails = nullptr;     // Кнопка СПАД: overlapping tails on/off
+    juce::AudioParameterBool*  pTails = nullptr;     // СПАД lamp: overlapping tails on/off
 
     // ORGAN column
     std::array<juce::AudioParameterFloat*, 7> pOrgLvl {}; // 16'L, 8'L, 4'L, 2'L, 8'R, 4'R, 2'R
 
-    // SELECTOR column (section enable buttons with LEDs)
+    // SELECTOR column (section enable buttons with lamps)
     juce::AudioParameterBool* pSelStrings = nullptr;
     juce::AudioParameterBool* pSelOrgan = nullptr;
     juce::AudioParameterBool* pSelWinds = nullptr;
 
     // WINDS column (ДУХОВЫЕ, ShemaE)
     std::array<juce::AudioParameterFloat*, 5> pWndLvl {}; // 16'L, 8'L, 4'L, 8'R, 4'R
-    juce::AudioParameterFloat* pVibrato = nullptr;   // ВИБРАТО — LFO depth on the master generator
+    juce::AudioParameterFloat* pVibrato = nullptr;   // ВИБРАТО — depth on the master generator
     juce::AudioParameterFloat* pSpeed = nullptr;     // СКОРОСТЬ — LFO speed
     juce::AudioParameterFloat* pDelay = nullptr;     // ЗАДЕРЖКА — LFO fade-in time
     juce::AudioParameterFloat* pWndAttack = nullptr; // АТАКА
@@ -125,8 +148,19 @@ private:
     juce::AudioParameterFloat* pEnvAmount = nullptr; // ОГИБАЮЩАЯ — envelope -> filter
     juce::AudioParameterFloat* pModAmount = nullptr; // МОДУЛЯТОР — LFO -> filter
     juce::AudioParameterFloat* pCutoff = nullptr;    // СРЕЗ
-    juce::AudioParameterFloat* pAccent = nullptr;    // АКЦЕНТ — formant emphasis at cutoff (resonance)
-    juce::AudioParameterBool*  pWndMono = nullptr;   // filter/env trigger: poly (any key) / mono (all released)
+    juce::AudioParameterFloat* pAccent = nullptr;    // АКЦЕНТ — formant emphasis at cutoff
+    juce::AudioParameterBool*  pWndMono = nullptr;   // filter/env trigger: poly (any key) / mono
+
+    // ---- top-octave generator (ShemaH): ONE oscillator per semitone, running
+    // at the top of the keyboard. Every register of every key is a divider tap
+    // off this bank, which is why the instrument never drifts and why the
+    // footage sliders are true octaves instead of separate oscillators.
+    // The bank sits at the top key of the 49-key board (C6), so the C2 key is
+    // exactly four divider stages below it.
+    static constexpr int kMasterOctaveBase = 84;              // C6..B6 = top octave of the board
+    std::array<double, 12> masterPhase {};                    // one per pitch class, [0,1)
+    std::array<double, 12> masterCycles {};                   // unwrapped cycles, for div-by-2 taps
+    std::array<double, 12> masterInc {};                      // per-sample increment
 
     // ---- voices and shared section state ----
     std::array<Voice, maxVoices> voices {};
@@ -139,10 +173,10 @@ private:
     double lfoPhase = 0.0;   // modulator (LFO), [0,1) turns
     double lfoLevel = 0.0;   // fade-in level gated by the WINDS section / ЗАДЕРЖКА
 
-    double pedalValue = 0.0; // accent pedal (MIDI CC64) ramp toward pedalTarget
+    double pedalValue = 0.0; // pitch-shift pedal ramp toward pedalTarget
     double pedalTarget = 0.0;
 
-    // fixed STRINGS/ORGAN output filter (selector sheet: "filter used in synths 1983-1986")
+    // fixed STRINGS/ORGAN output filter (selector sheet)
     double slpIc1 = 0.0, slpIc2 = 0.0;
     double slpA1 = 0.0, slpA2 = 0.0, slpA3 = 0.0;
 
