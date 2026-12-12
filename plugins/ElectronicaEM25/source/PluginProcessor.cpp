@@ -643,9 +643,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
 
     for (int i = 0; i < numSamples; ++i)
     {
-        while (midiIt != midiEnd && midiIt->samplePosition <= i)
+        while (midiIt != midiEnd && (*midiIt).samplePosition <= i)
         {
-            handleMidiMessage(midiIt->getMessage());
+            handleMidiMessage((*midiIt).getMessage());
             ++midiIt;
         }
 
@@ -860,7 +860,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     // Drain any trailing MIDI events beyond numSamples-1
     while (midiIt != midiEnd)
     {
-        handleMidiMessage(midiIt->getMessage());
+        handleMidiMessage((*midiIt).getMessage());
         ++midiIt;
     }
 }
