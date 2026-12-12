@@ -1,4 +1,5 @@
 #include "BasePluginEditor.h"
+#include "FaderParameter.h"
 #include <algorithm>
 #include <functional>
 
@@ -13,6 +14,8 @@ constexpr int kColumnWidth = 124;
 constexpr int kControlHeight = 96;
 constexpr int kMiniControlWidth = 54;
 constexpr int kMiniControlHeight = 68;
+constexpr int kFaderWidth = 44;
+constexpr int kFaderRowHeight = 88;
 constexpr int kMaxFlatColumns = 4;
 
 const juce::Colour kLabelColour        { 0xFFD9D4C8 };
@@ -24,8 +27,9 @@ const juce::Colour kValueHoverColour   { 0xFFE3A145 };
 class RotarySlider final : public juce::Slider
 {
 public:
-    explicit RotarySlider(std::function<void(const juce::MouseEvent&)> rightClickCallback)
-        : juce::Slider(juce::Slider::RotaryVerticalDrag, juce::Slider::NoTextBox),
+    RotarySlider(juce::Slider::SliderStyle style,
+                 std::function<void(const juce::MouseEvent&)> rightClickCallback)
+        : juce::Slider(style, juce::Slider::NoTextBox),
           onRightClick(std::move(rightClickCallback))
     {
         setMouseDragSensitivity(130);
@@ -67,11 +71,14 @@ public:
     RotaryControl(BasePluginEditor& ownerEditor,
                   juce::AudioProcessorParameter& parameter,
                   const juce::String& displayLabel,
-                  bool compactMode)
+                  bool compactMode,
+                  bool asFader = false)
         : editor(ownerEditor),
           param(parameter),
-          slider([this](const juce::MouseEvent&) { editor.showContextMenuForParameter(param, slider); }),
-          isCompact(compactMode)
+          slider(asFader ? juce::Slider::LinearVertical : juce::Slider::RotaryVerticalDrag,
+                 [this](const juce::MouseEvent&) { editor.showContextMenuForParameter(param, slider); }),
+          isCompact(compactMode),
+          isFader(asFader)
     {
         nameLabel.setText(displayLabel.toUpperCase(), juce::dontSendNotification);
         nameLabel.setJustificationType(juce::Justification::centred);
@@ -141,8 +148,16 @@ public:
         const int labelH = isCompact ? 13 : 16;
         nameLabel.setBounds(area.removeFromTop(labelH));
         valueLabel.setBounds(area.removeFromBottom(labelH));
-        const int knobSide = juce::jmin(area.getWidth(), area.getHeight());
-        slider.setBounds(area.withSizeKeepingCentre(knobSide, knobSide));
+        if (isFader)
+        {
+            const int faderWidth = juce::jmin(area.getWidth(), 40);
+            slider.setBounds(area.withSizeKeepingCentre(faderWidth, area.getHeight()));
+        }
+        else
+        {
+            const int knobSide = juce::jmin(area.getWidth(), area.getHeight());
+            slider.setBounds(area.withSizeKeepingCentre(knobSide, knobSide));
+        }
     }
 
     void syncIfDirty()
@@ -194,6 +209,7 @@ private:
     juce::Label valueLabel;
     std::atomic<bool> dirty { false };
     bool isCompact = false;
+    bool isFader = false;
     bool isDragging = false;
     bool isHovered = false;
 
@@ -257,7 +273,8 @@ void BasePluginEditor::buildControls()
                         row.isCompactRow = false;
                         row.rowHeight = kControlHeight;
                         const auto label = stripSectionPrefix(param->getName(128), section.title);
-                        auto ctrl = std::make_unique<RotaryControl>(*this, *param, label, false);
+                        const bool asFader = dynamic_cast<FaderParameter*>(param) != nullptr;
+                        auto ctrl = std::make_unique<RotaryControl>(*this, *param, label, false, asFader);
                         addAndMakeVisible(*ctrl);
                         row.controls.push_back(std::move(ctrl));
                         sectionHeight += row.rowHeight;
@@ -269,12 +286,15 @@ void BasePluginEditor::buildControls()
                     ControlRow row;
                     row.isCompactRow = true;
                     row.rowHeight = kMiniControlHeight;
+                    bool anyFader = false;
                     for (auto* subParam : subGroup->getParameters(true))
                     {
                         if (subParam->isAutomatable())
                         {
                             const auto label = stripSectionPrefix(subParam->getName(128), section.title);
-                            auto ctrl = std::make_unique<RotaryControl>(*this, *subParam, label, true);
+                            const bool asFader = dynamic_cast<FaderParameter*>(subParam) != nullptr;
+                            anyFader = anyFader || asFader;
+                            auto ctrl = std::make_unique<RotaryControl>(*this, *subParam, label, true, asFader);
                             addAndMakeVisible(*ctrl);
                             row.controls.push_back(std::move(ctrl));
                         }
@@ -282,7 +302,10 @@ void BasePluginEditor::buildControls()
 
                     if (!row.controls.empty())
                     {
-                        const int neededWidth = static_cast<int>(row.controls.size()) * kMiniControlWidth + 12;
+                        const int slotWidth = anyFader ? kFaderWidth : kMiniControlWidth;
+                        if (anyFader)
+                            row.rowHeight = kFaderRowHeight;
+                        const int neededWidth = static_cast<int>(row.controls.size()) * slotWidth + 12;
                         section.width = std::max(section.width, neededWidth);
                         sectionHeight += row.rowHeight;
                         section.rows.push_back(std::move(row));
