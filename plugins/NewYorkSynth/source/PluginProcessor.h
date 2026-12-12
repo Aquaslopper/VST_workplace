@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <cstdint>
+#include <vector>
 
 class PluginProcessor final : public juce::AudioProcessor
 {
@@ -38,7 +39,7 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
 private:
-    static constexpr int maxVoices = 8;
+    static constexpr int maxVoices = 6;
     static constexpr int numOscs = 3;
 
     // Ohmicide-style per-oscillator distortion strip: each mode is a distinct circuit model
@@ -73,6 +74,29 @@ private:
         double holdCounter = 0.0;
         double rattlePhase = 0.0;
 
+        // Sample-rate / drive-dependent circuit constants cached so process() never
+        // recomputes exp/tan of constants on every call (audio-thread CPU saver).
+        double ksr = -1.0;
+        double kdEff = -1.0;
+        double cPreR = 0.0;
+        double cSagAtt = 0.0;
+        double cSagRel = 0.0;
+        double cDcR = 0.0;
+        double cTubeMillerC = 0.0;
+        double cTubeChg = 0.0;
+        double cTubeRel = 0.0;
+        double cTubeC2R = 0.0;
+        double cTapePreC = 0.0;
+        double cTapeBumpG = 0.0;
+        double cAmpHpR = 0.0;
+        double cAmpLowC = 0.0;
+        double cAmpMidC = 0.0;
+        double cAmpTanG = 0.0;
+        double cAmpCabC = 0.0;
+        double cAmpCabMidC = 0.0;
+
+        void updateConstants(double sampleRate, double dEff) noexcept;
+
         void reset() noexcept
         {
             dcX1 = 0.0;
@@ -100,6 +124,8 @@ private:
             holdSample = 0.0;
             holdCounter = 0.0;
             rattlePhase = 0.0;
+            ksr = -1.0;
+            kdEff = -1.0;
         }
 
         double process(double x, int type, double drive, double sat, double bias, double sampleRate) noexcept;
@@ -116,6 +142,12 @@ private:
         double slewMax = 0.0;
         bool flip = false;
 
+        // Sample-rate-dependent constants, computed once per block in prepare()
+        double cRelease = 0.0;
+        double cFastest = 0.0;
+        double cMewiness = 0.0;
+
+        void prepare(double sampleRate) noexcept;
         void reset() noexcept
         {
             muSpeedA = 1000.0;
@@ -142,7 +174,7 @@ private:
             ic2eq = 0.0;
         }
 
-        void process(double v0, double cutoffHz, double resNorm, double drive, double clipDrive, double sampleRate,
+        void process(double v0, double g, double resNorm, double drive, double clipDrive,
                      double& lpOut, double& bpOut, double& hpOut) noexcept;
     };
 
@@ -160,8 +192,18 @@ private:
         double currentFreqHz = 261.63;
         double panPos = 0.0;
 
+        // Cached transcendentals, recomputed only when their inputs change
+        double kfFreq = -1.0;
+        double kfTrk = -1.0;
+        double kfVal = 1.0;
+        double svfFC = -1.0;
+        double svfG = 0.0;
+        double cutX = 0.0;
+        double cutPowVal = 1.0;
+        bool cutPowValid = false;
+
         std::array<double, numOscs> phases {};
-        std::array<std::array<double, 6>, numOscs> superPhases {};
+        std::array<std::array<double, 2>, numOscs> superPhases {};
         std::array<DistStage, numOscs> oscDist {};
         std::array<DistStage, numOscs> oscDistR {};
 
@@ -185,9 +227,13 @@ private:
             envReleaseStart = 0.0;
             envReleasePos = 0.0;
             phases.fill(0.0);
-            static constexpr std::array<double, 6> kInitSuperPhases { 0.13, 0.29, 0.41, 0.59, 0.73, 0.89 };
+            static constexpr std::array<double, 2> kInitSuperPhases { 0.13, 0.29 };
             for (auto& sp : superPhases)
                 sp = kInitSuperPhases;
+            kfFreq = -1.0;
+            kfTrk = -1.0;
+            svfFC = -1.0;
+            cutPowValid = false;
             for (auto& d : oscDist)
                 d.reset();
             for (auto& d : oscDistR)
@@ -273,8 +319,15 @@ private:
     std::array<double, 2> nyMidState {};
     std::array<double, 2> nyHighState {};
     double limiterGrDb = 0.0;
-    std::array<double, 8192> spreadBufM {};
+    std::vector<double> spreadBufM; // power-of-two, sized to the sample rate in resetSynthState
+    size_t spreadMask = 0;
     size_t spreadWriteIdx = 0;
+
+    // SuperSaw stereo gain table + normalizer (depend on Spread alone)
+    double superCachedSpread = -1.0;
+    std::array<double, 2> superGL {};
+    std::array<double, 2> superGR {};
+    double superNorm = 1.0;
 
     double currentSampleRate = 44100.0;
     std::array<double, numOscs> oscLevelA { 0.85, 0.60, 0.55 };
