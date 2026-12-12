@@ -293,6 +293,165 @@ void HardwareLookAndFeel::drawRotarySlider(juce::Graphics& g,
     g.strokePath(pointer, juce::PathStrokeType(pointerWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
+void HardwareLookAndFeel::drawLinearSlider(juce::Graphics& g,
+                                           int x, int y, int width, int height,
+                                           float sliderPos,
+                                           float minSliderPos,
+                                           float maxSliderPos,
+                                           const juce::Slider::SliderStyle style,
+                                           juce::Slider& slider)
+{
+    const bool vertical = style == juce::Slider::LinearVertical;
+    const bool horizontal = style == juce::Slider::LinearHorizontal;
+
+    if (!vertical && !horizontal)
+    {
+        juce::LookAndFeel_V2::drawLinearSlider(g, x, y, width, height,
+                                               sliderPos, minSliderPos, maxSliderPos, style, slider);
+        return;
+    }
+
+    const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
+                                               static_cast<float>(width), static_cast<float>(height));
+    const bool hover = slider.isMouseOverOrDragging();
+
+    // Same tick logic as the rotary dial: discrete steps vs continuous scale.
+    int numTicks = 11;
+    bool isDiscrete = false;
+    const double interval = slider.getInterval();
+    const double span = slider.getMaximum() - slider.getMinimum();
+    if (interval > 0.0 && span > 0.0)
+    {
+        const int steps = juce::roundToInt(span / interval) + 1;
+        if (steps >= 2 && steps <= 24)
+        {
+            numTicks = steps;
+            isDiscrete = true;
+        }
+    }
+
+    constexpr float tickZone = 9.0f;
+    constexpr float grooveThickness = 8.0f;
+    constexpr float capThickness = 16.0f;
+    constexpr float capLength = 22.0f;
+
+    juce::Rectangle<float> groove;
+    juce::Rectangle<float> tickArea;
+    float prop = 0.0f;
+
+    if (vertical)
+    {
+        tickArea = bounds.withTrimmedLeft(tickZone);
+        const float travel = tickArea.getHeight() - 12.0f;
+        groove = juce::Rectangle<float>(tickArea.getCentreX() - grooveThickness * 0.5f,
+                                        tickArea.getY() + 6.0f,
+                                        grooveThickness, juce::jmax(travel, 1.0f));
+        prop = (groove.getBottom() - sliderPos) / groove.getHeight();
+    }
+    else
+    {
+        tickArea = bounds.withTrimmedBottom(tickZone);
+        const float travel = tickArea.getWidth() - 12.0f;
+        groove = juce::Rectangle<float>(tickArea.getX() + 6.0f,
+                                        tickArea.getCentreY() - grooveThickness * 0.5f,
+                                        juce::jmax(travel, 1.0f), grooveThickness);
+        prop = (sliderPos - groove.getX()) / groove.getWidth();
+    }
+    prop = juce::jlimit(0.0f, 1.0f, prop);
+
+    // 1. Scale ticks along the groove (same active/inactive/amber language as the dial)
+    for (int i = 0; i < numTicks; ++i)
+    {
+        const float t = (numTicks > 1) ? static_cast<float>(i) / static_cast<float>(numTicks - 1) : 0.0f;
+        const bool isEndpoint = (i == 0 || i == numTicks - 1);
+        const float len = isEndpoint ? 7.0f : 5.0f;
+        const bool isActive = isDiscrete
+            ? (std::abs(t - prop) < (0.5f / static_cast<float>(numTicks)))
+            : (t <= prop + 0.001f);
+
+        if (isActive && isDiscrete)
+            g.setColour(kAccentAmber);
+        else if (isActive)
+            g.setColour(kTextPrimary.withAlpha(0.85f));
+        else
+            g.setColour(kTextMuted.withAlpha(0.55f));
+
+        if (vertical)
+        {
+            const float ty = groove.getBottom() - t * groove.getHeight();
+            const float tx = bounds.getX() + 1.0f;
+            g.drawLine(tx, ty, tx + len, ty, isEndpoint ? 1.4f : 1.1f);
+        }
+        else
+        {
+            const float tx = groove.getX() + t * groove.getWidth();
+            const float ty = bounds.getBottom() - 1.0f;
+            g.drawLine(tx, ty, tx, ty - len, isEndpoint ? 1.4f : 1.1f);
+        }
+    }
+
+    // 2. Recessed groove
+    g.setColour(kGrooveDark);
+    g.fillRoundedRectangle(groove, 3.0f);
+    g.setColour(kGrooveLight.withAlpha(0.35f));
+    g.drawRoundedRectangle(groove, 3.0f, 1.0f);
+
+    // 3. Bakelite cap — same materials as the rotary knob: shadow, brushed
+    //    gradient, rim highlight, ivory marker.
+    juce::Rectangle<float> cap;
+    if (vertical)
+    {
+        // JUCE spans sliderPos over the whole rect; keep the cap inside the groove.
+        const float centreY = juce::jlimit(groove.getY() + capLength * 0.5f,
+                                           groove.getBottom() - capLength * 0.5f,
+                                           sliderPos);
+        cap = juce::Rectangle<float>(groove.getCentreX() - capThickness * 0.5f,
+                                     centreY - capLength * 0.5f,
+                                     capThickness, capLength);
+    }
+    else
+    {
+        const float centreX = juce::jlimit(groove.getX() + capLength * 0.5f,
+                                           groove.getRight() - capLength * 0.5f,
+                                           sliderPos);
+        cap = juce::Rectangle<float>(centreX - capLength * 0.5f,
+                                     groove.getCentreY() - capThickness * 0.5f,
+                                     capLength, capThickness);
+    }
+
+    g.setColour(juce::Colours::black.withAlpha(0.35f));
+    g.fillRoundedRectangle(cap.translated(0.0f, 2.0f), 3.5f);
+
+    juce::ColourGradient capGrad(juce::Colour(0xFF474540),
+                                 cap.getX(), cap.getY(),
+                                 juce::Colour(0xFF1E1D1A),
+                                 cap.getRight(), cap.getBottom(), false);
+    g.setGradientFill(capGrad);
+    g.fillRoundedRectangle(cap, 3.5f);
+
+    g.setColour(hover ? kAccentAmber.withAlpha(0.75f)
+                      : juce::Colour(0xFF6B685F).withAlpha(0.48f));
+    g.drawRoundedRectangle(cap, 3.5f, 1.0f);
+
+    // 4. Ivory position marker with drop line, matching the dial pointer
+    if (vertical)
+    {
+        const float my = cap.getCentreY();
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.drawLine(cap.getX() + 3.0f, my + 0.8f, cap.getRight() - 3.0f, my + 0.8f, 2.2f);
+        g.setColour(kTextPrimary);
+        g.drawLine(cap.getX() + 3.0f, my, cap.getRight() - 3.0f, my, 1.8f);
+    }
+    else
+    {
+        const float mx = cap.getCentreX();
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.drawLine(mx + 0.8f, cap.getY() + 3.0f, mx + 0.8f, cap.getBottom() - 3.0f, 2.2f);
+        g.setColour(kTextPrimary);
+        g.drawLine(mx, cap.getY() + 3.0f, mx, cap.getBottom() - 3.0f, 1.8f);
+    }
+}
+
 juce::Font HardwareLookAndFeel::getPopupMenuFont()
 {
     return makeRegularFont(13.0f);
