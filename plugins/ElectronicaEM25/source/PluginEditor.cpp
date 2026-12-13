@@ -214,7 +214,7 @@ PluginEditor::PluginEditor(PluginProcessor& p)
     addAndMakeVisible(keyboard);
 
     // Default size (matches blueprint proportions: wide panel + keyboard)
-    setSize(1180, 640);
+    setSize(1060, 580);
     startTimerHz(15);
 }
 
@@ -418,8 +418,8 @@ void PluginEditor::buildControls()
     addButton("trn_octave", "OCT");
     addSlider("trn_transposer", "TRANSPOSE", true);
 
-    // Decorative power (no DSP param)
-    addDecorativeButton("POWER");
+    // POWER
+    addButton("pwr_on", "POWER");
 
     // Font setup
     for (auto& s : sliders)
@@ -479,52 +479,50 @@ void PluginEditor::layoutButton(ButtonControl& c, juce::Rectangle<int> area)
     c.nameLabel.setVisible(true);
 }
 
+
 void PluginEditor::resized()
 {
     auto bounds = getLocalBounds();
 
     // Header is painted in paint() (42px)
     bounds.removeFromTop(42);
-    bounds.reduce(10, 8);
+    bounds.reduce(8, 6);
 
     // Top panel
-    auto top = bounds.removeFromTop(juce::jmax(220, (int)(bounds.getHeight() * 0.46f)));
+    auto top = bounds.removeFromTop(juce::jmax(210, (int)(bounds.getHeight() * 0.48f)));
 
     // Name strip
-    nameStripArea = juce::Rectangle<int>(top.getX(), top.getBottom() + 2, top.getWidth(), 28);
+    nameStripArea = juce::Rectangle<int>(top.getX(), top.getBottom() + 2, top.getWidth(), 26);
     auto bottom = bounds;
     bottom.setY(nameStripArea.getBottom() + 4);
 
     // ---- Top sections (left to right: POWER | STRINGS | ORGAN | SELECTOR | BRASS) ----
     auto topRow = top;
-    powerArea    = topRow.removeFromLeft(70);
-    topRow.removeFromLeft(4);
-    stringsArea  = topRow.removeFromLeft(juce::jmax(240, (int)(topRow.getWidth() * 0.24f)));
-    topRow.removeFromLeft(4);
-    organArea    = topRow.removeFromLeft(juce::jmax(220, (int)(topRow.getWidth() * 0.24f)));
-    topRow.removeFromLeft(4);
-    selectorArea = topRow.removeFromLeft(90);
-    topRow.removeFromLeft(4);
+    powerArea    = topRow.removeFromLeft(58);
+    topRow.removeFromLeft(3);
+    stringsArea  = topRow.removeFromLeft(juce::jmax(220, (int)(topRow.getWidth() * 0.23f)));
+    topRow.removeFromLeft(3);
+    organArea    = topRow.removeFromLeft(juce::jmax(200, (int)(topRow.getWidth() * 0.22f)));
+    topRow.removeFromLeft(3);
+    selectorArea = topRow.removeFromLeft(78);
+    topRow.removeFromLeft(3);
     brassArea    = topRow; // rest
 
     // ---- POWER ----
     {
-        auto r = powerArea.reduced(6, 6);
-        r.removeFromTop(18);
-        // decorative power "button"
-        for (auto& b : buttons)
+        auto r = powerArea.reduced(4, 6);
+        r.removeFromTop(20);
+        if (auto* b = findButton("pwr_on"))
         {
-            if (b->isPower)
-            {
-                auto area = r.withSizeKeepingCentre(40, 60).translated(0, 10);
-                layoutButton(*b, area);
-            }
+            auto area = r.withSizeKeepingCentre(40, 64).translated(0, 16);
+            layoutButton(*b, area);
+            b->nameLabel.setText("NET", juce::dontSendNotification); // СЕТЬ
         }
     }
 
     // ---- STRINGS ----
     {
-        auto r = stringsArea.reduced(6, 6);
+        auto r = stringsArea.reduced(4, 6);
         r.removeFromTop(20); // title
         // 8 columns: ATK, DEC, SPAD, 16L, 8L, 4L, 8R, 4R
         const int n = 8;
@@ -535,8 +533,7 @@ void PluginEditor::resized()
         if (auto* s = findSlider("str_decay"))  layoutSlider(*s, col(1), false);
         if (auto* b = findButton("str_tails"))
         {
-            // button in col(2) upper portion
-            auto bArea = col(2).withTrimmedBottom(col(2).getHeight() / 2);
+            auto bArea = col(2).withTrimmedBottom(col(2).getHeight() / 2).reduced(0, 4);
             layoutButton(*b, bArea);
             b->nameLabel.setText("SPAD", juce::dontSendNotification);
         }
@@ -550,7 +547,7 @@ void PluginEditor::resized()
 
     // ---- ORGAN ----
     {
-        auto r = organArea.reduced(6, 6);
+        auto r = organArea.reduced(4, 6);
         r.removeFromTop(20);
         const int n = 7;
         const int colW = r.getWidth() / n;
@@ -567,17 +564,17 @@ void PluginEditor::resized()
 
     // ---- SELECTOR (order as on panel: organ, string, brass) ----
     {
-        auto r = selectorArea.reduced(6, 6);
+        auto r = selectorArea.reduced(4, 6);
         r.removeFromTop(20);
         const int rowH = r.getHeight() / 3;
-        if (auto* b = findButton("sel_organ"))   { layoutButton(*b, r.removeFromTop(rowH).reduced(0, 4)); b->nameLabel.setText("ORGAN", juce::dontSendNotification); }
-        if (auto* b = findButton("sel_strings")) { layoutButton(*b, r.removeFromTop(rowH).reduced(0, 4)); b->nameLabel.setText("STRING", juce::dontSendNotification); }
-        if (auto* b = findButton("sel_winds"))   { layoutButton(*b, r.removeFromTop(rowH).reduced(0, 4)); b->nameLabel.setText("BRASS", juce::dontSendNotification); }
+        if (auto* b = findButton("sel_organ"))   { layoutButton(*b, r.removeFromTop(rowH).reduced(2, 4)); b->nameLabel.setText("ORGAN", juce::dontSendNotification); }
+        if (auto* b = findButton("sel_strings")) { layoutButton(*b, r.removeFromTop(rowH).reduced(2, 4)); b->nameLabel.setText("STRING", juce::dontSendNotification); }
+        if (auto* b = findButton("sel_winds"))   { layoutButton(*b, r.removeFromTop(rowH).reduced(2, 4)); b->nameLabel.setText("BRASS", juce::dontSendNotification); }
     }
 
     // ---- BRASS / WINDS ----
     {
-        auto r = brassArea.reduced(6, 6);
+        auto r = brassArea.reduced(4, 6);
         r.removeFromTop(20);
         // 17 items: VIB, 16L,8L,4L,8R,4R, SPD,DLY, A,D,S,R, MONO, ENV,MOD,CUT,ACC
         const int n = 17;
@@ -601,7 +598,7 @@ void PluginEditor::resized()
 
         if (auto* b = findButton("wnd_mono"))
         {
-            auto bArea = col(12).withTrimmedBottom(col(12).getHeight() / 2);
+            auto bArea = col(12).withTrimmedBottom(col(12).getHeight() / 2).reduced(0, 4);
             layoutButton(*b, bArea);
             b->nameLabel.setText("MONO", juce::dontSendNotification);
         }
@@ -613,7 +610,7 @@ void PluginEditor::resized()
     }
 
     // ---- Bottom: TRANSPOSER | KEYBOARD ----
-    transposerArea = bottom.removeFromLeft(juce::jmax(320, (int)(bottom.getWidth() * 0.30f)));
+    transposerArea = bottom.removeFromLeft(juce::jmax(280, (int)(bottom.getWidth() * 0.30f)));
     bottom.removeFromLeft(6);
     keyboardArea = bottom;
 
@@ -623,7 +620,7 @@ void PluginEditor::resized()
         r.removeFromTop(18); // title
 
         // Top knobs row: TUNE, TIME, INTERVAL, VOLUME
-        auto knobsRow = r.removeFromTop(juce::jmax(90, (int)(r.getHeight() * 0.55f)));
+        auto knobsRow = r.removeFromTop(juce::jmax(90, (int)(r.getHeight() * 0.56f)));
         const int kw = knobsRow.getWidth() / 4;
         auto kcol = [&](int i) { return juce::Rectangle<int>(knobsRow.getX() + i * kw, knobsRow.getY(), kw, knobsRow.getHeight()); };
 
@@ -636,10 +633,10 @@ void PluginEditor::resized()
 
         // Bottom row: OCT button + horizontal transposer slider
         auto bottomRow = r;
-        auto octArea = bottomRow.removeFromLeft(70);
+        auto octArea = bottomRow.removeFromLeft(64);
         if (auto* b = findButton("trn_octave"))
         {
-            layoutButton(*b, octArea.reduced(4, 2));
+            layoutButton(*b, octArea.reduced(2, 0));
             b->nameLabel.setText("OCT", juce::dontSendNotification);
         }
 
@@ -654,7 +651,6 @@ void PluginEditor::resized()
     // ---- KEYBOARD ----
     keyboard.setBounds(keyboardArea.reduced(4, 4));
 }
-
 void PluginEditor::drawSectionBox(juce::Graphics& g, juce::Rectangle<int> bounds,
                                   const juce::String& title, const juce::Colour& accent)
 {
@@ -688,53 +684,70 @@ void PluginEditor::paint(juce::Graphics& g)
     lookAndFeel.drawHeaderBar(g, juce::Rectangle<int>(0, 0, getWidth(), 42), "ELECTRONICA EM-25");
 
     // Section boxes (fine colored lines, as requested)
-    drawSectionBox(g, powerArea,    "POWER",    kSelectorAccent);
-    drawSectionBox(g, stringsArea,  "STRINGS",  kStringsAccent);
-    drawSectionBox(g, organArea,    "ORGAN",    kOrganAccent);
-    drawSectionBox(g, selectorArea, "SELECTOR", kSelectorAccent);
-    drawSectionBox(g, brassArea,    "BRASS",    kBrassAccent);
-    drawSectionBox(g, transposerArea, "TRANSPOSER", kTransAccent);
+    drawSectionBox(g, powerArea,    "СЕТЬ",      kSelectorAccent);
+    drawSectionBox(g, stringsArea,  "СТРИНГС",  kStringsAccent);
+    drawSectionBox(g, organArea,    "ОРГАН",    kOrganAccent);
+    drawSectionBox(g, selectorArea, "СЕЛЕКТОР", kSelectorAccent);
+    drawSectionBox(g, brassArea,    "ДУХОВЫЕ",  kBrassAccent);
+    drawSectionBox(g, transposerArea, "ТРАНСПОЗЕР", kTransAccent);
 
-    // Sub-labels for register groups
-    g.setFont(lookAndFeel.makeRegularFont(9.0f));
-    g.setColour(kTextMuted.withAlpha(0.85f));
-
-    // STRINGS: "16' 8' 4'" left group and "8' 4'" right group
+    // Group separator lines + labels
+    auto drawVLine = [&](juce::Rectangle<int> area, int colIndex, int colCount, juce::Colour c)
     {
-        auto r = stringsArea.reduced(6, 6);
+        auto r = area.reduced(4, 6);
+        r.removeFromTop(20);
+        const int colW = r.getWidth() / colCount;
+        const int x = r.getX() + colIndex * colW;
+        g.setColour(c.withAlpha(0.35f));
+        g.drawVerticalLine(x, (float)r.getY() + 4.0f, (float)r.getBottom() - 6.0f);
+    };
+
+    g.setFont(lookAndFeel.makeRegularFont(9.0f));
+
+    // STRINGS: [ATK DEC SPAD] | [16 8 4 L] | [8 4 R]
+    {
+        auto r = stringsArea.reduced(4, 6);
         r.removeFromTop(20);
         const int colW = r.getWidth() / 8;
         auto labelArea = [&](int start, int count) {
             return juce::Rectangle<int>(r.getX() + start * colW, r.getBottom() - 14, colW * count, 14);
         };
-        // Small group labels at bottom
-        g.setColour(kStringsAccent.withAlpha(0.55f));
+        drawVLine(stringsArea, 3, 8, kStringsAccent);
+        drawVLine(stringsArea, 6, 8, kStringsAccent);
+        g.setColour(kStringsAccent.withAlpha(0.60f));
         g.drawText("L", labelArea(3, 3), juce::Justification::centred, false);
         g.drawText("R", labelArea(6, 2), juce::Justification::centred, false);
     }
 
-    // ORGAN groups
+    // ORGAN: [16 8 4 2 L] | [8 4 2 R]
     {
-        auto r = organArea.reduced(6, 6);
+        auto r = organArea.reduced(4, 6);
         r.removeFromTop(20);
         const int colW = r.getWidth() / 7;
         auto labelArea = [&](int start, int count) {
             return juce::Rectangle<int>(r.getX() + start * colW, r.getBottom() - 14, colW * count, 14);
         };
-        g.setColour(kOrganAccent.withAlpha(0.55f));
+        drawVLine(organArea, 4, 7, kOrganAccent);
+        g.setColour(kOrganAccent.withAlpha(0.60f));
         g.drawText("L", labelArea(0, 4), juce::Justification::centred, false);
         g.drawText("R", labelArea(4, 3), juce::Justification::centred, false);
     }
 
-    // BRASS groups
+    // BRASS: [VIB] | [16 8 4 L | 8 4 R] | [SPD DLY] | [A D S R] | [MONO] | [ENV MOD CUT ACC]
     {
-        auto r = brassArea.reduced(6, 6);
+        auto r = brassArea.reduced(4, 6);
         r.removeFromTop(20);
         const int colW = r.getWidth() / 17;
         auto labelArea = [&](int start, int count) {
             return juce::Rectangle<int>(r.getX() + start * colW, r.getBottom() - 14, colW * count, 14);
         };
-        g.setColour(kBrassAccent.withAlpha(0.55f));
+        drawVLine(brassArea, 1, 17, kBrassAccent);
+        drawVLine(brassArea, 4, 17, kBrassAccent);
+        drawVLine(brassArea, 6, 17, kBrassAccent);
+        drawVLine(brassArea, 8, 17, kBrassAccent);
+        drawVLine(brassArea, 12, 17, kBrassAccent);
+        drawVLine(brassArea, 13, 17, kBrassAccent);
+        g.setColour(kBrassAccent.withAlpha(0.60f));
         g.drawText("L", labelArea(1, 3), juce::Justification::centred, false);
         g.drawText("R", labelArea(4, 2), juce::Justification::centred, false);
         g.drawText("LFO", labelArea(6, 2), juce::Justification::centred, false);

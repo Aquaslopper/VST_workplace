@@ -163,6 +163,17 @@ PluginProcessor::PluginProcessor()
     const auto semiRange    = juce::NormalisableRange<float>(-12.0f, 12.0f, 0.0f);
     const auto transTimeRange = juce::NormalisableRange<float>(0.005f, 2.0f, 0.0f, 0.30f);
 
+    // ---- POWER ----
+    {
+        auto group = std::make_unique<juce::AudioProcessorParameterGroup>(
+            "power", "Power", "|");
+        auto on = std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID("pwr_on", 1), "Power", true);
+        pPower = on.get();
+        group->addChild(std::move(on));
+        addParameterGroup(std::move(group));
+    }
+
     // ---- TRANSPOSER (рис.5)
     {
         auto group = std::make_unique<juce::AudioProcessorParameterGroup>(
@@ -514,10 +525,12 @@ void PluginProcessor::startVoice(int note)
 
     heldCount = countHeldKeys();
 
-    // WINDS envelope trigger: mono => only when no keys were held before this press.
-    // Multi/poly trigger => on every key press.
-    const bool monoTrigger = pWndMono->get();
-    if ((!monoTrigger) || previouslyHeld == 0)
+    // WINDS envelope trigger (only when WINDS section is enabled):
+    // mono => only when no keys were held before this press.
+    // multi => on every key press.
+    const bool windsEnabled = (pSelWinds != nullptr && pSelWinds->get());
+    const bool monoTrigger = (pWndMono != nullptr && pWndMono->get());
+    if (windsEnabled && ((!monoTrigger) || previouslyHeld == 0))
     {
         windsStage = WndStage::attack;
         lfoLevel = 0.0; // ЗАДЕРЖКА (LFO fade-in) restarts on trigger
@@ -772,7 +785,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         lfoPhase += speedSm.cur * invSr;
         lfoPhase -= std::floor(lfoPhase);
         const double lfoSin = std::sin(lfoPhase * kTwoPi);
-        const double lfoTarget = 1.0; // delay = fade-in to full LFO level
+        const bool windsOn = (pSelWinds != nullptr && pSelWinds->get());
+        const double lfoTarget = (windsOn && (heldCount > 0 || windsEnv > 0.0001)) ? 1.0 : 0.0;
         lfoLevel += juce::jlimit(-lfoRamp, lfoRamp, lfoTarget - lfoLevel);
         lfoLevel = sanitize(lfoLevel);
         const double lfoOut = lfoSin * lfoLevel;
@@ -1052,8 +1066,9 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         double outSampleL = dryMix * kChorusDry + wetL * kChorusWet;
         double outSampleR = dryMix * kChorusDry + wetR * kChorusWet;
 
-        // ---- Master volume (ГРОМКОСТЬ) and safety limiting.
-        const double vol = juce::jlimit(0.0, 1.0, volumeSm.cur);
+        // ---- Master volume (ГРОМКОСТЬ) and power (СЕТЬ).
+        const double power = (pPower != nullptr && pPower->get()) ? 1.0 : 0.0;
+        const double vol = juce::jlimit(0.0, 1.0, volumeSm.cur) * power;
         outSampleL *= vol;
         outSampleR *= vol;
 

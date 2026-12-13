@@ -102,6 +102,9 @@ private:
 
     juce::MidiKeyboardState keyboardState;
 
+    // POWER (СЕТЬ)
+    juce::AudioParameterBool*  pPower = nullptr;
+
     // TRANSPOSER (рис.5)
     juce::AudioParameterFloat* pTune = nullptr;       // СТРОЙ
     juce::AudioParameterFloat* pTime = nullptr;       // ВРЕМЯ
