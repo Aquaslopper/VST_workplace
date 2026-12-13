@@ -10,10 +10,6 @@
 #include <stdlib.h>
 #include <math.h>
 
-/* Action-triggered chorus, bass shelf/compression, and space reverb on match music.
-   Driven by a smooth, hard-limited synergy curve via audio_set_reverb(amount):
-   starts subtle on the first capture, blooms on stacked captures, and ducks its
-   tail under the dry music so it never smears or spikes. */
 #define CHORUS_HISTORY 2048
 #define REVERB_COMB_COUNT 8
 #define REVERB_COMB_MAX   4096
@@ -64,8 +60,7 @@ static int s_chorus_index;
 #error Audio controls require lock-free unsigned int atomics
 #endif
 
-/* C99 builds: lock-free, one-word snapshots between UI and audio threads.
-   Never allocate, lock, or read GameSettings from the real-time callback. */
+
 static unsigned int s_reverb_target;
 static unsigned int s_effect_settings = 500u << 20;
 static unsigned int s_reset_epoch;
@@ -111,7 +106,7 @@ static float card_sfx_volume(float master_volume) {
     return clamp_range(volume, 0.0f, 1.0f);
 }
 
-/* 2nd-order Butterworth High-Pass (300 Hz, 12 dB/oct, sr = 44100 Hz) */
+/* 2nd-order Butterworth High-Pass */
 static float biquad_hp300(BiquadState *s, float x) {
     const float b0 =  0.9800525f, b1 = -1.9601050f, b2 = 0.9800525f;
     const float a1 = -1.9597070f, a2 =  0.9605029f;
@@ -121,7 +116,7 @@ static float biquad_hp300(BiquadState *s, float x) {
     return y;
 }
 
-/* 2nd-order Butterworth Low-Pass (5 kHz, 12 dB/oct, sr = 44100 Hz) */
+/* 2nd-order Butterworth Low-Pass */
 static float biquad_lp5000(BiquadState *s, float x) {
     const float b0 =  0.0831599f, b1 = 0.1663197f, b2 = 0.0831599f;
     const float a1 = -1.0351712f, a2 = 0.3678107f;
@@ -131,8 +126,7 @@ static float biquad_lp5000(BiquadState *s, float x) {
     return y;
 }
 
-/* RBJ low shelf: +10 dB, 140 Hz, S=1, nominal 44.1 kHz. See docs/reference/audio-dsp.md.
-   The callback is in DEVICE frames, not the MP3's sample rate (Raylib 5.5). */
+/* RBJ low shelf: +10 dB, 140 Hz, S=1, nominal 44.1 kHz. */
 static float bass_shelf10(BiquadState *s, float x) {
     float y = 1.00826505f*x - 1.97860751f*s->x1 + 0.97104258f*s->x2
             + 1.97884687f*s->y1 - 0.97906827f*s->y2;
@@ -184,9 +178,9 @@ static void music_reverb_processor_impl(void *music_buffer, void *sfx_buffer, un
         }
         float chorus = s_effect_cur[0], bass = s_effect_cur[1], room = s_effect_cur[2];
         float bass_amount = bass * rev;
-        float shelf_mix = (powf(10, bass_amount) - 1) / 2.16227766f; /* 0..20 dB before compression. */
-        /* Parallel bass: compress ONLY the added shelf component. The original
-           music never passes through this gain reduction, so kicks cannot duck vocals. */
+        float shelf_mix = (powf(10, bass_amount) - 1) / 2.16227766f; 
+       
+       /* Parallel bass: compress ONLY the added shelf component. */
         float added_l = (bass_shelf10(&s_bass_l, dry_l) - dry_l) * shelf_mix;
         float added_r = (bass_shelf10(&s_bass_r, dry_r) - dry_r) * shelf_mix;
         float bass_peak = fmaxf(fabsf(added_l), fabsf(added_r));
@@ -197,15 +191,14 @@ static void music_reverb_processor_impl(void *music_buffer, void *sfx_buffer, un
             dry_r += added_r * bass_gain;
         }
 
-        /* 1. Sidechain detector on dry music (3 ms attack = 0.00753, 80 ms release = 0.000283) */
+        /* 1. Sidechain detector on dry music */
         float dry_abs = 0.5f * ((dry_l < 0.0f ? -dry_l : dry_l) + (dry_r < 0.0f ? -dry_r : dry_r));
         float sc_rate = (dry_abs > s_sc_env) ? 0.011274f : 0.000113f;
         s_sc_env += (dry_abs - s_sc_env) * sc_rate;
         float sc_over = (s_sc_env > 0.08f) ? (s_sc_env - 0.08f) : 0.0f;
         float sc_dim = 1.0f / (1.0f + 2.2f * sc_over);
 
-        /* Room dimensions depend on the saved slider, not the action pulse:
-           size 0.65..2.2, feedback 0.55..0.93, increasingly diffuse late field. */
+        /* Room dimensions */
         float size = 0.65f + 1.85f*room;
         float diffusion = 0.25f + 0.10f*room;
         float bp_in_l = dry_l;
