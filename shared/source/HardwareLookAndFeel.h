@@ -27,6 +27,12 @@ public:
                           float sliderPos, float minPos, float maxPos,
                           juce::Slider::SliderStyle style, juce::Slider& slider) override;
 
+    enum class Finish { Graphite, Ivory, Ochre, Brick, Sage, Slate };
+    void drawToggleLever(juce::Graphics&, juce::Rectangle<float>, bool up, bool highlighted) const;
+    void drawLatch(juce::Graphics&, juce::Rectangle<float>, Finish, bool on, bool down, bool highlighted) const;
+    void drawIndicatorLamp(juce::Graphics&, juce::Rectangle<float>, bool lit,
+                           juce::Colour colour = juce::Colour(0xFFD9953B)) const;
+
     juce::Font getPopupMenuFont() override;
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
     void drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,

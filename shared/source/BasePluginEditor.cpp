@@ -49,6 +49,47 @@ private:
     std::function<void(const juce::MouseEvent&)> onRightClick;
 };
 
+class ParameterSwitch final : public juce::ToggleButton
+{
+public:
+    ParameterSwitch(const HardwareLookAndFeel& theme, const BasePluginEditor::SwitchSpec& spec)
+        : hardware(theme), type(spec.type), finish(spec.finish) {}
+
+    std::function<void()> onPopup;
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        popup = e.mods.isPopupMenu();
+        if (popup)
+        {
+            if (onPopup) onPopup();
+            return;
+        }
+        juce::ToggleButton::mouseDown(e);
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (!popup) juce::ToggleButton::mouseUp(e);
+    }
+
+    void paintButton(juce::Graphics& g, bool over, bool down) override
+    {
+        const auto area = getLocalBounds().toFloat();
+        const bool highlight = over || hasKeyboardFocus(false);
+        if (type == BasePluginEditor::Type::Toggle)
+            hardware.drawToggleLever(g, area, getToggleState(), highlight);
+        else
+            hardware.drawLatch(g, area, finish, getToggleState(), down, highlight);
+    }
+
+private:
+    const HardwareLookAndFeel& hardware;
+    BasePluginEditor::Type type;
+    BasePluginEditor::Finish finish;
+    bool popup = false;
+};
+
 juce::String stripSectionPrefix(const juce::String& paramName, const juce::String& sectionTitle)
 {
     if (sectionTitle.isNotEmpty() && paramName.startsWithIgnoreCase(sectionTitle))
@@ -68,11 +109,11 @@ public:
     ParameterControl(BasePluginEditor& ownerEditor,
                   juce::AudioProcessorParameter& parameter,
                   const juce::String& displayLabel,
-                  bool compactMode, bool verticalFader)
+                  bool compactMode, bool verticalFader, const SwitchSpec* spec)
         : editor(ownerEditor),
           param(parameter),
           slider([this](const juce::MouseEvent&) { editor.showContextMenuForParameter(param, slider); }),
-          isCompact(compactMode)
+          isCompact(compactMode), isLamp(spec && spec->type == Type::Lamp)
     {
         if (verticalFader)
         {
@@ -89,6 +130,86 @@ public:
         nameLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(nameLabel);
 
+        if (spec == nullptr)
+            configureSlider();
+        else if (isLamp)
+            setInterceptsMouseClicks(false, false);
+        else
+        {
+            button = std::make_unique<ParameterSwitch>(editor.lookAndFeel, *spec);
+            button->setTitle(displayLabel);
+            button->onPopup = [this] { editor.showContextMenuForParameter(param, *button); };
+            button->onClick = [this]
+            {
+                param.beginChangeGesture();
+                param.setValueNotifyingHost(button->getToggleState() ? 1.0f : 0.0f);
+                param.endChangeGesture();
+                syncFromParam();
+            };
+            button->addMouseListener(this, false);
+            addAndMakeVisible(*button);
+        }
+
+        valueLabel.setJustificationType(juce::Justification::centred);
+        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 8.5f : 10.0f));
+        valueLabel.setColour(juce::Label::textColourId, kValueColour);
+        valueLabel.setInterceptsMouseClicks(false, false);
+        addAndMakeVisible(valueLabel);
+
+        param.addListener(this);
+        syncFromParam();
+    }
+
+    ~ParameterControl() override
+    {
+        if (button) button->removeMouseListener(this);
+        else if (!isLamp) slider.removeMouseListener(this);
+        param.removeListener(this);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        if (isLamp)
+        {
+            const float size = isCompact ? 14.0f : 18.0f;
+            editor.lookAndFeel.drawIndicatorLamp(g, getLocalBounds().toFloat().withSizeKeepingCentre(size, size),
+                                                 param.getValue() >= 0.5f);
+        }
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds();
+        const int labelH = isCompact ? 13 : 16;
+        nameLabel.setBounds(area.removeFromTop(labelH));
+        valueLabel.setBounds(area.removeFromBottom(labelH));
+        if (isLamp) return;
+        if (button)
+        {
+            const int side = juce::jmin(isCompact ? 40 : 52, area.getHeight(), area.getWidth());
+            button->setBounds(area.withSizeKeepingCentre(side, side));
+            return;
+        }
+        if (slider.isVertical())
+        {
+            slider.setBounds(area.withSizeKeepingCentre(46, area.getHeight()));
+            const float travel = slider.getPositionOfValue(0.0) - slider.getPositionOfValue(1.0);
+            slider.setMouseDragSensitivity(juce::jmax(1, juce::roundToInt(travel)));
+            return;
+        }
+        const int knobSide = juce::jmin(area.getWidth(), area.getHeight());
+        slider.setBounds(area.withSizeKeepingCentre(knobSide, knobSide));
+    }
+
+    void syncIfDirty()
+    {
+        if (dirty.exchange(false, std::memory_order_acquire) && !isDragging)
+            syncFromParam();
+    }
+
+private:
+    void configureSlider()
+    {
         const int numSteps = param.getNumSteps();
         if (numSteps > 1 && numSteps != juce::AudioProcessor::getDefaultNumParameterSteps())
             slider.setRange(0.0, 1.0, 1.0 / static_cast<double>(numSteps - 1));
@@ -125,47 +246,8 @@ public:
         };
         slider.addMouseListener(this, false);
         addAndMakeVisible(slider);
-
-        valueLabel.setJustificationType(juce::Justification::centred);
-        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 8.5f : 10.0f));
-        valueLabel.setColour(juce::Label::textColourId, kValueColour);
-        valueLabel.setInterceptsMouseClicks(false, false);
-        addAndMakeVisible(valueLabel);
-
-        param.addListener(this);
-        syncFromParam();
     }
 
-    ~ParameterControl() override
-    {
-        slider.removeMouseListener(this);
-        param.removeListener(this);
-    }
-
-    void resized() override
-    {
-        auto area = getLocalBounds();
-        const int labelH = isCompact ? 13 : 16;
-        nameLabel.setBounds(area.removeFromTop(labelH));
-        valueLabel.setBounds(area.removeFromBottom(labelH));
-        if (slider.isVertical())
-        {
-            slider.setBounds(area.withSizeKeepingCentre(46, area.getHeight()));
-            const float travel = slider.getPositionOfValue(0.0) - slider.getPositionOfValue(1.0);
-            slider.setMouseDragSensitivity(juce::jmax(1, juce::roundToInt(travel)));
-            return;
-        }
-        const int knobSide = juce::jmin(area.getWidth(), area.getHeight());
-        slider.setBounds(area.withSizeKeepingCentre(knobSide, knobSide));
-    }
-
-    void syncIfDirty()
-    {
-        if (dirty.exchange(false, std::memory_order_acquire) && !isDragging)
-            syncFromParam();
-    }
-
-private:
     void parameterValueChanged(int, float) override
     {
         dirty.store(true, std::memory_order_release);
@@ -187,7 +269,12 @@ private:
 
     void syncFromParam()
     {
-        slider.setValue(static_cast<double>(param.getValue()), juce::dontSendNotification);
+        if (button)
+            button->setToggleState(param.getValue() >= 0.5f, juce::dontSendNotification);
+        else if (!isLamp)
+            slider.setValue(static_cast<double>(param.getValue()), juce::dontSendNotification);
+        else
+            repaint();
         refreshValueText();
     }
 
@@ -204,21 +291,25 @@ private:
     BasePluginEditor& editor;
     juce::AudioProcessorParameter& param;
     ParameterSlider slider;
+    std::unique_ptr<ParameterSwitch> button;
     juce::Label nameLabel;
     juce::Label valueLabel;
     std::atomic<bool> dirty { false };
     bool isCompact = false;
+    bool isLamp = false;
     bool isDragging = false;
     bool isHovered = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ParameterControl)
 };
 
-BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef, const juce::StringArray& verticalFaderIDs)
-    : AudioProcessorEditor(processorRef)
+BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef, const juce::StringArray& verticalFaderIDs,
+                                   const std::vector<SwitchSpec>& switches,
+                                   const std::atomic<int>* stepSource)
+    : AudioProcessorEditor(processorRef), runningStep(stepSource)
 {
     setLookAndFeel(&lookAndFeel);
-    buildControls(verticalFaderIDs);
+    buildControls(verticalFaderIDs, switches);
 
     const bool hasSectionHeaders = sections.size() > 1 || (!sections.empty() && sections[0].title.isNotEmpty());
 
@@ -248,7 +339,8 @@ BasePluginEditor::~BasePluginEditor()
     setLookAndFeel(nullptr);
 }
 
-void BasePluginEditor::buildControls(const juce::StringArray& verticalFaderIDs)
+void BasePluginEditor::buildControls(const juce::StringArray& verticalFaderIDs,
+                                   const std::vector<SwitchSpec>& switches)
 {
     const auto addControl = [&](ControlRow& row, juce::AudioProcessorParameter& param, const juce::String& label)
     {
@@ -257,7 +349,17 @@ void BasePluginEditor::buildControls(const juce::StringArray& verticalFaderIDs)
         if (fader)
             row.rowHeight = kFaderHeight;
 
-        auto ctrl = std::make_unique<ParameterControl>(*this, param, label, row.isCompactRow, fader);
+        // Never reduce a continuous or multi-choice parameter to an on/off control.
+        const SwitchSpec* spec = nullptr;
+        if (withID && !fader)
+            for (const auto& item : switches)
+                if (item.id == withID->paramID && (item.type == Type::Lamp || param.getNumSteps() == 2))
+                {
+                    spec = &item;
+                    break;
+                }
+
+        auto ctrl = std::make_unique<ParameterControl>(*this, param, label, row.isCompactRow, fader, spec);
         addAndMakeVisible(*ctrl);
         row.controls.push_back(std::move(ctrl));
     };
@@ -291,9 +393,12 @@ void BasePluginEditor::buildControls(const juce::StringArray& verticalFaderIDs)
                 else if (auto* subGroup = node->getGroup())
                 {
                     ControlRow row;
-                    row.isCompactRow = true;
-                    row.rowHeight = kMiniControlHeight;
-                    for (auto* subParam : subGroup->getParameters(true))
+                    const auto rowParameters = subGroup->getParameters(true);
+                    // A shorter row below the step banks holds full-size master controls.
+                    row.isCompactRow = !runningStep || section.rows.empty()
+                        || static_cast<size_t>(rowParameters.size()) >= section.rows.front().controls.size();
+                    row.rowHeight = row.isCompactRow ? kMiniControlHeight : kControlHeight;
+                    for (auto* subParam : rowParameters)
                     {
                         if (subParam->isAutomatable())
                         {
@@ -378,7 +483,17 @@ void BasePluginEditor::paint(juce::Graphics& g)
         if (col > 0)
             lookAndFeel.drawSectionDivider(g, colX, dividerTop, dividerBottom);
 
-        if (hasSectionHeaders && sections[col].title.isNotEmpty())
+        if (runningStep && col == 0)
+        {
+            const auto& steps = sections.front().rows.front().controls;
+            for (size_t i = 0; i < steps.size(); ++i)
+            {
+                const float cx = static_cast<float>(steps[i]->getBounds().getCentreX());
+                lookAndFeel.drawIndicatorLamp(g, { cx - 7.0f, static_cast<float>(contentTop + 6), 14.0f, 14.0f },
+                                              displayedStep == static_cast<int>(i));
+            }
+        }
+        else if (hasSectionHeaders && sections[col].title.isNotEmpty())
         {
             g.setColour(kSectionColour);
             g.setFont(lookAndFeel.makeBoldFont(11.5f));
@@ -414,8 +529,10 @@ void BasePluginEditor::resized()
             else if (!row.controls.empty())
             {
                 const int count = static_cast<int>(row.controls.size());
-                const int itemW = (colW - 8) / count;
-                const int startRowX = colX + (colW - itemW * count) / 2;
+                const bool masters = runningStep && !row.isCompactRow;
+                const int itemW = masters ? juce::jmin(kColumnWidth, (colW - 8) / (count + 1)) : (colW - 8) / count;
+                // Centre the knob bank; reserve a matching slot at the right for the mode switch.
+                const int startRowX = colX + (colW - itemW * (masters ? count - 1 : count)) / 2;
                 for (int k = 0; k < count; ++k)
                 {
                     row.controls[static_cast<size_t>(k)]->setBounds(
@@ -432,6 +549,15 @@ void BasePluginEditor::resized()
 
 void BasePluginEditor::timerCallback()
 {
+    if (runningStep)
+    {
+        const int step = runningStep->load(std::memory_order_relaxed);
+        if (step != displayedStep)
+        {
+            displayedStep = step;
+            repaint(0, kHeaderHeight, getWidth(), kTopPadding + kSectionHeaderHeight + 2);
+        }
+    }
     for (auto& section : sections)
         for (auto& row : section.rows)
             for (auto& ctrl : row.controls)
