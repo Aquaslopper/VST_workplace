@@ -1,5 +1,7 @@
 # Audio Plugin Project
 
+-------
+
 This repository contains the source code for JUCE-based VST3 audio plugins built in C++.
 The goal is to develop VST3 plugins that can be used in FL Studio and other Windows VST3 hosts.
 
