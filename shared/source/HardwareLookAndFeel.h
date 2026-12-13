@@ -23,6 +23,10 @@ public:
                           float rotaryEndAngle,
                           juce::Slider& slider) override;
 
+    void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
+                          float sliderPos, float minPos, float maxPos,
+                          juce::Slider::SliderStyle style, juce::Slider& slider) override;
+
     juce::Font getPopupMenuFont() override;
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;
     void drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area,

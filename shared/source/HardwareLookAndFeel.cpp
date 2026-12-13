@@ -293,6 +293,60 @@ void HardwareLookAndFeel::drawRotarySlider(juce::Graphics& g,
     g.strokePath(pointer, juce::PathStrokeType(pointerWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
+void HardwareLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
+                                           float sliderPos, float minPos, float maxPos,
+                                           juce::Slider::SliderStyle style, juce::Slider& slider)
+{
+    if (style != juce::Slider::LinearVertical)
+    {
+        juce::LookAndFeel_V4::drawLinearSlider(g, x, y, width, height, sliderPos, minPos, maxPos, style, slider);
+        return;
+    }
+
+    const float cx = static_cast<float>(x) + 0.5f * static_cast<float>(width);
+    const float top = static_cast<float>(y);
+    const float travel = static_cast<float>(height);
+
+    // Recessed slot with a lower lip and paired silk-screen graduations.
+    g.setColour(kGrooveLight);
+    g.fillRoundedRectangle(cx - 3.5f, top - 3.0f, 7.0f, travel + 7.0f, 3.5f);
+    g.setColour(kGrooveDark);
+    g.fillRoundedRectangle(cx - 3.5f, top - 4.0f, 7.0f, travel + 7.0f, 3.5f);
+    g.setColour(juce::Colour(0xFF0C0B0A));
+    g.fillRoundedRectangle(cx - 2.0f, top - 2.0f, 4.0f, travel + 4.0f, 2.0f);
+    for (int i = 0; i <= 10; ++i)
+    {
+        const float ty = top + travel * static_cast<float>(i) / 10.0f;
+        const bool major = i % 5 == 0;
+        const float end = major ? 21.0f : 18.0f;
+        g.setColour(ty >= sliderPos ? kTextPrimary.withAlpha(0.85f) : kTextMuted.withAlpha(0.55f));
+        g.drawLine(cx - end, ty, cx - 9.0f, ty, major ? 1.4f : 1.0f);
+        g.drawLine(cx + 9.0f, ty, cx + end, ty, major ? 1.4f : 1.0f);
+    }
+
+    // Short, wide ribbed cap with a bevel and an ivory index at the actual value.
+    const juce::Rectangle<float> cap(cx - 13.0f, sliderPos - 8.0f, 26.0f, 16.0f);
+    g.setColour(juce::Colours::black.withAlpha(0.45f));
+    g.fillRoundedRectangle(cap.expanded(1.0f).translated(0.0f, 2.0f), 2.0f);
+    juce::ColourGradient face(juce::Colour(0xFF68655D), cx, cap.getY(),
+                              kGrooveDark, cx, cap.getBottom(), false);
+    face.addColour(0.16, juce::Colour(0xFF474540));
+    face.addColour(0.80, juce::Colour(0xFF242320));
+    g.setGradientFill(face);
+    g.fillRoundedRectangle(cap, 1.5f);
+    g.setColour(slider.isMouseOverOrDragging() ? kAccentAmber.withAlpha(0.75f) : kGrooveLight);
+    g.drawRoundedRectangle(cap, 1.5f, 1.0f);
+    for (float offset : { -5.0f, -3.0f, 3.0f, 5.0f })
+    {
+        g.setColour(kGrooveDark);
+        g.drawLine(cx - 10.0f, sliderPos + offset, cx + 10.0f, sliderPos + offset);
+        g.setColour(juce::Colours::white.withAlpha(0.12f));
+        g.drawLine(cx - 10.0f, sliderPos + offset + 1.0f, cx + 10.0f, sliderPos + offset + 1.0f);
+    }
+    g.setColour(kTextPrimary);
+    g.fillRect(cx - 12.0f, sliderPos - 1.0f, 24.0f, 2.0f);
+}
+
 juce::Font HardwareLookAndFeel::getPopupMenuFont()
 {
     return makeRegularFont(13.0f);

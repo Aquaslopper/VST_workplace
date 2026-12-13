@@ -10,20 +10,21 @@ class BasePluginEditor final : public juce::AudioProcessorEditor,
                                private juce::Timer
 {
 public:
-    explicit BasePluginEditor(juce::AudioProcessor& processor);
+    // Opt in by parameter ID, e.g. new BasePluginEditor(*this, { "attack", "release" }).
+    explicit BasePluginEditor(juce::AudioProcessor& processor, const juce::StringArray& verticalFaderIDs = {});
     ~BasePluginEditor() override;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
 
 private:
-    class RotaryControl;
+    class ParameterControl;
 
     struct ControlRow
     {
         bool isCompactRow = false;
         int rowHeight = 96;
-        std::vector<std::unique_ptr<RotaryControl>> controls;
+        std::vector<std::unique_ptr<ParameterControl>> controls;
     };
 
     struct ColumnSection
@@ -33,7 +34,7 @@ private:
         std::vector<ControlRow> rows;
     };
 
-    void buildControls();
+    void buildControls(const juce::StringArray& verticalFaderIDs);
     void timerCallback() override;
     void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);
 
