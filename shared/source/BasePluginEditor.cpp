@@ -1,4 +1,7 @@
 #include "BasePluginEditor.h"
+#include "ButtonParameter.h"
+#include "FaderParameter.h"
+#include "HorizontalFaderParameter.h"
 #include <algorithm>
 #include <functional>
 
@@ -13,7 +16,10 @@ constexpr int kColumnWidth = 124;
 constexpr int kControlHeight = 96;
 constexpr int kMiniControlWidth = 54;
 constexpr int kMiniControlHeight = 68;
+constexpr int kFaderWidth = 44;
+constexpr int kFaderRowHeight = 88;
 constexpr int kMaxFlatColumns = 4;
+constexpr int kKeyboardHeight = 116;
 
 const juce::Colour kLabelColour        { 0xFFD9D4C8 };
 const juce::Colour kWarningLabelColour { 0xFFE84A4A };
@@ -24,8 +30,9 @@ const juce::Colour kValueHoverColour   { 0xFFE3A145 };
 class RotarySlider final : public juce::Slider
 {
 public:
-    explicit RotarySlider(std::function<void(const juce::MouseEvent&)> rightClickCallback)
-        : juce::Slider(juce::Slider::RotaryVerticalDrag, juce::Slider::NoTextBox),
+    RotarySlider(juce::Slider::SliderStyle style,
+                 std::function<void(const juce::MouseEvent&)> rightClickCallback)
+        : juce::Slider(style, juce::Slider::NoTextBox),
           onRightClick(std::move(rightClickCallback))
     {
         setMouseDragSensitivity(130);
@@ -64,13 +71,31 @@ class BasePluginEditor::RotaryControl final : public juce::Component,
                                             private juce::AudioProcessorParameter::Listener
 {
 public:
+    enum class Style { rotary, fader, hFader, button };
+
+    static Style styleOf(juce::AudioProcessorParameter& p)
+    {
+        if (dynamic_cast<HorizontalFaderParameter*>(&p) != nullptr)
+            return Style::hFader;
+        if (dynamic_cast<FaderParameter*>(&p) != nullptr)
+            return Style::fader;
+        if (dynamic_cast<ButtonParameter*>(&p) != nullptr)
+            return Style::button;
+        return Style::rotary;
+    }
+
     RotaryControl(BasePluginEditor& ownerEditor,
                   juce::AudioProcessorParameter& parameter,
                   const juce::String& displayLabel,
-                  bool compactMode)
+                  bool compactMode,
+                  Style controlStyle)
         : editor(ownerEditor),
           param(parameter),
-          slider([this](const juce::MouseEvent&) { editor.showContextMenuForParameter(param, slider); }),
+          style(controlStyle),
+          slider(controlStyle == Style::hFader ? juce::Slider::LinearHorizontal
+                   : controlStyle == Style::fader ? juce::Slider::LinearVertical
+                                                  : juce::Slider::RotaryVerticalDrag,
+                 [this](const juce::MouseEvent&) { editor.showContextMenuForParameter(param, slider); }),
           isCompact(compactMode)
     {
         nameLabel.setText(displayLabel.toUpperCase(), juce::dontSendNotification);
@@ -117,13 +142,15 @@ public:
             refreshValueText();
         };
         slider.addMouseListener(this, false);
-        addAndMakeVisible(slider);
+        if (style != Style::button)
+            addAndMakeVisible(slider);
 
         valueLabel.setJustificationType(juce::Justification::centred);
         valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 8.5f : 10.0f));
         valueLabel.setColour(juce::Label::textColourId, kValueColour);
         valueLabel.setInterceptsMouseClicks(false, false);
-        addAndMakeVisible(valueLabel);
+        if (style != Style::button)
+            addAndMakeVisible(valueLabel);
 
         param.addListener(this);
         syncFromParam();
@@ -135,14 +162,83 @@ public:
         param.removeListener(this);
     }
 
+    void paint(juce::Graphics& g) override
+    {
+        if (style != Style::button)
+            return;
+
+        auto face = getLocalBounds();
+        face.removeFromTop(isCompact ? 13 : 16);
+        face = face.reduced(4, 3);
+        if (face.isEmpty())
+            return;
+
+        const bool on = param.getValue() >= 0.5f;
+
+        g.setColour(on ? juce::Colour(0xFF4A453D) : juce::Colour(0xFF33302B));
+        g.fillRoundedRectangle(face.toFloat(), 3.0f);
+        g.setColour(kLabelColour.withAlpha(0.45f));
+        g.drawRoundedRectangle(face.toFloat(), 3.0f, 1.0f);
+
+        const int lampD = juce::jlimit(8, 14,
+            juce::jmin(face.getWidth() - 8, face.getHeight() / 3));
+        const auto lamp = juce::Rectangle<int>(face.getX() + (face.getWidth() - lampD) / 2,
+                                               face.getY() + 4, lampD, lampD);
+        if (on)
+        {
+            g.setColour(kValueHoverColour.withAlpha(0.25f));
+            g.fillEllipse(lamp.expanded(3).toFloat());
+        }
+        g.setColour(on ? kValueHoverColour : juce::Colour(0xFF22201D));
+        g.fillEllipse(lamp.toFloat());
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (style != Style::button)
+        {
+            juce::Component::mouseDown(e);
+            return;
+        }
+
+        if (e.mods.isPopupMenu())
+        {
+            editor.showContextMenuForParameter(param, *this);
+            return;
+        }
+
+        param.beginChangeGesture();
+        param.setValueNotifyingHost(param.getValue() >= 0.5f ? 0.0f : 1.0f);
+        param.endChangeGesture();
+        repaint();
+    }
+
     void resized() override
     {
         auto area = getLocalBounds();
         const int labelH = isCompact ? 13 : 16;
         nameLabel.setBounds(area.removeFromTop(labelH));
+
+        if (style == Style::button)
+            return;
+
         valueLabel.setBounds(area.removeFromBottom(labelH));
-        const int knobSide = juce::jmin(area.getWidth(), area.getHeight());
-        slider.setBounds(area.withSizeKeepingCentre(knobSide, knobSide));
+
+        if (style == Style::hFader)
+        {
+            const int faderHeight = juce::jmin(area.getHeight(), 40);
+            slider.setBounds(area.withSizeKeepingCentre(area.getWidth(), faderHeight));
+        }
+        else if (style == Style::fader)
+        {
+            const int faderWidth = juce::jmin(area.getWidth(), 40);
+            slider.setBounds(area.withSizeKeepingCentre(faderWidth, area.getHeight()));
+        }
+        else
+        {
+            const int knobSide = juce::jmin(area.getWidth(), area.getHeight());
+            slider.setBounds(area.withSizeKeepingCentre(knobSide, knobSide));
+        }
     }
 
     void syncIfDirty()
@@ -175,6 +271,8 @@ private:
     {
         slider.setValue(static_cast<double>(param.getValue()), juce::dontSendNotification);
         refreshValueText();
+        if (style == Style::button)
+            repaint();
     }
 
     void refreshValueText()
@@ -189,6 +287,7 @@ private:
 
     BasePluginEditor& editor;
     juce::AudioProcessorParameter& param;
+    Style style = Style::rotary;
     RotarySlider slider;
     juce::Label nameLabel;
     juce::Label valueLabel;
@@ -200,8 +299,9 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(RotaryControl)
 };
 
-BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef)
-    : AudioProcessorEditor(processorRef)
+BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef, bool withKeyboard)
+    : AudioProcessorEditor(processorRef),
+      showKeyboard(withKeyboard)
 {
     setLookAndFeel(&lookAndFeel);
     buildControls();
@@ -216,10 +316,11 @@ BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef)
         ? 380
         : (kSidePadding * 2 + totalColsWidth);
 
-    const int height = sections.empty()
+    const int height = (sections.empty()
         ? 110
         : (kHeaderHeight + kTopPadding + (hasSectionHeaders ? kSectionHeaderHeight : 0)
-           + maxSectionHeight + kBottomPadding);
+           + maxSectionHeight + kBottomPadding))
+        + (showKeyboard ? kKeyboardHeight : 0);
 
     setOpaque(true);
     setSize(width, height);
@@ -257,7 +358,8 @@ void BasePluginEditor::buildControls()
                         row.isCompactRow = false;
                         row.rowHeight = kControlHeight;
                         const auto label = stripSectionPrefix(param->getName(128), section.title);
-                        auto ctrl = std::make_unique<RotaryControl>(*this, *param, label, false);
+                        auto ctrl = std::make_unique<RotaryControl>(
+                            *this, *param, label, false, RotaryControl::styleOf(*param));
                         addAndMakeVisible(*ctrl);
                         row.controls.push_back(std::move(ctrl));
                         sectionHeight += row.rowHeight;
@@ -269,12 +371,16 @@ void BasePluginEditor::buildControls()
                     ControlRow row;
                     row.isCompactRow = true;
                     row.rowHeight = kMiniControlHeight;
+                    bool anyFader = false;
                     for (auto* subParam : subGroup->getParameters(true))
                     {
                         if (subParam->isAutomatable())
                         {
                             const auto label = stripSectionPrefix(subParam->getName(128), section.title);
-                            auto ctrl = std::make_unique<RotaryControl>(*this, *subParam, label, true);
+                            const auto st = RotaryControl::styleOf(*subParam);
+                            anyFader = anyFader || st == RotaryControl::Style::fader
+                                               || st == RotaryControl::Style::hFader;
+                            auto ctrl = std::make_unique<RotaryControl>(*this, *subParam, label, true, st);
                             addAndMakeVisible(*ctrl);
                             row.controls.push_back(std::move(ctrl));
                         }
@@ -282,7 +388,10 @@ void BasePluginEditor::buildControls()
 
                     if (!row.controls.empty())
                     {
-                        const int neededWidth = static_cast<int>(row.controls.size()) * kMiniControlWidth + 12;
+                        const int slotWidth = anyFader ? kFaderWidth : kMiniControlWidth;
+                        if (anyFader)
+                            row.rowHeight = kFaderRowHeight;
+                        const int neededWidth = static_cast<int>(row.controls.size()) * slotWidth + 12;
                         section.width = std::max(section.width, neededWidth);
                         sectionHeight += row.rowHeight;
                         section.rows.push_back(std::move(row));
@@ -319,7 +428,8 @@ void BasePluginEditor::buildControls()
                 ControlRow row;
                 row.isCompactRow = false;
                 row.rowHeight = kControlHeight;
-                auto ctrl = std::make_unique<RotaryControl>(*this, *param, param->getName(128), false);
+                auto ctrl = std::make_unique<RotaryControl>(
+                    *this, *param, param->getName(128), false, RotaryControl::styleOf(*param));
                 addAndMakeVisible(*ctrl);
                 row.controls.push_back(std::move(ctrl));
                 sections[colIdx].rows.push_back(std::move(row));
@@ -337,13 +447,16 @@ void BasePluginEditor::paint(juce::Graphics& g)
     lookAndFeel.drawHardwarePanel(g, bounds);
     lookAndFeel.drawHeaderBar(g, bounds.withHeight(kHeaderHeight), processor.getName());
 
+    if (showKeyboard)
+        drawKeyboard(g, getLocalBounds().removeFromBottom(kKeyboardHeight));
+
     if (sections.empty())
         return;
 
     const bool hasSectionHeaders = sections.size() > 1 || sections[0].title.isNotEmpty();
     const int contentTop = kHeaderHeight + kTopPadding;
     const int dividerTop = kHeaderHeight + 10;
-    const int dividerBottom = getHeight() - 12;
+    const int dividerBottom = getHeight() - (showKeyboard ? kKeyboardHeight : 0) - 12;
 
     int colX = kSidePadding;
     for (size_t col = 0; col < sections.size(); ++col)
@@ -452,4 +565,63 @@ void BasePluginEditor::showContextMenuForParameter(juce::AudioProcessorParameter
                 param.endChangeGesture();
             }
         });
+}
+
+void BasePluginEditor::drawKeyboard(juce::Graphics& g, juce::Rectangle<int> area)
+{
+    // Recessed key bed with the same seam language as the header bar
+    g.setColour(juce::Colour(0xFF21201D));
+    g.fillRect(area);
+
+    g.setColour(juce::Colour(0xFF151412));
+    g.drawHorizontalLine(area.getY(),
+                         static_cast<float>(area.getX()), static_cast<float>(area.getRight()));
+    g.setColour(juce::Colour(0xFF494741).withAlpha(0.42f));
+    g.drawHorizontalLine(area.getY() + 1,
+                         static_cast<float>(area.getX()), static_cast<float>(area.getRight()));
+
+    // 49 keys, C to C (4 1/12 octaves, manual section 3): 29 white + 20 black
+    constexpr int numWhite = 29;
+    const auto bed = area.reduced(8, 0);
+    const float whiteW = static_cast<float>(bed.getWidth()) / static_cast<float>(numWhite);
+    const int whiteTop = area.getY() + 9;
+    const int whiteBottom = area.getBottom() - 4;
+    const int whiteH = whiteBottom - whiteTop;
+    if (whiteH <= 4 || whiteW <= 2.0f)
+        return;
+
+    for (int i = 0; i < numWhite; ++i)
+    {
+        const float x0 = static_cast<float>(bed.getX()) + static_cast<float>(i) * whiteW;
+        const auto key = juce::Rectangle<float>(x0, static_cast<float>(whiteTop),
+                                                whiteW - 1.0f, static_cast<float>(whiteH));
+        g.setColour(juce::Colour(0xFFDAD5C9));
+        g.fillRoundedRectangle(key, 2.5f);
+        g.setColour(juce::Colour(0xFF9F9A8E).withAlpha(0.45f));
+        g.drawHorizontalLine(key.getBottom() - 1.0f, key.getX() + 1.0f, key.getRight() - 1.0f);
+    }
+
+    // Black keys sit after C, D, F, G, A of each of the four octaves
+    constexpr int pattern[5] = { 0, 1, 3, 4, 5 };
+    const float blackW = whiteW * 0.62f;
+    const float blackH = static_cast<float>(whiteH) * 0.62f;
+
+    for (int oct = 0; oct < 4; ++oct)
+    {
+        for (const int off : pattern)
+        {
+            const int whiteIdx = oct * 7 + off;
+            const float boundary = static_cast<float>(bed.getX())
+                                 + static_cast<float>(whiteIdx + 1) * whiteW;
+            const auto key = juce::Rectangle<float>(boundary - blackW * 0.5f,
+                                                    static_cast<float>(whiteTop),
+                                                    blackW, blackH);
+            g.setColour(juce::Colours::black.withAlpha(0.30f));
+            g.fillRoundedRectangle(key.translated(0.0f, 2.0f), 2.0f);
+            g.setColour(juce::Colour(0xFF171613));
+            g.fillRoundedRectangle(key, 2.0f);
+            g.setColour(juce::Colour(0xFF4A4842).withAlpha(0.65f));
+            g.drawHorizontalLine(key.getY() + 1.0f, key.getX() + 1.0f, key.getRight() - 1.0f);
+        }
+    }
 }
