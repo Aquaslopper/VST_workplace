@@ -386,3 +386,124 @@ void HardwareLookAndFeel::drawPopupMenuItem(juce::Graphics& g, const juce::Recta
     g.setFont(makeMediumFont(12.5f));
     g.drawText(text, area.reduced(10, 0), juce::Justification::centredLeft, true);
 }
+
+void HardwareLookAndFeel::drawIndicatorLamp(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                             bool lit, juce::Colour colour) const
+{
+    const float d = juce::jmin(bounds.getWidth(), bounds.getHeight());
+    const auto rim = bounds.withSizeKeepingCentre(d, d);
+    const auto lens = rim.reduced(d * 0.15f);
+    const auto centre = lens.getCentre();
+    if (lit)
+    {
+        g.setGradientFill(juce::ColourGradient(colour.withAlpha(0.38f), centre.x, centre.y,
+                                               colour.withAlpha(0.0f), centre.x + d, centre.y, true));
+        g.fillEllipse(rim.expanded(d * 0.5f));
+    }
+    g.setColour(kGrooveLight);
+    g.fillEllipse(rim.translated(0.0f, 0.8f));
+    g.setColour(kGrooveDark);
+    g.fillEllipse(rim);
+    const auto core = lit ? colour.interpolatedWith(juce::Colours::white, 0.58f) : colour.darker(3.0f);
+    juce::ColourGradient glass(core, centre.x, centre.y, lit ? colour.darker(0.55f) : kGrooveDark,
+                               lens.getRight(), centre.y, true);
+    glass.addColour(0.65, lit ? colour : colour.darker(4.0f));
+    g.setGradientFill(glass);
+    g.fillEllipse(lens);
+    g.setColour(juce::Colours::white.withAlpha(lit ? 0.8f : 0.32f));
+    g.fillEllipse(centre.x - d * 0.21f, centre.y - d * 0.23f, d * 0.24f, d * 0.13f);
+}
+
+void HardwareLookAndFeel::drawToggleLever(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                          bool up, bool highlighted) const
+{
+    const float cx = bounds.getCentreX();
+    const float cy = bounds.getCentreY();
+    const float u = juce::jmin(bounds.getWidth(), bounds.getHeight()) / 40.0f;
+    const float tip = cy + (up ? -14.0f : 14.0f) * u;
+    const auto socket = bounds.withSizeKeepingCentre(20 * u, 20 * u);
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.fillEllipse(socket.expanded(u).translated(0.0f, 1.5f * u));
+
+    // Faceted retaining nut, recessed washer and pivot.
+    juce::Path nut;
+    nut.addPolygon({ cx, cy }, 6, 11 * u);
+    juce::ColourGradient steel(kTextMuted, cx, cy - 11 * u, kGrooveDark, cx, cy + 11 * u, false);
+    steel.addColour(0.38, kGrooveLight);
+    steel.addColour(0.78, juce::Colour(0xFF656158));
+    g.setGradientFill(steel);
+    g.fillPath(nut);
+    g.setColour(highlighted ? kAccentAmber : kTextMuted.withAlpha(0.55f));
+    g.strokePath(nut, juce::PathStrokeType(0.8f));
+    g.setColour(kGrooveDark);
+    g.fillEllipse(socket.reduced(2 * u));
+    g.setColour(kGrooveLight);
+    g.fillEllipse(socket.reduced(4 * u));
+    g.setColour(juce::Colours::black.withAlpha(0.5f));
+    g.drawLine(cx + u, cy + 2 * u, cx + u, tip + 2 * u, 8 * u);
+
+    // Polished tapered lever with an elliptical end face.
+    juce::Path stem;
+    stem.startNewSubPath(cx - 2.4f * u, cy);
+    stem.lineTo(cx - 4 * u, tip);
+    stem.lineTo(cx + 4 * u, tip);
+    stem.lineTo(cx + 2.4f * u, cy);
+    stem.closeSubPath();
+    juce::ColourGradient chrome(kGrooveDark, cx - 4 * u, cy, kGrooveLight, cx + 4 * u, cy, false);
+    chrome.addColour(0.32, kTextPrimary);
+    chrome.addColour(0.58, kTextMuted);
+    chrome.addColour(0.83, kHeaderTop);
+    g.setGradientFill(chrome);
+    g.fillPath(stem);
+    const juce::Rectangle<float> end(cx - 4 * u, tip - 2.6f * u, 8 * u, 5.2f * u);
+    g.setColour(kTextMuted);
+    g.fillEllipse(end);
+    g.setColour(kTextPrimary);
+    g.drawEllipse(end, 0.8f);
+}
+
+void HardwareLookAndFeel::drawLatch(juce::Graphics& g, juce::Rectangle<float> bounds, Finish finish,
+                                    bool on, bool down, bool highlighted) const
+{
+    // Muted moulded keycaps; the inset lamp, not the cap colour, signals the state.
+    juce::Colour pigment = kGrooveLight;
+    switch (finish)
+    {
+        case Finish::Graphite: break;
+        case Finish::Ivory: pigment = juce::Colour(0xFFC4BBA5); break;
+        case Finish::Ochre: pigment = juce::Colour(0xFFB98541); break;
+        case Finish::Brick: pigment = juce::Colour(0xFFA35743); break;
+        case Finish::Sage: pigment = juce::Colour(0xFF77836B); break;
+        case Finish::Slate: pigment = juce::Colour(0xFF617887); break;
+    }
+    const float u = juce::jmin(bounds.getWidth(), bounds.getHeight()) / 40.0f;
+    const auto bezel = bounds.withSizeKeepingCentre(21 * u, 33 * u);
+    g.setColour(kGrooveLight);
+    g.fillRoundedRectangle(bezel.translated(0.0f, u), 2 * u);
+    g.setColour(kGrooveDark);
+    g.fillRoundedRectangle(bezel, 2 * u);
+    const float travel = (down ? 3.0f : on ? 2.0f : 0.0f) * u;
+    const auto cap = bezel.reduced(2 * u).withTrimmedTop(travel);
+    g.setColour(pigment.darker(1.1f));
+    g.fillRoundedRectangle(cap, 1.5f * u);
+    const auto face = cap.withHeight(25 * u);
+    const float cx = face.getCentreX();
+    juce::ColourGradient enamel(pigment.brighter(0.38f), cx, face.getY(), pigment.darker(0.28f),
+                                cx, face.getBottom(), false);
+    enamel.addColour(0.12, pigment);
+    enamel.addColour(0.72, pigment.darker(0.14f));
+    enamel.addColour(0.95, pigment.brighter(0.1f));
+    g.setGradientFill(enamel);
+    g.fillRoundedRectangle(face, 1.5f * u);
+    g.setColour(highlighted ? kAccentAmber : kTextPrimary.withAlpha(0.24f));
+    g.drawRoundedRectangle(face, 1.5f * u, 0.8f);
+    drawIndicatorLamp(g, { cx - 4 * u, face.getY() + 3 * u, 8 * u, 8 * u }, on);
+    for (int i = 0; i < 3; ++i)
+    {
+        const float y = face.getY() + (16.0f + 2.0f * static_cast<float>(i)) * u;
+        g.setColour(kGrooveDark.withAlpha(0.38f));
+        g.drawLine(cx - 5 * u, y, cx + 5 * u, y, 0.8f);
+        g.setColour(kTextPrimary.withAlpha(0.23f));
+        g.drawLine(cx - 5 * u, y + u, cx + 5 * u, y + u, 0.8f);
+    }
+}
