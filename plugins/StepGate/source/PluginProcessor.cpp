@@ -84,7 +84,7 @@ PluginProcessor::PluginProcessor()
 
     auto global = std::make_unique<Group>("global", "Controls", "|");
     auto division = std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("rate", 1), "Rate",
-        juce::StringArray { "1/2", "1/4", "1/8", "1/16" }, 3);
+        juce::StringArray { "1/2", "1/4", "1/8", "1/16", "1/32", "1/64" }, 3);
     rate = division.get();
     global->addChild(std::move(division));
     const auto addKnob = [&](const char* id, const char* label, float maximum, float initial, bool time)
@@ -180,7 +180,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
             const auto bpm = position->getBpm();
             if (ppq && bpm && finiteValue(*ppq) && finiteValue(*bpm) && *bpm > 0.0 && *bpm < 100000.0)
             {
-                const double perBeat = 0.5 * (1 << juce::jlimit(0, 3, rate->getIndex()));
+                const double perBeat = 0.5 * (1 << juce::jlimit(0, 5, rate->getIndex()));
                 start = std::fmod(*ppq, steps / perBeat) * perBeat;
                 if (start < 0.0) start += steps;
                 advance = perBeat * *bpm * dt / 60.0;
@@ -232,6 +232,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<double>& audio, juce::MidiB
 void PluginProcessor::getStateInformation(juce::MemoryBlock& destination)
 {
     juce::XmlElement xml("stepgate");
+    xml.setAttribute("rateChoices", 6);
     for (auto* param : getParameters())
         if (auto* p = dynamic_cast<juce::AudioProcessorParameterWithID*>(param))
             xml.setAttribute(p->paramID, static_cast<double>(p->getValue()));
@@ -246,7 +247,10 @@ void PluginProcessor::setStateInformation(const void* data, int bytes)
     {
         auto* p = dynamic_cast<juce::AudioProcessorParameterWithID*>(param);
         if (!p || !xml->hasAttribute(p->paramID)) continue;
-        const double value = xml->getDoubleAttribute(p->paramID);
+        double value = xml->getDoubleAttribute(p->paramID);
+        // Earlier states normalised the same four indices over 0..3 instead of 0..5.
+        if (p == rate && xml->getIntAttribute("rateChoices", 4) == 4)
+            value *= 3.0 / 5.0;
         if (finiteValue(value)) p->setValueNotifyingHost(static_cast<float>(juce::jlimit(0.0, 1.0, value)));
     }
 }
