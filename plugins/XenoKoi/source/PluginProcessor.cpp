@@ -363,8 +363,8 @@ struct PluginProcessor::Engine
     }
     Filters coefficients(const Values& v) const noexcept
     {
-        return { shelf.shifted(v[bassFreq], scale, 140.0f), hp.shifted(v[roomHP], scale, 200.0f),
-                 lp.shifted(v[roomLP], scale, 5000.0f), hp.shifted(v[chorusHP], scale, 200.0f) };
+        return { shelf.shifted(v[bassFreq], scale), hp.shifted(v[roomHP], scale),
+                 lp.shifted(v[roomLP], scale), hp.shifted(v[chorusHP], scale) };
     }
     Values mapped(Values v) const noexcept
     {
@@ -602,8 +602,16 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
     }
     e.previous = next;
     e.filters = end;
-    // Rectified stereo average; a -18 dBFS peak sine settles at 0 VU.
-    vu.store(juce::jlimit(0.0f, 1.0f, e.level * 8.83324f), std::memory_order_relaxed);
+    // Rectified stereo average, RMS-calibrated: a sine's RMS is pi/(2*sqrt(2))
+    // times its rectified average, so 6.24604 puts a -18 dBFS RMS sine at
+    // 0 VU (needle position 10^(-3/20)). Above 0 VU an exponential soft knee
+    // replaces the hard clamp at +3 VU, so the needle approaches the end
+    // stop asymptotically instead of freezing there (desaturation).
+    const float scaled = e.level * 6.24604f;
+    constexpr float zeroVu = 0.7079458f; // 10^(-3/20)
+    const float needle = scaled <= zeroVu ? scaled
+                                          : zeroVu + (1.0f - zeroVu) * (1.0f - std::exp(-(scaled - zeroVu) / (1.0f - zeroVu)));
+    vu.store(juce::jlimit(0.0f, 1.0f, needle), std::memory_order_relaxed);
     detector.store(e.signalHold, std::memory_order_relaxed);
     peak.store(e.peakHold, std::memory_order_relaxed);
 }
@@ -631,4 +639,3 @@ void PluginProcessor::setStateInformation(const void* data, int bytes)
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new PluginProcessor(); }
-n new PluginProcessor(); }
