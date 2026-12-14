@@ -123,7 +123,7 @@ public:
 
         nameLabel.setText(displayLabel.toUpperCase(), juce::dontSendNotification);
         nameLabel.setJustificationType(juce::Justification::centred);
-        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 9.0f : 10.5f));
+        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 10.5f : 12.0f));
         const auto* paramWithId = dynamic_cast<const juce::AudioProcessorParameterWithID*>(&param);
         const bool isWarningParam = (paramWithId != nullptr && paramWithId->paramID == "bus_drive");
         nameLabel.setColour(juce::Label::textColourId, isWarningParam ? kWarningLabelColour : kLabelColour);
@@ -151,7 +151,7 @@ public:
         }
 
         valueLabel.setJustificationType(juce::Justification::centred);
-        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 8.5f : 10.0f));
+        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 11.0f : 12.5f));
         valueLabel.setColour(juce::Label::textColourId, kValueColour);
         valueLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(valueLabel);
@@ -180,7 +180,7 @@ public:
     void resized() override
     {
         auto area = getLocalBounds();
-        const int labelH = isCompact ? 13 : 16;
+        const int labelH = isCompact ? 15 : 19;
         nameLabel.setBounds(area.removeFromTop(labelH));
         valueLabel.setBounds(area.removeFromBottom(labelH));
         if (isLamp) return;
@@ -197,8 +197,16 @@ public:
             slider.setMouseDragSensitivity(juce::jmax(1, juce::roundToInt(travel)));
             return;
         }
-        const int knobSide = juce::jmin(area.getWidth(), area.getHeight());
+        int knobSide = juce::jmin(area.getWidth(), area.getHeight());
+        if (knobDiameter > 0) knobSide = juce::jmin(knobSide, knobDiameter);
         slider.setBounds(area.withSizeKeepingCentre(knobSide, knobSide));
+    }
+
+    int setKnob(const KnobSpec& knob)
+    {
+        HardwareLookAndFeel::setKnobStyle(slider, knob.style);
+        knobDiameter = juce::jlimit(40, 108, knob.diameter);
+        return knobDiameter;
     }
 
     void syncIfDirty()
@@ -295,6 +303,7 @@ private:
     juce::Label nameLabel;
     juce::Label valueLabel;
     std::atomic<bool> dirty { false };
+    int knobDiameter = 0;
     bool isCompact = false;
     bool isLamp = false;
     bool isDragging = false;
@@ -305,11 +314,11 @@ private:
 
 BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef, const juce::StringArray& verticalFaderIDs,
                                    const std::vector<SwitchSpec>& switches,
-                                   const std::atomic<int>* stepSource)
+                                   const std::atomic<int>* stepSource, const std::vector<KnobSpec>& knobs)
     : AudioProcessorEditor(processorRef), runningStep(stepSource)
 {
     setLookAndFeel(&lookAndFeel);
-    buildControls(verticalFaderIDs, switches);
+    buildControls(verticalFaderIDs, switches, knobs);
 
     const bool hasSectionHeaders = sections.size() > 1 || (!sections.empty() && sections[0].title.isNotEmpty());
 
@@ -331,23 +340,43 @@ BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef, const juc
     startTimerHz(30);
 }
 
+BasePluginEditor::BasePluginEditor(juce::AudioProcessor& owner, CustomPanel)
+    : AudioProcessorEditor(owner), runningStep(nullptr)
+{
+    setLookAndFeel(&lookAndFeel);
+    setOpaque(true);
+    startTimerHz(30);
+}
+
+void BasePluginEditor::placeControl(juce::AudioProcessorParameter& param, const juce::String& label,
+                                    juce::Rectangle<int> bounds, Knob style, const SwitchSpec* spec)
+{
+    auto ctrl = std::make_unique<ParameterControl>(*this, param, label, bounds.getHeight() < 90, false, spec);
+    if (style != Knob::Standard)
+        ctrl->setKnob({ {}, style, bounds.getHeight() - 32 });
+    addAndMakeVisible(*ctrl);
+    ctrl->setBounds(bounds);
+    panelControls.push_back(std::move(ctrl));
+}
+
 BasePluginEditor::~BasePluginEditor()
 {
     juce::PopupMenu::dismissAllActiveMenus();
     stopTimer();
+    panelControls.clear();
     sections.clear();
     setLookAndFeel(nullptr);
 }
 
 void BasePluginEditor::buildControls(const juce::StringArray& verticalFaderIDs,
-                                   const std::vector<SwitchSpec>& switches)
+                                   const std::vector<SwitchSpec>& switches, const std::vector<KnobSpec>& knobs)
 {
     const auto addControl = [&](ControlRow& row, juce::AudioProcessorParameter& param, const juce::String& label)
     {
         const auto* withID = dynamic_cast<const juce::AudioProcessorParameterWithID*>(&param);
         const bool fader = withID != nullptr && verticalFaderIDs.contains(withID->paramID);
         if (fader)
-            row.rowHeight = kFaderHeight;
+            row.rowHeight = std::max(row.rowHeight, kFaderHeight);
 
         // Never reduce a continuous or multi-choice parameter to an on/off control.
         const SwitchSpec* spec = nullptr;
@@ -360,6 +389,16 @@ void BasePluginEditor::buildControls(const juce::StringArray& verticalFaderIDs,
                 }
 
         auto ctrl = std::make_unique<ParameterControl>(*this, param, label, row.isCompactRow, fader, spec);
+        if (withID && !fader && !spec)
+        {
+            for (const auto& knob : knobs)
+            {
+                if (knob.id != withID->paramID) continue;
+                row.knobWidth = std::max(row.knobWidth, ctrl->setKnob(knob));
+                row.rowHeight = std::max(row.rowHeight, row.knobWidth + (row.isCompactRow ? 28 : 36));
+                break;
+            }
+        }
         addAndMakeVisible(*ctrl);
         row.controls.push_back(std::move(ctrl));
     };
@@ -409,7 +448,8 @@ void BasePluginEditor::buildControls(const juce::StringArray& verticalFaderIDs,
 
                     if (!row.controls.empty())
                     {
-                        const int neededWidth = static_cast<int>(row.controls.size()) * kMiniControlWidth + 12;
+                        const int cellWidth = std::max(kMiniControlWidth, row.knobWidth + 6);
+                        const int neededWidth = static_cast<int>(row.controls.size()) * cellWidth + 12;
                         section.width = std::max(section.width, neededWidth);
                         sectionHeight += row.rowHeight;
                         section.rows.push_back(std::move(row));
@@ -549,6 +589,8 @@ void BasePluginEditor::resized()
 
 void BasePluginEditor::timerCallback()
 {
+    for (auto& control : panelControls) control->syncIfDirty();
+    refreshMeters();
     if (runningStep)
     {
         const int step = runningStep->load(std::memory_order_relaxed);

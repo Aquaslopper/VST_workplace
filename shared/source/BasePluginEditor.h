@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-class BasePluginEditor final : public juce::AudioProcessorEditor,
+class BasePluginEditor : public juce::AudioProcessorEditor,
                                private juce::Timer
 {
 public:
@@ -20,14 +20,32 @@ public:
         Finish finish = Finish::Graphite; // Latch cap; the indicator stays amber.
     };
 
+    using Knob = HardwareLookAndFeel::Knob;
+    struct KnobSpec
+    {
+        juce::String id;
+        Knob style;
+        int diameter = 104; // Includes scale. 40 = mini, 60 = standard, 104 = large.
+    };
+
     // Opt in by parameter ID, e.g. new BasePluginEditor(*this, { "attack", "release" }).
     explicit BasePluginEditor(juce::AudioProcessor& processor, const juce::StringArray& verticalFaderIDs = {},
                               const std::vector<SwitchSpec>& switches = {},
-                              const std::atomic<int>* runningStep = nullptr);
+                              const std::atomic<int>* runningStep = nullptr,
+                              const std::vector<KnobSpec>& knobs = {});
     ~BasePluginEditor() override;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+
+protected:
+    // Fixed panels can place the same parameter controls without rebuilding host bindings.
+    struct CustomPanel {};
+    BasePluginEditor(juce::AudioProcessor&, CustomPanel);
+    void placeControl(juce::AudioProcessorParameter&, const juce::String& label, juce::Rectangle<int>,
+                      Knob = Knob::Standard, const SwitchSpec* = nullptr);
+    virtual void refreshMeters() {}
+    HardwareLookAndFeel& hardware() noexcept { return lookAndFeel; }
 
 private:
     class ParameterControl;
@@ -36,6 +54,7 @@ private:
     {
         bool isCompactRow = false;
         int rowHeight = 96;
+        int knobWidth = 0;
         std::vector<std::unique_ptr<ParameterControl>> controls;
     };
 
@@ -46,12 +65,14 @@ private:
         std::vector<ControlRow> rows;
     };
 
-    void buildControls(const juce::StringArray& verticalFaderIDs, const std::vector<SwitchSpec>& switches);
+    void buildControls(const juce::StringArray& verticalFaderIDs, const std::vector<SwitchSpec>& switches,
+                       const std::vector<KnobSpec>& knobs);
     void timerCallback() override;
     void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);
 
     HardwareLookAndFeel lookAndFeel;
     std::vector<ColumnSection> sections;
+    std::vector<std::unique_ptr<ParameterControl>> panelControls;
     int maxSectionHeight = 0;
     // Optional transport lamps aligned with the first parameter row. -1 means stopped.
     const std::atomic<int>* runningStep;

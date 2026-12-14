@@ -16,6 +16,9 @@ public:
     void drawHeaderBar(juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& title) const;
     void drawSectionDivider(juce::Graphics& g, int x, int topY, int bottomY) const;
 
+    enum class Knob { Standard, PointerIvory, PointerBrown, PointerBlack, FlutedSilver, PointerBlue };
+    static void setKnobStyle(juce::Slider&, Knob);
+
     void drawRotarySlider(juce::Graphics& g,
                           int x, int y, int width, int height,
                           float sliderPosProportional,
@@ -32,6 +35,9 @@ public:
     void drawLatch(juce::Graphics&, juce::Rectangle<float>, Finish, bool on, bool down, bool highlighted) const;
     void drawIndicatorLamp(juce::Graphics&, juce::Rectangle<float>, bool lit,
                            juce::Colour colour = juce::Colour(0xFFD9953B)) const;
+
+    // Drawing only. Needle travel: 0 = rest, 1 = +3 VU, 0 VU at 10^(-3/20).
+    void drawVUMeter(juce::Graphics&, juce::Rectangle<float> bounds, float needlePosition) const;
 
     juce::Font getPopupMenuFont() override;
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override;

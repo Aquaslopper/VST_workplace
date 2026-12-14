@@ -163,6 +163,118 @@ void HardwareLookAndFeel::drawSectionDivider(juce::Graphics& g, int x, int topY,
     g.drawVerticalLine(x + 1, static_cast<float>(topY), static_cast<float>(bottomY));
 }
 
+namespace
+{
+const juce::Identifier knobStyleKey("hardwareKnobStyle");
+using Knob = HardwareLookAndFeel::Knob;
+
+// Local coordinates: skirt radius 40, twelve o'clock at angle zero. The moulding
+// turns with the control; the light on the face stays fixed to the panel.
+juce::Rectangle<float> disc(float r) { return { -r, -r, 2 * r, 2 * r }; }
+
+void drawPointerKnob(juce::Graphics& g, Knob style, float angle, bool hover, float radius)
+{
+    const bool ivory = style == Knob::PointerIvory;
+    const auto resin = ivory ? juce::Colour(0xFFDFD2AF) : style == Knob::PointerBrown
+        ? juce::Colour(0xFF793F32) : style == Knob::PointerBlue
+        ? juce::Colour(0xFF3D5A80) : juce::Colour(0xFF292724);
+    const auto shine = resin.interpolatedWith(juce::Colours::white, ivory ? 0.48f : 0.19f);
+    g.setGradientFill(juce::ColourGradient(resin, -15, -38, resin.darker(1.3f), 15, 38, false));
+    g.fillEllipse(disc(40));
+    g.setColour(resin.darker(1.5f));
+    g.drawEllipse(disc(37), 1.4f);
+    g.setGradientFill(juce::ColourGradient(shine, -14, -31, resin.darker(0.7f), 10, 34, false));
+    g.fillEllipse(disc(35));
+
+    const juce::Point<float> origin;
+    const int ribs = radius < 25.0f ? 32 : 64;
+    for (int i = 0; i < ribs; ++i)
+    {
+        const auto a = angle + juce::MathConstants<float>::twoPi * static_cast<float>(i) / static_cast<float>(ribs);
+        g.setColour(juce::Colours::black.withAlpha(0.46f));
+        g.drawLine({ origin.getPointOnCircumference(29, a), origin.getPointOnCircumference(35, a) }, 1.3f);
+        g.setColour(juce::Colours::white.withAlpha(0.24f));
+        g.drawLine({ origin.getPointOnCircumference(29, a + 0.04f), origin.getPointOnCircumference(35, a + 0.04f) });
+    }
+    g.setGradientFill(juce::ColourGradient(shine, -12, -23, resin, 10, 29, false));
+    g.fillEllipse(disc(30));
+    g.setColour(hover ? kAccentAmber : shine);
+    g.drawEllipse(disc(30), 1.2f);
+
+    juce::Path nose;
+    nose.startNewSubPath(-8, -27);
+    nose.lineTo(-2, -45);
+    nose.quadraticTo(0, -48, 2, -45);
+    nose.lineTo(8, -27);
+    nose.closeSubPath();
+    nose.applyTransform(juce::AffineTransform::rotation(angle));
+    g.setColour(juce::Colours::black.withAlpha(0.45f));
+    g.fillPath(nose, juce::AffineTransform::translation(1, 2));
+    g.setGradientFill(juce::ColourGradient(shine, origin.getPointOnCircumference(30, angle - 0.2f),
+                                           resin.darker(0.6f), origin.getPointOnCircumference(30, angle + 0.2f), false));
+    g.fillPath(nose);
+    g.setColour(ivory ? kGrooveDark : kTextPrimary);
+    g.drawLine({ origin.getPointOnCircumference(19, angle), origin.getPointOnCircumference(45, angle) }, 2.8f);
+}
+
+void drawSilverKnob(juce::Graphics& g, float angle, bool hover)
+{
+    const juce::Point<float> origin;
+    g.setGradientFill(juce::ColourGradient(kGrooveLight, -18, -40, kGrooveDark, 18, 40, false));
+    g.fillEllipse(disc(40));
+    g.setColour(juce::Colour(0xFF100F0E));
+    g.drawEllipse(disc(39), 1.8f);
+
+    // Broad lands separated by eight concave finger grips.
+    constexpr float pitch = juce::MathConstants<float>::twoPi / 8.0f;
+    constexpr float halfLand = 0.19f;
+    juce::Path grip;
+    grip.startNewSubPath(origin.getPointOnCircumference(33, angle - halfLand));
+    for (int i = 0; i < 8; ++i)
+    {
+        const float a = angle + pitch * static_cast<float>(i);
+        grip.quadraticTo(origin.getPointOnCircumference(35, a), origin.getPointOnCircumference(33, a + halfLand));
+        grip.quadraticTo(origin.getPointOnCircumference(23, a + pitch * 0.5f),
+                         origin.getPointOnCircumference(33, a + pitch - halfLand));
+    }
+    grip.closeSubPath();
+    g.setColour(juce::Colours::black.withAlpha(0.68f));
+    g.fillPath(grip, juce::AffineTransform::translation(0, 3));
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xFF494844), -17, -28, kGrooveDark, 14, 28, false));
+    g.fillPath(grip);
+    g.setColour(hover ? kAccentAmber : kTextMuted.withAlpha(0.5f));
+    g.strokePath(grip, juce::PathStrokeType(1.1f));
+    g.setColour(kGrooveDark);
+    g.fillEllipse(disc(25));
+
+    // Opposed highlights and fine circular tool marks on the turned aluminium.
+    g.setColour(juce::Colour(0xFFB5B4B0));
+    g.fillEllipse(disc(23));
+    constexpr float arc = juce::MathConstants<float>::twoPi / 96.0f;
+    juce::Path wedge;
+    for (int i = 0; i < 96; ++i)
+    {
+        const float a = static_cast<float>(i) * arc;
+        const float reflection = 0.5f + 0.5f * std::cos(4.0f * a + 0.6f);
+        g.setColour(juce::Colour(0xFF828383).interpolatedWith(juce::Colour(0xFFF4F2ED), reflection));
+        wedge.clear();
+        wedge.addTriangle(origin, origin.getPointOnCircumference(23, a), origin.getPointOnCircumference(23, a + arc * 1.4f));
+        g.fillPath(wedge);
+    }
+    g.setColour(juce::Colours::black.withAlpha(0.10f));
+    for (float r = 3; r < 23; r += 2) g.drawEllipse(disc(r), 0.6f);
+    g.setColour(kTextPrimary);
+    g.drawEllipse(disc(23), 0.8f);
+    g.drawLine({ origin.getPointOnCircumference(23, angle), origin.getPointOnCircumference(40, angle) }, 3.0f);
+}
+} // namespace
+
+void HardwareLookAndFeel::setKnobStyle(juce::Slider& slider, Knob style)
+{
+    slider.getProperties().set(knobStyleKey, static_cast<int>(style));
+    slider.repaint();
+}
+
 void HardwareLookAndFeel::drawRotarySlider(juce::Graphics& g,
                                            int x, int y, int width, int height,
                                            float sliderPosProportional,
@@ -232,6 +344,18 @@ void HardwareLookAndFeel::drawRotarySlider(juce::Graphics& g,
                       cy - skirtRadius + 2.2f * static_cast<float>(layer) * 0.55f,
                       (skirtRadius + expand * 0.4f) * 2.0f,
                       (skirtRadius + expand * 0.4f) * 2.0f);
+    }
+
+    const auto style = static_cast<Knob>(static_cast<int>(slider.getProperties().getWithDefault(knobStyleKey, 0)));
+    if (style != Knob::Standard && skirtRadius > 0.0f)
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        g.addTransform(juce::AffineTransform::scale(skirtRadius / 40.0f).translated(cx, cy));
+        if (style == Knob::FlutedSilver)
+            drawSilverKnob(g, angle, slider.isMouseOverOrDragging());
+        else
+            drawPointerKnob(g, style, angle, slider.isMouseOverOrDragging(), skirtRadius);
+        return;
     }
 
     // 3. Fluted dark bakelite skirt (rotates subtly with knob angle)
@@ -506,4 +630,75 @@ void HardwareLookAndFeel::drawLatch(juce::Graphics& g, juce::Rectangle<float> bo
         g.setColour(kTextPrimary.withAlpha(0.23f));
         g.drawLine(cx - 5 * u, y + u, cx + 5 * u, y + u, 0.8f);
     }
+}
+
+void HardwareLookAndFeel::drawVUMeter(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                      float needlePosition) const
+{
+    if (bounds.isEmpty()) return;
+    juce::Graphics::ScopedSaveState saved(g);
+    const float scale = juce::jmin(bounds.getWidth() / 300.0f, bounds.getHeight() / 170.0f);
+    g.addTransform(juce::AffineTransform::scale(scale).translated(bounds.getCentreX() - 150.0f * scale,
+                                                                 bounds.getCentreY() - 85.0f * scale));
+    const juce::Colour ink(0xFF25221D), red(0xFFAC3025);
+    const juce::Rectangle<float> frame(1, 1, 298, 168);
+    g.setColour(kGrooveLight);
+    g.fillRoundedRectangle(frame.translated(0, 1), 5);
+    g.setColour(kGrooveDark);
+    g.fillRoundedRectangle(frame, 5);
+    g.setColour(kHeaderTop);
+    g.fillRoundedRectangle(frame.reduced(2), 4);
+    g.setColour(juce::Colours::black);
+    g.fillRoundedRectangle(frame.reduced(6), 3);
+    g.setColour(juce::Colour(0xFFECE2C8));
+    g.fillRoundedRectangle(frame.reduced(9), 2);
+
+    // Linear mechanical travel: the dB markings are not equally spaced.
+    const juce::Point<float> pivot(150, 149);
+    constexpr float sweep = 1.0f; // radians either side of vertical
+    const auto angleFor = [](float db)
+    {
+        return sweep * (2.0f * std::pow(10.0f, (db - 3.0f) / 20.0f) - 1.0f);
+    };
+    const auto arc = [&](float from, float to, juce::Colour colour, float thickness)
+    {
+        juce::Path path;
+        path.addCentredArc(pivot.x, pivot.y, 111, 111, 0, from, to, true);
+        g.setColour(colour);
+        g.strokePath(path, juce::PathStrokeType(thickness));
+    };
+    arc(-sweep, angleFor(0), ink, 1.5f);
+    arc(angleFor(0), sweep, red, 3.5f);
+    g.setFont(makeBoldFont(13));
+    for (int db = -20; db <= 3; ++db)
+    {
+        if (db < -10 && db % 5 != 0) continue;
+        const bool labelled = db == -20 || db == -10 || db == -7 || db == -5 || db == -3 || db >= -1;
+        const float angle = angleFor(static_cast<float>(db));
+        g.setColour(db > 0 ? red : ink);
+        g.drawLine({ pivot.getPointOnCircumference(111, angle),
+                     pivot.getPointOnCircumference(labelled ? 121.0f : 116.0f, angle) }, db == 0 ? 2.3f : 1.3f);
+        if (labelled)
+        {
+            const auto pt = pivot.getPointOnCircumference(130, angle);
+            const auto text = db > 0 ? "+" + juce::String(db) : juce::String(db);
+            g.drawText(text, juce::Rectangle<float>(pt.x - 14, pt.y - 8, 28, 16), juce::Justification::centred, false);
+        }
+    }
+    g.setColour(ink);
+    g.setFont(makeBoldFont(19));
+    g.drawText("VU", 126, 84, 48, 24, juce::Justification::centred);
+
+    const float angle = sweep * (2.0f * juce::jlimit(0.0f, 1.0f, needlePosition) - 1.0f);
+    const auto tip = pivot.getPointOnCircumference(119, angle);
+    const auto edge = pivot.getPointOnCircumference(1.45f, angle + juce::MathConstants<float>::halfPi);
+    g.setColour(juce::Colour(0xFFCB3022));
+    juce::Path needle;
+    needle.addTriangle(edge, pivot + (pivot - edge), tip);
+    g.fillPath(needle);
+    g.drawLine({ pivot, tip }, 0.85f);
+    g.setColour(ink);
+    g.fillEllipse(pivot.x - 8, pivot.y - 8, 16, 16);
+    g.setColour(kGrooveLight);
+    g.fillEllipse(pivot.x - 3, pivot.y - 3, 6, 6);
 }
