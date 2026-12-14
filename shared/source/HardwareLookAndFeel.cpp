@@ -28,7 +28,10 @@ HardwareLookAndFeel::HardwareLookAndFeel()
       boldTypeface(juce::Typeface::createSystemTypefaceFor(
           PluginUIAssets::SatoshiBold_ttf,
           static_cast<size_t>(PluginUIAssets::SatoshiBold_ttfSize))),
-      panelTexture(createBrushedPanelTexture())
+      panelTexture(createBrushedPanelTexture()),
+      logoImage(juce::ImageFileFormat::loadFrom(
+          PluginUIAssets::AquaSlopperLogo_png,
+          static_cast<size_t>(PluginUIAssets::AquaSlopperLogo_pngSize)))
 {
     setColour(juce::PopupMenu::backgroundColourId, kPopupBg);
     setColour(juce::PopupMenu::textColourId, kTextPrimary);
@@ -141,18 +144,24 @@ void HardwareLookAndFeel::drawHeaderBar(juce::Graphics& g, juce::Rectangle<int> 
     g.setFont(makeMediumFont(16.0f));
     g.drawText(spacedTitle, bounds.withTrimmedLeft(18).withTrimmedRight(80), juce::Justification::centredLeft, true);
 
-    // Monark-style recessed hardware indicator pill on the right
-    const auto pill = juce::Rectangle<float>(static_cast<float>(bounds.getRight() - 56),
-                                             static_cast<float>(bounds.getCentreY() - 4),
-                                             38.0f, 8.0f);
-    g.setColour(kGrooveDark);
-    g.fillRoundedRectangle(pill, 4.0f);
-    g.setColour(kGrooveLight.withAlpha(0.45f));
-    g.drawRoundedRectangle(pill, 4.0f, 1.0f);
-
-    const auto bar = pill.reduced(3.0f, 2.5f);
-    g.setColour(kTextPrimary.withAlpha(0.90f));
-    g.fillRoundedRectangle(bar, 1.5f);
+    // AquaSlopper logo on the right (replaces the old indicator pill)
+    if (logoImage.isValid())
+    {
+        auto logoHeight = static_cast<float>(bounds.getHeight()) - 8.0f;
+        auto logoWidth = logoHeight * static_cast<float>(logoImage.getWidth())
+                       / static_cast<float>(logoImage.getHeight());
+        const auto maxLogoWidth = static_cast<float>(bounds.getWidth()) * 0.25f;
+        if (logoWidth > maxLogoWidth)
+        {
+            logoWidth = maxLogoWidth;
+            logoHeight = logoWidth * static_cast<float>(logoImage.getHeight())
+                       / static_cast<float>(logoImage.getWidth());
+        }
+        const juce::Rectangle<float> logoBounds(static_cast<float>(bounds.getRight()) - 10.0f - logoWidth,
+                                                static_cast<float>(bounds.getCentreY()) - logoHeight * 0.5f,
+                                                logoWidth, logoHeight);
+        g.drawImage(logoImage, logoBounds);
+    }
 }
 
 void HardwareLookAndFeel::drawSectionDivider(juce::Graphics& g, int x, int topY, int bottomY) const
