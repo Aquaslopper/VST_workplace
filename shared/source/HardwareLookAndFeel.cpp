@@ -176,7 +176,8 @@ void drawPointerKnob(juce::Graphics& g, Knob style, float angle, bool hover, flo
 {
     const bool ivory = style == Knob::PointerIvory;
     const auto resin = ivory ? juce::Colour(0xFFDFD2AF) : style == Knob::PointerBrown
-        ? juce::Colour(0xFF793F32) : juce::Colour(0xFF292724);
+        ? juce::Colour(0xFF793F32) : style == Knob::PointerBlue
+        ? juce::Colour(0xFF3D5A80) : juce::Colour(0xFF292724);
     const auto shine = resin.interpolatedWith(juce::Colours::white, ivory ? 0.48f : 0.19f);
     g.setGradientFill(juce::ColourGradient(resin, -15, -38, resin.darker(1.3f), 15, 38, false));
     g.fillEllipse(disc(40));

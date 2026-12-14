@@ -97,6 +97,7 @@ PluginProcessor::PluginProcessor()
     group = std::make_unique<Group>("master", "Master", "|");
     add(input, "input", "Input", -24, 6, 0, " dB");
     add(synergy, "synergy", "Synergy", 0, 100, 0, "%");
+    add(dysergie, "dysergie", "Dysergie", 0, 100, 100, "%", 1);
     add(output, "output", "Output", -60, 0, 0, " dB");
     toggle(active, "active", "Active", true);
     addParameterGroup(std::move(group));
@@ -136,6 +137,7 @@ public:
         placeControl(*fx.params[external], "Source", { 739, 378, 86, 70 }, Knob::Standard, &source);
         knob(input, "Input", 112, 474, 60);
         knob(synergy, "Synergy", 354, 460, 84, Knob::PointerBrown);
+        knob(dysergie, "Dysergie", 475, 460, 84, Knob::PointerBlue);
         knob(output, "Output", 596, 474, 60);
         const SwitchSpec power { "active", Type::Latch, Finish::Ivory };
         placeControl(*fx.params[active], "Active", { 780, 474, 100, 92 }, Knob::Standard, &power);
@@ -377,7 +379,7 @@ struct PluginProcessor::Engine
         // Gain trim adds exactly its dB to the applied bass gain (Waves: the
         // designated gain indicated is the gain applied; Eksa: gain trim = exact dB).
         v[shelfGain] /= 20.0f;
-        for (auto i : { ratio, sizeTrim, decay, damping, diffusionTrim, early, lowReturn, chorusDepth, chorusReturn })
+        for (auto i : { ratio, sizeTrim, decay, damping, diffusionTrim, early, lowReturn, chorusDepth, chorusReturn, dysergie })
             v[i] /= 100.0f;
         // Match the three packed game sliders and the separate action target.
         for (auto i : { boost, space, chorusAmount }) v[i] = std::round(v[i] * 10.0f) / 1000.0f;
@@ -452,11 +454,13 @@ struct PluginProcessor::Engine
         room_side = side_lp + (room_side - side_lp) * room;
         const float wet_gain = room * rev * 2.20f * sc_dim * (1 - 0.10f * tail_releasing);
         const float dry_gain = 1 - 0.15f * room * rev;
-        float out_l = dry_l, out_r = dry_r;
+        // Dysergie scales only the direct dry component at the mix; the room
+        // feed and detectors above keep the full post-bass dry signal.
+        float out_l = dry_l * v[dysergie], out_r = dry_r * v[dysergie];
         if (room * rev > 0.00001f)
         {
-            out_l = dry_l*dry_gain + (room_mid + room_side)*wet_gain;
-            out_r = dry_r*dry_gain + (room_mid - room_side)*wet_gain;
+            out_l = dry_l*dry_gain*v[dysergie] + (room_mid + room_side)*wet_gain;
+            out_r = dry_r*dry_gain*v[dysergie] + (room_mid - room_side)*wet_gain;
         }
 
         left.history.data[left.history.index] = out_l;
@@ -584,7 +588,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
         if (!finiteValue(b)) b = 0;
         e.process(a, b, key, v, filters);
         if (!r) a = b = 0.5f * (a + b);
-        const bool transparent = e.rev == 0 && v[input] == 1 && v[output] == 1
+        const bool transparent = e.rev == 0 && v[input] == 1 && v[output] == 1 && v[dysergie] == 1
                                && (e.extMix == 0 || e.keyEnv <= v[threshold] || v[duck] == 0);
         const auto compare = [&](T original, float result, uint32_t& seed)
         {

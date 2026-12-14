@@ -16,7 +16,7 @@ public:
     void drawHeaderBar(juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& title) const;
     void drawSectionDivider(juce::Graphics& g, int x, int topY, int bottomY) const;
 
-    enum class Knob { Standard, PointerIvory, PointerBrown, PointerBlack, FlutedSilver };
+    enum class Knob { Standard, PointerIvory, PointerBrown, PointerBlack, FlutedSilver, PointerBlue };
     static void setKnobStyle(juce::Slider&, Knob);
 
     void drawRotarySlider(juce::Graphics& g,
