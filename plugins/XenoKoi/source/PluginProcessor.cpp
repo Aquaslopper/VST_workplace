@@ -70,10 +70,10 @@ PluginProcessor::PluginProcessor()
     group = std::make_unique<Group>("room", "Space", "|");
     add(space, "space", "Space", 0, 100, 50, "%");
     add(sizeTrim, "size", "Room Size Scale", 50, 150, 100, "%", 1);
-    add(decay, "decay", "Feedback Offset", -30, 5, 0, "%");
+    add(decay, "decay", "Feedback Offset", -30, 25, 0, "%");
     add(damping, "damping", "Damping Offset", -20, 45, 0, "%");
     add(predelay, "predelay", "Pre-delay", 0, 90, 25, " ms");
-    add(diffusionTrim, "diffusion", "Diffusion Offset", -25, 35, 0, "%");
+    add(diffusionTrim, "diffusion", "Diffusion Offset", -25, 60, 0, "%");
     add(early, "early", "Early Reflections", 0, 30, 12, "%");
     add(roomHP, "room_hp", "Room High Pass", -1, 3, 0, "", 0.01f, 1.0f, 1.0f, 200.0f);
     add(roomLP, "room_lp", "Room Low Pass", -2, 1, 0, "", 0.01f, 1.0f, 1.0f, 5000.0f);
@@ -443,7 +443,7 @@ struct PluginProcessor::Engine
         if ((v[external] > 0 ? keyEnv : roomEnv) > v[threshold]) signalHold = 0.10f;
 
         const float size = (0.65f + 1.85f*room) * v[sizeTrim] * scale;
-        const float diffusion = juce::jlimit(0.0f, 0.7f, 0.25f + 0.10f*room + v[diffusionTrim]);
+        const float diffusion = juce::jlimit(0.0f, 0.9f, 0.25f + 0.10f*room + v[diffusionTrim]);
         const float pre_delay = v[predelay] * 44.1f * scale;
         const float early_l = left.pre.tap(pre_delay), early_r = right.pre.tap(pre_delay);
         left.pre.push(dry_l); right.pre.push(dry_r);
@@ -463,8 +463,10 @@ struct PluginProcessor::Engine
         float room_side = right.high.run(wet_stereo, c.high);
         const float mid_lp = left.low.run(room_mid, c.low);
         const float side_lp = right.low.run(room_side, c.low);
-        room_mid = mid_lp + (room_mid - mid_lp) * room;
-        room_side = side_lp + (room_side - side_lp) * room;
+        // LP always full (owner decision; deviates from the reference
+        // room-macro blend, which bypassed the LP at Space = 100 %).
+        room_mid = mid_lp;
+        room_side = side_lp;
         const float wet_gain = room * rev * 2.20f * sc_dim * (1 - 0.10f * tail_releasing);
         const float dry_gain = 1 - 0.15f * room * rev;
         // Dysergie scales only the direct dry component at the mix; the room
