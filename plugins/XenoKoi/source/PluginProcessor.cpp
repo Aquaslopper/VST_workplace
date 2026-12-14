@@ -10,6 +10,18 @@ bool finiteValue(double x) noexcept
 {
     return (std::bit_cast<uint64_t>(x) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
 }
+
+float attackReleaseCoefficient(float timeMs, double sampleRate) noexcept
+{
+    if (!finiteValue(timeMs) || timeMs <= 0.0f || !finiteValue(sampleRate) || sampleRate <= 0.0)
+        return 1.0f;
+
+    // Same exponential ballistics convention as JUCE's BallisticsFilter:
+    // the parameter is the displayed time in milliseconds.
+    const double exponent = -juce::MathConstants<double>::twoPi * 1000.0
+                          / (sampleRate * static_cast<double>(timeMs));
+    return static_cast<float>(1.0 - std::exp(exponent));
+}
 }
 
 PluginProcessor::PluginProcessor()
@@ -25,10 +37,12 @@ PluginProcessor::PluginProcessor()
                    bool duckDb = false)
     {
         const auto text = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [unit, interval, displayScale, baseHz, dbFromLinear, ratioDisplay, duckDb](float value, int)
+            [index, unit, interval, displayScale, baseHz, dbFromLinear, ratioDisplay, duckDb](float value, int)
             {
+                if (index == threshold)
+                    return juce::String(value, 1) + " dBFS";
                 if (duckDb)
-                    return juce::String(-20.0f * std::log10(1.0f + value), 1) + " dB";
+                    return juce::String(value, 1) + " dB";
                 if (ratioDisplay)
                     return juce::String(1.0f + value * 0.02f, 1) + ":1";
                 if (dbFromLinear)
@@ -38,8 +52,50 @@ PluginProcessor::PluginProcessor()
                 const int digits = interval * displayScale < 0.01f ? 3 : interval * displayScale < 0.1f ? 2 : interval * displayScale < 1 ? 1 : 0;
                 return juce::String(value * displayScale, digits) + unit;
             });
+
+        auto range = juce::NormalisableRange<float>(lo, hi, interval, skew);
+        float defaultValue = initial;
+        if (index == threshold)
+        {
+            // Express the sidechain threshold in dBFS while preserving the old
+            // normalized automation/state mapping from the linear-amplitude range.
+            const float minDb = juce::Decibels::gainToDecibels(lo, -100.0f);
+            const float maxDb = juce::Decibels::gainToDecibels(hi, -100.0f);
+            const auto fromNormalized = [lo, hi, skew](float, float, float normalized)
+            {
+                const float amplitude = lo + (hi - lo) * std::pow(normalized, 1.0f / skew);
+                return juce::Decibels::gainToDecibels(amplitude, -100.0f);
+            };
+            const auto toNormalized = [lo, hi, skew](float rangeStart, float rangeEnd, float dbfs)
+            {
+                const float amplitude = juce::Decibels::decibelsToGain(juce::jlimit(rangeStart, rangeEnd, dbfs), -100.0f);
+                const float proportion = juce::jlimit(0.0f, 1.0f, (amplitude - lo) / (hi - lo));
+                return std::pow(proportion, skew);
+            };
+            range = juce::NormalisableRange<float>(minDb, maxDb, fromNormalized, toNormalized);
+            defaultValue = juce::Decibels::gainToDecibels(initial, -100.0f);
+        }
+        else if (index == duck)
+        {
+            // Re-express the legacy 0..20 control as its actual attenuation in
+            // dB. The custom mapping preserves its normalized host automation.
+            const float legacyMaximum = hi;
+            const float maxDb = 20.0f * std::log10(1.0f + legacyMaximum);
+            const auto fromNormalized = [legacyMaximum](float, float, float normalized)
+            {
+                return 20.0f * std::log10(1.0f + legacyMaximum * normalized);
+            };
+            const auto toNormalized = [legacyMaximum](float rangeStart, float rangeEnd, float db)
+            {
+                const float gain = juce::Decibels::decibelsToGain(juce::jlimit(rangeStart, rangeEnd, db));
+                return (gain - 1.0f) / legacyMaximum;
+            };
+            range = juce::NormalisableRange<float>(0.0f, maxDb, fromNormalized, toNormalized);
+            defaultValue = 20.0f * std::log10(1.0f + initial);
+        }
+
         auto p = std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(id, 1), name,
-            juce::NormalisableRange<float>(lo, hi, interval, skew), initial, text);
+            std::move(range), defaultValue, text);
         params[index] = p.get();
         group->addChild(std::move(p));
     };
@@ -94,8 +150,8 @@ PluginProcessor::PluginProcessor()
     group = std::make_unique<Group>("sidechain", "Sidechain", "|");
     add(threshold, "threshold", "SC Threshold", 0.001f, 1, 0.08f, "", 0.001f, 0.45f, 1.0f, 0.0f, true);
     add(duck, "duck", "SC Amount", 0, 20, 2.2f, "", 0.1f, 1.0f, 1.0f, 0.0f, false, false, true);
-    add(attack, "attack", "SC Attack", 10, 500, 100, " ms", 1, 1.0f, 0.02011f);
-    add(release, "release", "SC Release", 10, 500, 100, " ms", 1, 1.0f, 2.0067f);
+    add(attack, "attack", "SC Attack", 10, 500, 100, " ms", 1);
+    add(release, "release", "SC Release", 10, 500, 100, " ms", 1);
     toggle(external, "external", "External Sidechain", false);
     addParameterGroup(std::move(group));
 
@@ -150,7 +206,7 @@ public:
         placeControl(*fx.params[decoupled], "Decoupled", { 662, 474, 96, 92 }, Knob::Standard, &decouple);
         const SwitchSpec power { "active", Type::Latch, Finish::Ivory };
         placeControl(*fx.params[active], "Active", { 780, 474, 100, 92 }, Knob::Standard, &power);
-        const SwitchSpec limit { "limiter", Type::Toggle };
+        const SwitchSpec limit { "limiter", Type::Latch, Finish::Ivory };
         placeControl(*fx.params[limiter], "Limiter", { 882, 474, 62, 92 }, Knob::Standard, &limit);
     }
 
@@ -360,11 +416,11 @@ struct PluginProcessor::Engine
 {
     Channel left, right;
     BiquadState chorusFilter;
-    float scale = 1, bassEnv = 0, roomEnv = 0, keyEnv = 0, phase = 0;
-    float rev = 0, bass = 0, room = 0.5f, chorus = 0;
+    float scale = 1, bassEnv = 0, phase = 0;
+    float wetMix = 0, bass = 0, room = 0.5f, chorus = 0;
     float rise = 0, fall = 0, effectSpeed = 0, fadeStep = 0, meterSpeed = 0;
-    float wet = 1, extMix = 0, level = 0, signalHold = 0, peakHold = 0;
-    float duckRoom = 1, duckKey = 1;
+    float wet = 1, level = 0, signalHold = 0, peakHold = 0;
+    float sidechainGain = 1;
     uint32_t fpdL = 0x783ad71bu, fpdR = 0xb67026d3u;
     Values previous {};
     struct Filters { Coefficients bass, high, low, side; } filters {};
@@ -383,8 +439,11 @@ struct PluginProcessor::Engine
     {
         v[bassAttack] = timed(0.0004f, v[bassAttack]);
         v[bassRelease] = timed(0.00016f, v[bassRelease]);
-        v[attack] = timed(0.011274f, v[attack]);
-        v[release] = timed(0.000113f, v[release]);
+        const double sampleRate = 44100.0 * static_cast<double>(scale);
+        v[attack] = attackReleaseCoefficient(v[attack], sampleRate);
+        v[release] = attackReleaseCoefficient(v[release], sampleRate);
+        v[threshold] = juce::Decibels::decibelsToGain(v[threshold], -100.0f);
+        v[duck] = juce::Decibels::decibelsToGain(-v[duck], -100.0f);
         v[input] = juce::Decibels::decibelsToGain(v[input]);
         v[output] = juce::Decibels::decibelsToGain(v[output]);
         // Trim the added shelf component only; unity leaves its original mix intact.
@@ -400,16 +459,18 @@ struct PluginProcessor::Engine
 
     void process(float& dry_l, float& dry_r, float key, const Values& v, const Filters& c) noexcept
     {
+        const float dryInputL = dry_l;
+        const float dryInputR = dry_r;
         const float target = v[synergy];
-        follow(rev, target, rise, fall);
-        if (std::abs(target - rev) < 0.0001f) rev = target;
+        follow(wetMix, target, rise, fall);
+        if (std::abs(target - wetMix) < 0.0001f) wetMix = target;
         const auto smooth = [this](float& x, float to)
         {
             x += (to - x) * effectSpeed;
             if (std::abs(to - x) < 0.0001f) x = to;
         };
         smooth(bass, v[boost]); smooth(room, v[space]); smooth(chorus, v[chorusAmount]);
-        const float bass_amount = bass * rev;
+        const float bass_amount = bass;
         const float shelf_mix = (powf(10, bass_amount) - 1) / 2.16227766f * v[shelfGain];
         const float added_l = (left.bass.run(dry_l, c.bass) - dry_l) * shelf_mix;
         const float added_r = (right.bass.run(dry_r, c.bass) - dry_r) * shelf_mix;
@@ -428,31 +489,33 @@ struct PluginProcessor::Engine
             dry_l += blend_l * bass_gain;
             dry_r += blend_r * bass_gain;
         }
+        // Separate the generated bass return from the original dry input.
+        const float bassWetL = dry_l - dryInputL;
+        const float bassWetR = dry_r - dryInputR;
 
-        // INT shapes the room. EXT hands the controls to a separate full-output
-        // detector and retains the game's internal room ducking at its tuning.
-        const float dry_abs = 0.5f * (fabsf(dry_l) + fabsf(dry_r));
-        follow(roomEnv, dry_abs, v[attack], v[release]);
-        // Official ducker law (Allen & Heath Qu-24: "Depth – Sets how much the
-        // channel signal will be ducked"; "Attack – Sets how fast the channel
-        // signal is ducked to the level set by the Depth control"): a triggered
-        // signal is ducked by exactly the displayed Amount in dB; attack/release
-        // set how fast the gain reaches and leaves that level.
-        const float duckTarget = 1.0f / (1.0f + v[duck]);
-        const float roomTrig = dry_abs > v[threshold] ? duckTarget : 1.0f;
-        duckRoom += (roomTrig - duckRoom) * (roomTrig < duckRoom ? v[attack] : v[release]);
-        const float sc_dim = duckRoom;
-        follow(keyEnv, key, v[attack], v[release]);
-        if ((v[external] > 0 ? keyEnv : roomEnv) > v[threshold]) signalHold = 0.10f;
+        // Use one selected peak detector for the whole processed output. In INT
+        // mode it follows the post-bass signal; in EXT mode it follows the
+        // optional sidechain input. The gain stage is applied after all effects.
+        const float internalKey = juce::jmax(std::abs(dry_l), std::abs(dry_r));
+        float detectorLevel = v[external] >= 0.5f ? key : internalKey;
+        if (!finiteValue(detectorLevel)) detectorLevel = 0.0f;
+        const bool aboveThreshold = detectorLevel > v[threshold];
+        if (aboveThreshold) signalHold = 0.10f;
+        const float targetSidechainGain = aboveThreshold ? v[duck] : 1.0f;
+        sidechainGain += (targetSidechainGain - sidechainGain)
+                       * (targetSidechainGain < sidechainGain ? v[attack] : v[release]);
+        if (std::abs(targetSidechainGain - sidechainGain) < 1.0e-7f)
+            sidechainGain = targetSidechainGain;
 
         const float size = (0.65f + 1.85f*room) * v[sizeTrim] * scale;
         const float diffusion = juce::jlimit(0.0f, 0.9f, 0.25f + 0.10f*room + v[diffusionTrim]);
         const float pre_delay = v[predelay] * 44.1f * scale;
         const float early_l = left.pre.tap(pre_delay), early_r = right.pre.tap(pre_delay);
         left.pre.push(dry_l); right.pre.push(dry_r);
-        const float tail_releasing = target + 0.02f < rev ? 1.0f : 0.0f;
-        const float feed_l = early_l*0.020f + early_r*0.005f;
-        const float feed_r = early_r*0.020f + early_l*0.005f;
+        const float tail_releasing = target + 0.02f < wetMix ? 1.0f : 0.0f;
+        constexpr float kFeedGain = 0.020f;
+        const float feed_l = early_l * kFeedGain;
+        const float feed_r = early_r * kFeedGain;
         const float feedback = juce::jlimit(0.0f, 0.98f, (0.55f + 0.38f*room) - 0.08f*tail_releasing + v[decay]);
         const float damp = juce::jlimit(0.0f, 0.85f, 0.40f - 0.20f*room + v[damping]);
         const float wet_l = left.roomReturn(0, feed_l, size, feedback, damp, diffusion) + early_l * v[early];
@@ -470,26 +533,21 @@ struct PluginProcessor::Engine
         // room-macro blend, which bypassed the LP at Space = 100 %).
         room_mid = mid_lp;
         room_side = side_lp;
-        const float wet_gain = room * rev * 2.20f * sc_dim * (1 - 0.10f * tail_releasing);
-        const float dry_gain = 1 - 0.15f * room * rev;
-        // Dysergie scales only the direct dry component at the mix; the room
-        // feed and detectors above keep the full post-bass dry signal.
-        const bool roomOn = room * rev > 0.00001f;
-        const float directL = roomOn ? dry_l*dry_gain : dry_l;
-        const float directR = roomOn ? dry_r*dry_gain : dry_r;
-        const float wetOutL = roomOn ? (room_mid + room_side)*wet_gain : 0.0f;
-        const float wetOutR = roomOn ? (room_mid - room_side)*wet_gain : 0.0f;
-        float out_l = directL * v[dysergie] + wetOutL;
-        float out_r = directR * v[dysergie] + wetOutR;
-        // Chorus tap: coupled feeds the Dysergie-scaled mix (out), decoupled
-        // always feeds the unscaled mix (direct + wet). v[decoupled] is
-        // block-interpolated in render(), so switching blends over one block.
-        const float tapL = out_l + (directL + wetOutL - out_l) * v[decoupled];
-        const float tapR = out_r + (directR + wetOutR - out_r) * v[decoupled];
+        const float wet_gain = room * 2.20f * (1 - 0.10f * tail_releasing);
+        const bool roomOn = room > 0.00001f;
+        const float spaceWetL = roomOn ? (room_mid + room_side)*wet_gain : 0.0f;
+        const float spaceWetR = roomOn ? (room_mid - room_side)*wet_gain : 0.0f;
+        // Coupled chorus follows the Dysergie-scaled direct signal; decoupled
+        // chorus uses its full level. Both wet returns remain independent.
+        const float chorusDryScale = v[dysergie] + (1.0f - v[dysergie]) * v[decoupled];
+        const float tapL = dry_l * chorusDryScale + spaceWetL;
+        const float tapR = dry_r * chorusDryScale + spaceWetR;
+        float wetSignalL = bassWetL + spaceWetL;
+        float wetSignalR = bassWetR + spaceWetR;
 
         left.history.data[left.history.index] = tapL;
         right.history.data[right.history.index] = tapR;
-        const float amount = chorus * rev;
+        const float amount = chorus;
         if (amount > 0.00001f)
         {
             const float depth = 264*chorus * v[chorusDepth];
@@ -498,15 +556,19 @@ struct PluginProcessor::Engine
             const float va = 0.5f*(left.history.tap(d1) + right.history.tap(d1));
             const float vb = 0.5f*(left.history.tap(d2) + right.history.tap(d2));
             const float voice_side = 2.0f * chorusFilter.run(0.5f*(va - vb), c.side) * v[chorusReturn];
-            out_l += amount*voice_side;
-            out_r -= amount*voice_side;
+            wetSignalL += amount*voice_side;
+            wetSignalR -= amount*voice_side;
         }
         left.history.advance(); right.history.advance();
         phase += 6.28318530718f * v[chorusRate] / (44100 * scale);
         if (phase >= 6.28318530718f) phase -= 6.28318530718f;
 
+        // Synergy is the master wet gain for every effect return; Dysergie
+        // independently scales the unprocessed input path.
+        float out_l = dryInputL * v[dysergie] + wetSignalL * wetMix;
+        float out_r = dryInputR * v[dysergie] + wetSignalR * wetMix;
         const float maximum = fmaxf(fabsf(out_l), fabsf(out_r));
-        if (rev > 0.00001f && chorus + bass + room > 0.00001f && maximum > 0.88f)
+        if (wetMix > 0.00001f && chorus + bass + room > 0.00001f && maximum > 0.88f)
         {
             // Limiter toggle blends the gain reduction out over one block
             // (v[limiter] is block-interpolated), so switching never clicks.
@@ -514,9 +576,7 @@ struct PluginProcessor::Engine
             const float applied = 1.0f + (gain - 1.0f) * v[limiter];
             out_l *= applied; out_r *= applied;
         }
-        const float keyTrig = key > v[threshold] ? duckTarget : 1.0f;
-        duckKey += (keyTrig - duckKey) * (keyTrig < duckKey ? v[attack] : v[release]);
-        const float trim = v[output] * (1 + extMix * (duckKey - 1));
+        const float trim = v[output] * sidechainGain;
         dry_l = out_l * trim;
         dry_r = out_r * trim;
     }
@@ -546,15 +606,14 @@ void PluginProcessor::reset()
     auto& e = *engine;
     e.left.clear(); e.right.clear();
     e.chorusFilter = {};
-    e.bassEnv = e.roomEnv = e.keyEnv = e.phase = 0;
-    e.rev = e.bass = e.chorus = 0;
+    e.bassEnv = e.phase = 0;
+    e.wetMix = e.bass = e.chorus = 0;
     e.room = 0.5f;
     e.level = e.signalHold = e.peakHold = 0;
-    e.duckRoom = e.duckKey = 1;
+    e.sidechainGain = 1.0f;
     e.previous = e.mapped(settings());
     e.filters = e.coefficients(e.previous);
     e.wet = e.previous[active];
-    e.extMix = e.previous[external];
     vu.store(0); detector.store(0); peak.store(0);
 }
 
@@ -601,7 +660,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
                 v[i] = e.previous[i] + t * (next[i] - e.previous[i]);
         const Engine::Filters filters { e.filters.bass.towards(end.bass, t), e.filters.high.towards(end.high, t),
                                         e.filters.low.towards(end.low, t), e.filters.side.towards(end.side, t) };
-        e.extMix = advance(e.extMix, next[external]);
         e.wet = advance(e.wet, next[active]);
         e.signalHold = juce::jmax(0.0f, e.signalHold - dt);
         e.peakHold = juce::jmax(0.0f, e.peakHold - dt);
@@ -615,8 +673,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
         if (!finiteValue(b)) b = 0;
         e.process(a, b, key, v, filters);
         if (!r) a = b = 0.5f * (a + b);
-        const bool transparent = e.rev == 0 && v[input] == 1 && v[output] == 1 && v[dysergie] == 1
-                               && (e.extMix == 0 || e.keyEnv <= v[threshold] || v[duck] == 0);
+        const bool transparent = e.wetMix == 0 && v[input] == 1 && v[output] == 1 && v[dysergie] == 1
+                               && e.sidechainGain >= 1.0f - 1.0e-7f;
         const auto compare = [&](T original, float result, uint32_t& seed)
         {
             if (e.wet == 0.0f || transparent) return original;
