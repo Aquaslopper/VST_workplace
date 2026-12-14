@@ -64,6 +64,7 @@ PluginProcessor::PluginProcessor()
     add(ratio, "ratio", "Bass Ratio", 0, 200, 100, "", 1, 1.0f, 1.0f, 0.0f, false, true);
     add(bassAttack, "bass_atk", "Bass Attack", 10, 400, 100, " ms", 1, 1.0f, 0.5668f);
     add(bassRelease, "bass_rel", "Bass Release", 10, 400, 100, " ms", 1, 1.0f, 1.4172f);
+    add(monoBass, "mono_bass", "Bass Mono", 0, 100, 0, "%", 1);
     addParameterGroup(std::move(group));
 
     group = std::make_unique<Group>("room", "Space", "|");
@@ -140,6 +141,7 @@ public:
         const SwitchSpec source { "external", Type::Toggle };
         placeControl(*fx.params[external], "Source", { 739, 378, 86, 70 }, Knob::Standard, &source);
         knob(input, "Input", 112, 474, 60);
+        knob(monoBass, "Mono", 230, 474, 60);
         knob(synergy, "Synergy", 354, 460, 84, Knob::PointerBrown);
         knob(dysergie, "Dysergie", 475, 460, 84, Knob::PointerBlue);
         knob(output, "Output", 596, 474, 60);
@@ -385,7 +387,7 @@ struct PluginProcessor::Engine
         // Gain trim adds exactly its dB to the applied bass gain (Waves: the
         // designated gain indicated is the gain applied; Eksa: gain trim = exact dB).
         v[shelfGain] /= 20.0f;
-        for (auto i : { ratio, sizeTrim, decay, damping, diffusionTrim, early, lowReturn, chorusDepth, chorusReturn, dysergie })
+        for (auto i : { ratio, sizeTrim, decay, damping, diffusionTrim, early, lowReturn, chorusDepth, chorusReturn, dysergie, monoBass })
             v[i] /= 100.0f;
         // Match the three packed game sliders and the separate action target.
         for (auto i : { boost, space, chorusAmount }) v[i] = std::round(v[i] * 10.0f) / 1000.0f;
@@ -408,15 +410,20 @@ struct PluginProcessor::Engine
         const float shelf_mix = (powf(10, bass_amount) - 1) / 2.16227766f * v[shelfGain];
         const float added_l = (left.bass.run(dry_l, c.bass) - dry_l) * shelf_mix;
         const float added_r = (right.bass.run(dry_r, c.bass) - dry_r) * shelf_mix;
-        const float bass_peak = fmaxf(fabsf(added_l), fabsf(added_r));
+        // Mono blend: the shelf is linear, so its mono added component is
+        // exactly the average of the two channel components.
+        const float added_m = 0.5f * (added_l + added_r);
+        const float blend_l = added_l + (added_m - added_l) * v[monoBass];
+        const float blend_r = added_r + (added_m - added_r) * v[monoBass];
+        const float bass_peak = fmaxf(fabsf(blend_l), fabsf(blend_r));
         follow(bassEnv, bass_peak, v[bassAttack], v[bassRelease]);
         // Official ratio law: R is the slope above the threshold exactly as displayed.
         const float bass_gain = bassEnv > v[bassThreshold]
             ? powf(bassEnv / v[bassThreshold], (1 / (1 + 2*v[ratio])) - 1) : 1;
         if (bass_amount > 0.00001f)
         {
-            dry_l += added_l * bass_gain;
-            dry_r += added_r * bass_gain;
+            dry_l += blend_l * bass_gain;
+            dry_r += blend_r * bass_gain;
         }
 
         // INT shapes the room. EXT hands the controls to a separate full-output

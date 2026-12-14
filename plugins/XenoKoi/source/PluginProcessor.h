@@ -36,7 +36,7 @@ private:
     enum Param { boost, bassFreq, shelfGain, bassThreshold, ratio, bassAttack, bassRelease,
                  space, sizeTrim, decay, damping, predelay, diffusionTrim, early, roomHP, roomLP, lowReturn,
                  chorusAmount, chorusRate, chorusDepth, delayA, delayB, chorusHP, chorusReturn,
-                 threshold, duck, attack, release, external, input, synergy, output, active, dysergie, decoupled, count };
+                 threshold, duck, attack, release, external, input, synergy, output, active, dysergie, decoupled, monoBass, count };
     using Values = std::array<float, count>;
     std::array<juce::AudioProcessorParameterWithID*, count> params {};
     Values settings() const noexcept;
