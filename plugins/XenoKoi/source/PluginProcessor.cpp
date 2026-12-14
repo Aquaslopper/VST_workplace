@@ -49,6 +49,9 @@ PluginProcessor::PluginProcessor()
         if (index == external)
             attrs = attrs.withStringFromValueFunction([](bool on, int) { return juce::String(on ? "EXT" : "INT"); })
                          .withValueFromStringFunction([](const juce::String& s) { return s.equalsIgnoreCase("EXT") || s == "1"; });
+        if (index == decoupled)
+            attrs = attrs.withStringFromValueFunction([](bool on, int) { return juce::String(on ? "ON" : "OFF"); })
+                         .withValueFromStringFunction([](const juce::String& s) { return s.equalsIgnoreCase("ON") || s == "1"; });
         auto p = std::make_unique<juce::AudioParameterBool>(juce::ParameterID(id, 1), name, initial, attrs);
         params[index] = p.get();
         group->addChild(std::move(p));
@@ -84,6 +87,7 @@ PluginProcessor::PluginProcessor()
     add(delayB, "delay_b", "Delay B Offset", -10, 10, 0, " ms");
     add(chorusHP, "chorus_hp", "Chorus High Pass", -1, 3, 0, "", 0.01f, 1.0f, 1.0f, 200.0f);
     add(chorusReturn, "return", "Chorus Return Scale", 0, 150, 100, "%", 1);
+    toggle(decoupled, "decoupled", "Decoupled", false);
     addParameterGroup(std::move(group));
 
     group = std::make_unique<Group>("sidechain", "Sidechain", "|");
@@ -139,6 +143,8 @@ public:
         knob(synergy, "Synergy", 354, 460, 84, Knob::PointerBrown);
         knob(dysergie, "Dysergie", 475, 460, 84, Knob::PointerBlue);
         knob(output, "Output", 596, 474, 60);
+        const SwitchSpec decouple { "decoupled", Type::Toggle };
+        placeControl(*fx.params[decoupled], "Decoupled", { 662, 474, 96, 92 }, Knob::Standard, &decouple);
         const SwitchSpec power { "active", Type::Latch, Finish::Ivory };
         placeControl(*fx.params[active], "Active", { 780, 474, 100, 92 }, Knob::Standard, &power);
     }
@@ -196,7 +202,7 @@ PluginProcessor::Values PluginProcessor::settings() const noexcept
     for (size_t i = 0; i < count; ++i)
     {
         const auto& param = *params[i];
-        if (i == external || i == active) values[i] = param.getValue() >= 0.5f ? 1.0f : 0.0f;
+        if (i == external || i == active || i == decoupled) values[i] = param.getValue() >= 0.5f ? 1.0f : 0.0f;
         else
         {
             const auto& p = static_cast<const juce::AudioParameterFloat&>(param);
@@ -456,15 +462,21 @@ struct PluginProcessor::Engine
         const float dry_gain = 1 - 0.15f * room * rev;
         // Dysergie scales only the direct dry component at the mix; the room
         // feed and detectors above keep the full post-bass dry signal.
-        float out_l = dry_l * v[dysergie], out_r = dry_r * v[dysergie];
-        if (room * rev > 0.00001f)
-        {
-            out_l = dry_l*dry_gain*v[dysergie] + (room_mid + room_side)*wet_gain;
-            out_r = dry_r*dry_gain*v[dysergie] + (room_mid - room_side)*wet_gain;
-        }
+        const bool roomOn = room * rev > 0.00001f;
+        const float directL = roomOn ? dry_l*dry_gain : dry_l;
+        const float directR = roomOn ? dry_r*dry_gain : dry_r;
+        const float wetOutL = roomOn ? (room_mid + room_side)*wet_gain : 0.0f;
+        const float wetOutR = roomOn ? (room_mid - room_side)*wet_gain : 0.0f;
+        float out_l = directL * v[dysergie] + wetOutL;
+        float out_r = directR * v[dysergie] + wetOutR;
+        // Chorus tap: coupled feeds the Dysergie-scaled mix (out), decoupled
+        // always feeds the unscaled mix (direct + wet). v[decoupled] is
+        // block-interpolated in render(), so switching blends over one block.
+        const float tapL = out_l + (directL + wetOutL - out_l) * v[decoupled];
+        const float tapR = out_r + (directR + wetOutR - out_r) * v[decoupled];
 
-        left.history.data[left.history.index] = out_l;
-        right.history.data[right.history.index] = out_r;
+        left.history.data[left.history.index] = tapL;
+        right.history.data[right.history.index] = tapR;
         const float amount = chorus * rev;
         if (amount > 0.00001f)
         {
