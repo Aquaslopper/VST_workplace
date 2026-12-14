@@ -39,6 +39,11 @@ PluginProcessor::PluginProcessor()
         const auto text = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [index, unit, interval, displayScale, baseHz, dbFromLinear, ratioDisplay, duckDb](float value, int)
             {
+                if (index == scDetector)
+                {
+                    static const char* labels[] { "L", "Avg", "Max", "R" };
+                    return juce::String(labels[juce::jlimit(0, 3, juce::roundToInt(value))]);
+                }
                 if (index == threshold)
                     return juce::String(value, 1) + " dBFS";
                 if (duckDb)
@@ -134,6 +139,7 @@ PluginProcessor::PluginProcessor()
     add(roomHP, "room_hp", "Room High Pass", -1, 3, 0, "", 0.01f, 1.0f, 1.0f, 200.0f);
     add(roomLP, "room_lp", "Room Low Pass", -2, 1, 0, "", 0.01f, 1.0f, 1.0f, 5000.0f);
     add(lowReturn, "low_return", "Room Low Return Scale", 0, 200, 100, "%", 1);
+    add(stereoOffset, "stereo_offset", "Stereo Offset", -24, 24, 0, " samples", 1);
     addParameterGroup(std::move(group));
 
     group = std::make_unique<Group>("chorus", "Chorus", "|");
@@ -142,6 +148,8 @@ PluginProcessor::PluginProcessor()
     add(chorusDepth, "depth", "Chorus Depth", 0, 150, 100, " ms", 1, 1.0f, 0.05986f);
     add(delayA, "delay_a", "Delay A Offset", -5, 10, 0, " ms");
     add(delayB, "delay_b", "Delay B Offset", -10, 10, 0, " ms");
+    add(phaseA, "phase_a", "Phase A", 0, 360, 0, " deg", 1);
+    add(phaseB, "phase_b", "Phase B", 0, 360, 90, " deg", 1);
     add(chorusHP, "chorus_hp", "Chorus High Pass", -1, 3, 0, "", 0.01f, 1.0f, 1.0f, 200.0f);
     add(chorusReturn, "return", "Chorus Return Scale", 0, 150, 100, "%", 1);
     toggle(decoupled, "decoupled", "Decoupled", false);
@@ -153,6 +161,7 @@ PluginProcessor::PluginProcessor()
     add(attack, "attack", "SC Attack", 10, 500, 100, " ms", 1);
     add(release, "release", "SC Release", 10, 500, 100, " ms", 1);
     toggle(external, "external", "External Sidechain", false);
+    add(scDetector, "sc_detector", "SC Detector", 0, 3, 2, "", 1);
     addParameterGroup(std::move(group));
 
     group = std::make_unique<Group>("master", "Master", "|");
@@ -170,7 +179,7 @@ class PluginProcessor::Editor final : public BasePluginEditor
 public:
     explicit Editor(PluginProcessor& owner) : BasePluginEditor(owner, CustomPanel{}), fx(owner)
     {
-        setSize(960, 582);
+        setSize(960, 656);
         auto knob = [&](Param index, const char* label, int x, int y, int diameter, Knob style = Knob::Standard)
         {
             const int w = juce::jmax(86, diameter + 12);
@@ -187,34 +196,37 @@ public:
         pair(112, 0, bassFreq, "Freq", shelfGain, "Gain");
         pair(112, 1, bassThreshold, "Threshold", ratio, "Ratio");
         pair(112, 2, bassAttack, "Attack", bassRelease, "Release");
+        knob(monoBass, "Mono", 112, 452, 44);
         const char* labels[] { "Size", "Feedback", "Damping", "Pre-delay", "Diffusion", "Early", "High Pass", "Low Pass", "Low return" };
         for (int i = 0; i < 9; ++i)
             knob(static_cast<Param>(sizeTrim + i), labels[i], 268 + (i % 3) * 86, 230 + (i / 3) * 74, 44);
+        placeControl(*fx.params[stereoOffset], "Stereo Offset", { 294, 452, 120, 70 });
         pair(596, 0, chorusRate, "Rate", chorusDepth, "Depth");
         pair(596, 1, delayA, "Delay A", delayB, "Delay B");
         pair(596, 2, chorusHP, "HP", chorusReturn, "Return");
+        pair(596, 3, phaseA, "Phase A", phaseB, "Phase B");
         pair(830, 0, threshold, "Threshold", duck, "Amount");
         pair(830, 1, attack, "Attack", release, "Release");
         const SwitchSpec source { "external", Type::Toggle };
         placeControl(*fx.params[external], "Source", { 739, 378, 86, 70 }, Knob::Standard, &source);
-        knob(input, "Input", 112, 474, 60);
-        knob(monoBass, "Mono", 230, 474, 60);
-        knob(synergy, "Synergy", 354, 460, 84, Knob::PointerBrown);
-        knob(dysergie, "Dysergie", 475, 460, 84, Knob::PointerBlue);
-        knob(output, "Output", 596, 474, 60);
+        knob(scDetector, "Detector", 830, 452, 44);
+        knob(input, "Input", 112, 548, 60);
+        knob(synergy, "Synergy", 354, 534, 84, Knob::PointerBrown);
+        knob(dysergie, "Dysergie", 475, 534, 84, Knob::PointerBlue);
+        knob(output, "Output", 596, 548, 60);
         const SwitchSpec decouple { "decoupled", Type::Toggle };
-        placeControl(*fx.params[decoupled], "Decoupled", { 662, 474, 96, 92 }, Knob::Standard, &decouple);
+        placeControl(*fx.params[decoupled], "Decoupled", { 662, 548, 96, 92 }, Knob::Standard, &decouple);
         const SwitchSpec power { "active", Type::Latch, Finish::Ivory };
-        placeControl(*fx.params[active], "Active", { 780, 474, 100, 92 }, Knob::Standard, &power);
+        placeControl(*fx.params[active], "Active", { 780, 548, 100, 92 }, Knob::Standard, &power);
         const SwitchSpec limit { "limiter", Type::Latch, Finish::Ivory };
-        placeControl(*fx.params[limiter], "Limiter", { 882, 474, 62, 92 }, Knob::Standard, &limit);
+        placeControl(*fx.params[limiter], "Limiter", { 882, 548, 62, 92 }, Knob::Standard, &limit);
     }
 
     void paint(juce::Graphics& g) override
     {
         BasePluginEditor::paint(g);
         auto& theme = hardware();
-        for (int x : { 218, 490, 702 }) theme.drawSectionDivider(g, x, 52, 445);
+        for (int x : { 218, 490, 702 }) theme.drawSectionDivider(g, x, 52, 519);
         const auto title = [&](const char* label, int centre, int y)
         {
             g.setColour(juce::Colour(0xFFD9D4C8));
@@ -222,7 +234,7 @@ public:
         };
         g.setFont(theme.makeBoldFont(12));
         title("BASS", 112, 52); title("SPACE", 354, 52); title("CHORUS", 596, 52); title("MASTER", 830, 52);
-        for (int y : { 219, 453 })
+        for (int y : { 219, 527 })
         {
             g.setColour(juce::Colour(0xFF151412));
             g.drawHorizontalLine(y, 14, 946);
@@ -359,15 +371,18 @@ struct Channel
         for (auto& x : lpMemory) x = 0;
         bass = high = low = {};
     }
-    float roomReturn(int ch, float feed, float size, float feedback, float damp, float diffusion) noexcept
+    float roomReturn(int ch, float feed, float size, float feedback, float damp, float diffusion, float offsetSamples) noexcept
     {
         static constexpr int lengths[2][8] { {1123,1201,1289,1367,1433,1499,1571,1627},
                                              {1126,1204,1292,1370,1436,1502,1574,1631} };
         static constexpr int allpass[2][4] { {557,443,337,227}, {561,446,341,231} };
+        // Stereo Offset trims the right taps on top of the built-in +3/+4
+        // sample right-channel lengths above. 0 preserves the original tunings.
+        const float offset = ch == 1 ? offsetSamples : 0.0f;
         float acc = 0;
         for (int i = 0; i < 8; ++i)
         {
-            const float out = comb[i].tap(float(lengths[ch][i]) * size);
+            const float out = comb[i].tap((float(lengths[ch][i]) + offset) * size);
             lpMemory[i] = out * (1.0f - damp) + lpMemory[i] * damp;
             comb[i].push(juce::jlimit(-0.80f, 0.80f, feed + lpMemory[i] * feedback));
             acc += lpMemory[i];
@@ -375,7 +390,7 @@ struct Channel
         acc *= 7.0f;
         for (int i = 0; i < 4; ++i)
         {
-            const float buf = ap[i].tap(float(allpass[ch][i]) * size);
+            const float buf = ap[i].tap((float(allpass[ch][i]) + offset) * size);
             const float in = acc;
             acc = buf - diffusion * in;
             ap[i].push(in + diffusion * acc);
@@ -444,6 +459,8 @@ struct PluginProcessor::Engine
         v[release] = attackReleaseCoefficient(v[release], sampleRate);
         v[threshold] = juce::Decibels::decibelsToGain(v[threshold], -100.0f);
         v[duck] = juce::Decibels::decibelsToGain(-v[duck], -100.0f);
+        v[phaseA] *= 0.01745329252f; // degrees to radians
+        v[phaseB] *= 0.01745329252f;
         v[input] = juce::Decibels::decibelsToGain(v[input]);
         v[output] = juce::Decibels::decibelsToGain(v[output]);
         // Trim the added shelf component only; unity leaves its original mix intact.
@@ -457,7 +474,7 @@ struct PluginProcessor::Engine
         return v;
     }
 
-    void process(float& dry_l, float& dry_r, float key, const Values& v, const Filters& c) noexcept
+    void process(float& dry_l, float& dry_r, float keyL, float keyR, const Values& v, const Filters& c) noexcept
     {
         const float dryInputL = dry_l;
         const float dryInputR = dry_r;
@@ -495,9 +512,15 @@ struct PluginProcessor::Engine
 
         // Use one selected peak detector for the whole processed output. In INT
         // mode it follows the post-bass signal; in EXT mode it follows the
-        // optional sidechain input. The gain stage is applied after all effects.
-        const float internalKey = juce::jmax(std::abs(dry_l), std::abs(dry_r));
-        float detectorLevel = v[external] >= 0.5f ? key : internalKey;
+        // optional sidechain input. The Detector knob (scDetector) picks the
+        // channel combination: 0 = L, 1 = Avg, 2 = Max (original), 3 = R.
+        // The gain stage is applied after all effects.
+        const float detL = v[external] >= 0.5f ? std::abs(keyL) : std::abs(dry_l);
+        const float detR = v[external] >= 0.5f ? std::abs(keyR) : std::abs(dry_r);
+        float detectorLevel = juce::jmax(detL, detR);
+        if (v[scDetector] < 0.5f) detectorLevel = detL;
+        else if (v[scDetector] < 1.5f) detectorLevel = 0.5f * (detL + detR);
+        else if (v[scDetector] > 2.5f) detectorLevel = detR;
         if (!finiteValue(detectorLevel)) detectorLevel = 0.0f;
         const bool aboveThreshold = detectorLevel > v[threshold];
         if (aboveThreshold) signalHold = 0.10f;
@@ -518,8 +541,8 @@ struct PluginProcessor::Engine
         const float feed_r = early_r * kFeedGain;
         const float feedback = juce::jlimit(0.0f, 0.98f, (0.55f + 0.38f*room) - 0.08f*tail_releasing + v[decay]);
         const float damp = juce::jlimit(0.0f, 0.85f, 0.40f - 0.20f*room + v[damping]);
-        const float wet_l = left.roomReturn(0, feed_l, size, feedback, damp, diffusion) + early_l * v[early];
-        const float wet_r = right.roomReturn(1, feed_r, size, feedback, damp, diffusion) + early_r * v[early];
+        const float wet_l = left.roomReturn(0, feed_l, size, feedback, damp, diffusion, v[stereoOffset]) + early_l * v[early];
+        const float wet_r = right.roomReturn(1, feed_r, size, feedback, damp, diffusion, v[stereoOffset]) + early_r * v[early];
         const float wet_mono = 0.5f * (wet_l + wet_r);
         const float wet_stereo = 0.5f * (wet_l - wet_r);
         float bass_late = juce::jlimit(0.0f, 0.3f, room * 2.5f);
@@ -551,8 +574,10 @@ struct PluginProcessor::Engine
         if (amount > 0.00001f)
         {
             const float depth = 264*chorus * v[chorusDepth];
-            const float d1 = (662 + v[delayA]*44.1f + depth*sinf(phase)) * scale;
-            const float d2 = (1014 + v[delayB]*44.1f + depth*cosf(phase)) * scale;
+            // Phase A/B offset each voice's LFO. Defaults 0/90 deg reproduce
+            // the original fixed sin(phase)/cos(phase) quadrature.
+            const float d1 = (662 + v[delayA]*44.1f + depth*sinf(phase + v[phaseA])) * scale;
+            const float d2 = (1014 + v[delayB]*44.1f + depth*sinf(phase + v[phaseB])) * scale;
             const float va = 0.5f*(left.history.tap(d1) + right.history.tap(d1));
             const float vb = 0.5f*(left.history.tap(d2) + right.history.tap(d2));
             const float voice_side = 2.0f * chorusFilter.run(0.5f*(va - vb), c.side) * v[chorusReturn];
@@ -656,7 +681,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
         Values v = next;
         // The four game macros already have their own sample-wise smoothing.
         for (size_t i = 0; i < count; ++i)
-            if (i != boost && i != space && i != chorusAmount && i != synergy && i != external && i != active)
+            if (i != boost && i != space && i != chorusAmount && i != synergy && i != external && i != scDetector && i != active)
                 v[i] = e.previous[i] + t * (next[i] - e.previous[i]);
         const Engine::Filters filters { e.filters.bass.towards(end.bass, t), e.filters.high.towards(end.high, t),
                                         e.filters.low.towards(end.low, t), e.filters.side.towards(end.side, t) };
@@ -667,11 +692,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
         const T dryR = r && finiteValue(r[n]) ? r[n] : dryL;
         float a = static_cast<float>(dryL) * v[input];
         float b = static_cast<float>(dryR) * v[input];
-        float key = keyL ? static_cast<float>(juce::jmax(std::abs(keyL[n]), std::abs(keyR[n]))) : 0.0f;
-        if (!finiteValue(key)) key = 0.0f;
+        float keySampleL = keyL ? static_cast<float>(keyL[n]) : 0.0f;
+        float keySampleR = keyR ? static_cast<float>(keyR[n]) : 0.0f;
+        if (!finiteValue(keySampleL)) keySampleL = 0.0f;
+        if (!finiteValue(keySampleR)) keySampleR = 0.0f;
         if (!finiteValue(a)) a = 0;
         if (!finiteValue(b)) b = 0;
-        e.process(a, b, key, v, filters);
+        e.process(a, b, keySampleL, keySampleR, v, filters);
         if (!r) a = b = 0.5f * (a + b);
         const bool transparent = e.wetMix == 0 && v[input] == 1 && v[output] == 1 && v[dysergie] == 1
                                && e.sidechainGain >= 1.0f - 1.0e-7f;
