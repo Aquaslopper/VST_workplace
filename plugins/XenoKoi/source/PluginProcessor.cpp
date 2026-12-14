@@ -342,6 +342,9 @@ struct Delay
         const int capacity = static_cast<int>(data.size());
         float position = static_cast<float>(index) - juce::jlimit(1.0f, float(capacity - 1), delay);
         if (position < 0) position += float(capacity);
+        // When index - delay is a tiny negative value the float addition above
+        // can round up to exactly capacity; wrap to 0 so the tap stays in range.
+        if (position >= float(capacity)) position = 0.0f;
         const int i = static_cast<int>(position);
         const float fraction = position - float(i);
         return data[i] + fraction * (data[i + 1 == capacity ? 0 : i + 1] - data[i]);
@@ -648,7 +651,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
     juce::ScopedNoDenormals noDenormals;
     const auto* in = getBus(true, 0);
     const auto* out = getBus(false, 0);
-    if (!in || !out || !in->isEnabled() || !out->isEnabled() || !engine)
+    // A host that hands over fewer channels than the active layout implies would
+    // make getBusBuffer() read past the buffer's channel pointers.
+    const bool shortBuffer = audio.getNumChannels()
+                           < juce::jmax(getTotalNumInputChannels(), getTotalNumOutputChannels());
+    if (!in || !out || !in->isEnabled() || !out->isEnabled() || !engine || shortBuffer)
     {
         audio.clear();
         return;

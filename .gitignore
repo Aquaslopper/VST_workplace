@@ -77,3 +77,6 @@ pluginval_Windows.zip
 .vs/
 .vscode/
 .DS_Store
+
+# test harness artifacts
+test/build/
