@@ -123,7 +123,7 @@ public:
 
         nameLabel.setText(displayLabel.toUpperCase(), juce::dontSendNotification);
         nameLabel.setJustificationType(juce::Justification::centred);
-        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 9.0f : 10.5f));
+        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 10.5f : 12.0f));
         const auto* paramWithId = dynamic_cast<const juce::AudioProcessorParameterWithID*>(&param);
         const bool isWarningParam = (paramWithId != nullptr && paramWithId->paramID == "bus_drive");
         nameLabel.setColour(juce::Label::textColourId, isWarningParam ? kWarningLabelColour : kLabelColour);
@@ -151,7 +151,7 @@ public:
         }
 
         valueLabel.setJustificationType(juce::Justification::centred);
-        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 8.5f : 10.0f));
+        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 11.0f : 12.5f));
         valueLabel.setColour(juce::Label::textColourId, kValueColour);
         valueLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(valueLabel);
@@ -180,7 +180,7 @@ public:
     void resized() override
     {
         auto area = getLocalBounds();
-        const int labelH = isCompact ? 13 : 16;
+        const int labelH = isCompact ? 15 : 19;
         nameLabel.setBounds(area.removeFromTop(labelH));
         valueLabel.setBounds(area.removeFromBottom(labelH));
         if (isLamp) return;

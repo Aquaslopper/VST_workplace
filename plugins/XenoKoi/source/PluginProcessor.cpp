@@ -72,7 +72,7 @@ PluginProcessor::PluginProcessor()
     add(sizeTrim, "size", "Room Size Scale", 50, 150, 100, "%", 1);
     add(decay, "decay", "Feedback Offset", -30, 5, 0, "%");
     add(damping, "damping", "Damping Offset", -20, 45, 0, "%");
-    add(predelay, "predelay", "Pre-delay", 1, 90, 25, " ms");
+    add(predelay, "predelay", "Pre-delay", 0, 90, 25, " ms");
     add(diffusionTrim, "diffusion", "Diffusion Offset", -25, 35, 0, "%");
     add(early, "early", "Early Reflections", 0, 30, 12, "%");
     add(roomHP, "room_hp", "Room High Pass", -1, 3, 0, "", 0.01f, 1.0f, 1.0f, 200.0f);
