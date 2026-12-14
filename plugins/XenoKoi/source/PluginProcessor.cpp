@@ -384,9 +384,9 @@ struct PluginProcessor::Engine
         v[release] = timed(0.000113f, v[release]);
         v[input] = juce::Decibels::decibelsToGain(v[input]);
         v[output] = juce::Decibels::decibelsToGain(v[output]);
-        // Gain trim adds exactly its dB to the applied bass gain (Waves: the
-        // designated gain indicated is the gain applied; Eksa: gain trim = exact dB).
-        v[shelfGain] /= 20.0f;
+        // Trim the added shelf component only; unity leaves its original mix intact.
+        v[shelfGain] = v[shelfGain] == 0.0f ? 1.0f
+            : (std::pow(10.0f, (10.0f + v[shelfGain]) / 20.0f) - 1.0f) / 2.16227766f;
         for (auto i : { ratio, sizeTrim, decay, damping, diffusionTrim, early, lowReturn, chorusDepth, chorusReturn, dysergie, monoBass })
             v[i] /= 100.0f;
         // Match the three packed game sliders and the separate action target.
