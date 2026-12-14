@@ -574,7 +574,7 @@ void testLayouts()
             h.proc.processBlock(buf, midi); // OOB if getBusBuffer misbehaves
             double sum = 0;
             for (int i = 0; i < 256; ++i) sum += std::fabs(buf.getSample(0, i));
-            if (sum < 1.0e-9) note("short sidechain buffer: main output silent");
+            if (sum < 1.0e-9) _exit(3); // main bus must keep rendering
             _exit(0);
         }
         int status = 0;
@@ -583,6 +583,8 @@ void testLayouts()
             fail("short sidechain buffer: processBlock crashed with signal " +
                  std::to_string(WTERMSIG(status)) +
                  " (OOB sidechain read in render())");
+        else if (WEXITSTATUS(status) == 3)
+            fail("short sidechain buffer: main output went silent (must render without the key)");
         else if (WEXITSTATUS(status) != 0)
             fail("short sidechain buffer: child exited " + std::to_string(WEXITSTATUS(status)));
         else
@@ -594,6 +596,38 @@ void testLayouts()
     h.setWetProbe();
     for (int i = 0; i < 40; ++i) h.run(256);
     if (h.windowLevel() < 1.0e-4) fail("layout: dead after short-buffer test");
+}
+
+// Verifies the INT/EXT sidechain detector actually drives the output trim:
+// EXT ducks on the key signal only, INT ducks on its own input only.
+// Defaults: threshold -21.94 dBFS (linear 0.08), SC Amount -5.05 dB (gain
+// ~0.56), attack/release 100 ms -> settle within ~700 ms of audio.
+void testSidechain()
+{
+    std::printf("[test] sidechain INT/EXT ducking\n");
+    Host h;
+    h.indexParams();
+    const auto measure = [&](bool ext, bool withKey)
+    {
+        h.configure(44100.0, 512, true);
+        h.setNorm("external", ext ? 1.0f : 0.0f);
+        for (int i = 0; i < 60; ++i) h.run(512, withKey);
+        return h.windowLevel();
+    };
+    const double extKey = measure(true, true);
+    const double extNoKey = measure(true, false);
+    const double intKey = measure(false, true);
+    const double intNoKey = measure(false, false);
+    std::printf("  [sc] ext+key=%.4f ext-nokey=%.4f int+key=%.4f int-nokey=%.4f\n",
+                extKey, extNoKey, intKey, intNoKey);
+    if (extNoKey < 1.0e-4 || intNoKey < 1.0e-4) { fail("sidechain: silent without key"); return; }
+    if (extKey > 0.75 * extNoKey)
+        fail("sidechain: EXT did not duck on the key (ratio " +
+             std::to_string(extKey / extNoKey) + ")");
+    const double ratio = intKey / intNoKey;
+    if (std::abs(ratio - 1.0) > 0.05)
+        fail("sidechain: INT reacted to the key instead of ignoring it (ratio " +
+             std::to_string(ratio) + ")");
 }
 
 void testHostWeirdness()
@@ -747,6 +781,7 @@ int main(int argc, char** argv)
     testParamSweep();
     testLifecycle();
     testLayouts();
+    testSidechain();
     testHostWeirdness();
     testStereoOffsetCombos();
     testLongRun();
