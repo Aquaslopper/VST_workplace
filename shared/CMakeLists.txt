@@ -5,6 +5,7 @@ juce_add_binary_data(PluginUIAssets
         assets/SatoshiRegular.ttf
         assets/SatoshiMedium.ttf
         assets/SatoshiBold.ttf
+        assets/AquaSlopperLogo.png
 )
 
 add_library(PluginUI STATIC

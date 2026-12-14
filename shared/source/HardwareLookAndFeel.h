@@ -54,6 +54,7 @@ private:
     juce::Typeface::Ptr mediumTypeface;
     juce::Typeface::Ptr boldTypeface;
     juce::Image panelTexture;
+    juce::Image logoImage;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(HardwareLookAndFeel)
 };
