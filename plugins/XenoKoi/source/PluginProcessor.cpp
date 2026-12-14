@@ -49,7 +49,7 @@ PluginProcessor::PluginProcessor()
         if (index == external)
             attrs = attrs.withStringFromValueFunction([](bool on, int) { return juce::String(on ? "EXT" : "INT"); })
                          .withValueFromStringFunction([](const juce::String& s) { return s.equalsIgnoreCase("EXT") || s == "1"; });
-        if (index == decoupled)
+        if (index == decoupled || index == limiter)
             attrs = attrs.withStringFromValueFunction([](bool on, int) { return juce::String(on ? "ON" : "OFF"); })
                          .withValueFromStringFunction([](const juce::String& s) { return s.equalsIgnoreCase("ON") || s == "1"; });
         auto p = std::make_unique<juce::AudioParameterBool>(juce::ParameterID(id, 1), name, initial, attrs);
@@ -105,6 +105,7 @@ PluginProcessor::PluginProcessor()
     add(dysergie, "dysergie", "Dysergie", 0, 100, 100, "%", 1);
     add(output, "output", "Output", -60, 0, 0, " dB");
     toggle(active, "active", "Active", true);
+    toggle(limiter, "limiter", "Limiter", true);
     addParameterGroup(std::move(group));
 }
 
@@ -149,6 +150,8 @@ public:
         placeControl(*fx.params[decoupled], "Decoupled", { 662, 474, 96, 92 }, Knob::Standard, &decouple);
         const SwitchSpec power { "active", Type::Latch, Finish::Ivory };
         placeControl(*fx.params[active], "Active", { 780, 474, 100, 92 }, Knob::Standard, &power);
+        const SwitchSpec limit { "limiter", Type::Toggle };
+        placeControl(*fx.params[limiter], "Limiter", { 882, 474, 62, 92 }, Knob::Standard, &limit);
     }
 
     void paint(juce::Graphics& g) override
@@ -204,7 +207,7 @@ PluginProcessor::Values PluginProcessor::settings() const noexcept
     for (size_t i = 0; i < count; ++i)
     {
         const auto& param = *params[i];
-        if (i == external || i == active || i == decoupled) values[i] = param.getValue() >= 0.5f ? 1.0f : 0.0f;
+        if (i == external || i == active || i == decoupled || i == limiter) values[i] = param.getValue() >= 0.5f ? 1.0f : 0.0f;
         else
         {
             const auto& p = static_cast<const juce::AudioParameterFloat&>(param);
@@ -505,8 +508,11 @@ struct PluginProcessor::Engine
         const float maximum = fmaxf(fabsf(out_l), fabsf(out_r));
         if (rev > 0.00001f && chorus + bass + room > 0.00001f && maximum > 0.88f)
         {
+            // Limiter toggle blends the gain reduction out over one block
+            // (v[limiter] is block-interpolated), so switching never clicks.
             const float gain = soft_knee_limit(maximum, 0.95f, 1.06f) / maximum;
-            out_l *= gain; out_r *= gain;
+            const float applied = 1.0f + (gain - 1.0f) * v[limiter];
+            out_l *= applied; out_r *= applied;
         }
         const float keyTrig = key > v[threshold] ? duckTarget : 1.0f;
         duckKey += (keyTrig - duckKey) * (keyTrig < duckKey ? v[attack] : v[release]);
