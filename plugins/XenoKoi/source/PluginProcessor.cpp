@@ -513,8 +513,9 @@ struct PluginProcessor::Engine
         const float early_l = left.pre.tap(pre_delay), early_r = right.pre.tap(pre_delay);
         left.pre.push(dry_l); right.pre.push(dry_r);
         const float tail_releasing = target + 0.02f < wetMix ? 1.0f : 0.0f;
-        const float feed_l = early_l*0.020f + early_r*0.005f;
-        const float feed_r = early_r*0.020f + early_l*0.005f;
+        constexpr float kFeedGain = 0.020f;
+        const float feed_l = early_l * kFeedGain;
+        const float feed_r = early_r * kFeedGain;
         const float feedback = juce::jlimit(0.0f, 0.98f, (0.55f + 0.38f*room) - 0.08f*tail_releasing + v[decay]);
         const float damp = juce::jlimit(0.0f, 0.85f, 0.40f - 0.20f*room + v[damping]);
         const float wet_l = left.roomReturn(0, feed_l, size, feedback, damp, diffusion) + early_l * v[early];
