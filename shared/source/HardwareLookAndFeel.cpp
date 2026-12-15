@@ -276,6 +276,51 @@ void drawSilverKnob(juce::Graphics& g, float angle, bool hover)
     g.drawEllipse(disc(23), 0.8f);
     g.drawLine({ origin.getPointOnCircumference(23, angle), origin.getPointOnCircumference(40, angle) }, 3.0f);
 }
+
+void drawSilverRedKnob(juce::Graphics& g, float angle, bool hover)
+{
+    const juce::Point<float> origin;
+    g.setGradientFill(juce::ColourGradient(kGrooveLight, -18, -40, kGrooveDark, 18, 40, false));
+    g.fillEllipse(disc(40));
+    g.setColour(juce::Colour(0xFF100F0E));
+    g.drawEllipse(disc(39), 1.8f);
+
+    // Compact dark-slate skirt around a radial-brushed silver cap.
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xFF525458), -16, -34, juce::Colour(0xFF1E1F22), 16, 34, false));
+    g.fillEllipse(disc(36));
+    g.setColour(hover ? kAccentAmber : kTextMuted.withAlpha(0.45f));
+    g.drawEllipse(disc(36), 1.1f);
+    g.setColour(kGrooveDark);
+    g.fillEllipse(disc(31));
+
+    g.setColour(juce::Colour(0xFFB8B8B5));
+    g.fillEllipse(disc(29));
+    constexpr float arc = juce::MathConstants<float>::twoPi / 48.0f;
+    juce::Path wedge;
+    for (int i = 0; i < 48; ++i)
+    {
+        const float a = static_cast<float>(i) * arc;
+        const float reflection = 0.5f + 0.5f * std::cos(4.0f * a + 0.5f);
+        g.setColour(juce::Colour(0xFF8B8E90).interpolatedWith(juce::Colour(0xFFF6F5F1), reflection));
+        wedge.clear();
+        wedge.addTriangle(origin, origin.getPointOnCircumference(29, a), origin.getPointOnCircumference(29, a + arc * 1.4f));
+        g.fillPath(wedge);
+    }
+    g.setColour(juce::Colours::black.withAlpha(0.09f));
+    for (float r = 6.0f; r < 29.0f; r += 6.0f) g.drawEllipse(disc(r), 0.7f);
+    g.setColour(kTextPrimary.withAlpha(0.85f));
+    g.drawEllipse(disc(29), 0.8f);
+
+    // Signature crimson-red hairline pointer.
+    const auto p0 = origin.getPointOnCircumference(8.0f, angle);
+    const auto p1 = origin.getPointOnCircumference(38.0f, angle);
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.drawLine({ p0.translated(0.0f, 1.0f), p1.translated(0.0f, 1.0f) }, 3.8f);
+    g.setColour(juce::Colour(0xFFE44C35));
+    g.drawLine({ p0, p1 }, 3.0f);
+    g.setColour(juce::Colour(0xFFFF7A62).withAlpha(0.75f));
+    g.drawLine({ origin.getPointOnCircumference(11.0f, angle), origin.getPointOnCircumference(36.0f, angle) }, 1.1f);
+}
 } // namespace
 
 void HardwareLookAndFeel::setKnobStyle(juce::Slider& slider, Knob style)
@@ -362,6 +407,8 @@ void HardwareLookAndFeel::drawRotarySlider(juce::Graphics& g,
         g.addTransform(juce::AffineTransform::scale(skirtRadius / 40.0f).translated(cx, cy));
         if (style == Knob::FlutedSilver)
             drawSilverKnob(g, angle, slider.isMouseOverOrDragging());
+        else if (style == Knob::SilverRed)
+            drawSilverRedKnob(g, angle, slider.isMouseOverOrDragging());
         else
             drawPointerKnob(g, style, angle, slider.isMouseOverOrDragging(), skirtRadius);
         return;
@@ -430,6 +477,53 @@ void HardwareLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int 
                                            float sliderPos, float minPos, float maxPos,
                                            juce::Slider::SliderStyle style, juce::Slider& slider)
 {
+    if (style == juce::Slider::LinearHorizontal)
+    {
+        const float cy = static_cast<float>(y) + 0.5f * static_cast<float>(height);
+        const float left = static_cast<float>(x);
+        const float travel = static_cast<float>(width);
+
+        // Recessed slot with a lower lip and paired silk-screen graduations.
+        g.setColour(kGrooveLight);
+        g.fillRoundedRectangle(left - 3.0f, cy - 2.5f, travel + 7.0f, 7.0f, 3.5f);
+        g.setColour(kGrooveDark);
+        g.fillRoundedRectangle(left - 4.0f, cy - 3.5f, travel + 7.0f, 7.0f, 3.5f);
+        g.setColour(juce::Colour(0xFF0C0B0A));
+        g.fillRoundedRectangle(left - 2.0f, cy - 2.0f, travel + 4.0f, 4.0f, 2.0f);
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float tx = left + travel * static_cast<float>(i) / 10.0f;
+            const bool major = i % 5 == 0;
+            const float end = major ? 21.0f : 18.0f;
+            g.setColour(tx <= sliderPos ? kTextPrimary.withAlpha(0.85f) : kTextMuted.withAlpha(0.55f));
+            g.drawLine(tx, cy - end, tx, cy - 9.0f, major ? 1.4f : 1.0f);
+            g.drawLine(tx, cy + 9.0f, tx, cy + end, major ? 1.4f : 1.0f);
+        }
+
+        // Tall ribbed cap with bevel and an ivory hairline index at the actual value.
+        const juce::Rectangle<float> cap(sliderPos - 8.0f, cy - 13.0f, 16.0f, 26.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.45f));
+        g.fillRoundedRectangle(cap.expanded(1.0f).translated(0.0f, 2.0f), 2.0f);
+        juce::ColourGradient face(juce::Colour(0xFF68655D), sliderPos, cap.getY(),
+                                  kGrooveDark, sliderPos, cap.getBottom(), false);
+        face.addColour(0.16, juce::Colour(0xFF474540));
+        face.addColour(0.80, juce::Colour(0xFF242320));
+        g.setGradientFill(face);
+        g.fillRoundedRectangle(cap, 1.5f);
+        g.setColour(slider.isMouseOverOrDragging() ? kAccentAmber.withAlpha(0.75f) : kGrooveLight);
+        g.drawRoundedRectangle(cap, 1.5f, 1.0f);
+        for (float offset : { -5.0f, -3.0f, 3.0f, 5.0f })
+        {
+            g.setColour(kGrooveDark);
+            g.drawLine(sliderPos + offset, cy - 10.0f, sliderPos + offset, cy + 10.0f);
+            g.setColour(juce::Colours::white.withAlpha(0.12f));
+            g.drawLine(sliderPos + offset + 1.0f, cy - 10.0f, sliderPos + offset + 1.0f, cy + 10.0f);
+        }
+        g.setColour(kTextPrimary);
+        g.fillRect(sliderPos - 1.0f, cy - 12.0f, 2.0f, 24.0f);
+        return;
+    }
+
     if (style != juce::Slider::LinearVertical)
     {
         juce::LookAndFeel_V4::drawLinearSlider(g, x, y, width, height, sliderPos, minPos, maxPos, style, slider);
@@ -710,4 +804,303 @@ void HardwareLookAndFeel::drawVUMeter(juce::Graphics& g, juce::Rectangle<float> 
     g.fillEllipse(pivot.x - 8, pivot.y - 8, 16, 16);
     g.setColour(kGrooveLight);
     g.fillEllipse(pivot.x - 3, pivot.y - 3, 6, 6);
+}
+
+namespace
+{
+juce::Rectangle<float> adsrPlotBounds(juce::Rectangle<float> bounds) noexcept
+{
+    const float pad = juce::jmin(11.0f, juce::jmin(bounds.getWidth(), bounds.getHeight()) * 0.14f);
+    return bounds.reduced(pad);
+}
+} // namespace
+
+std::array<juce::Point<float>, 4> HardwareLookAndFeel::adsrNodePoints(juce::Rectangle<float> bounds,
+                                                                      const ADSR& env)
+{
+    const auto plot = adsrPlotBounds(bounds);
+    const float segW = plot.getWidth() * 0.28f;
+    const float holdW = plot.getWidth() * 0.16f;
+    const float a = juce::jlimit(0.0f, 1.0f, env.attack);
+    const float d = juce::jlimit(0.0f, 1.0f, env.decay);
+    const float s = juce::jlimit(0.0f, 1.0f, env.sustain);
+    const float r = juce::jlimit(0.0f, 1.0f, env.release);
+
+    const float ax = plot.getX() + a * segW;
+    const float dx = ax + d * segW;
+    const float sx = dx + holdW;
+    const float rx = sx + r * segW;
+    const float sy = plot.getBottom() - s * plot.getHeight();
+    return {
+        juce::Point<float>(ax, plot.getY()),
+        juce::Point<float>(dx, sy),
+        juce::Point<float>(sx, sy),
+        juce::Point<float>(rx, plot.getBottom())
+    };
+}
+
+HardwareLookAndFeel::ADSR HardwareLookAndFeel::dragADSRNode(juce::Rectangle<float> bounds, ADSR env,
+                                                            int nodeIndex, juce::Point<float> pos)
+{
+    const auto plot = adsrPlotBounds(bounds);
+    if (plot.getWidth() <= 1.0f || plot.getHeight() <= 1.0f)
+        return env;
+
+    const float segW = plot.getWidth() * 0.28f;
+    const float holdW = plot.getWidth() * 0.16f;
+    env.attack = juce::jlimit(0.0f, 1.0f, env.attack);
+    env.decay = juce::jlimit(0.0f, 1.0f, env.decay);
+    env.sustain = juce::jlimit(0.0f, 1.0f, env.sustain);
+    env.release = juce::jlimit(0.0f, 1.0f, env.release);
+
+    switch (nodeIndex)
+    {
+        case 0: // Attack (horizontal)
+            env.attack = juce::jlimit(0.0f, 1.0f, (pos.x - plot.getX()) / segW);
+            break;
+        case 1: // Decay (horizontal) + Sustain (vertical)
+        {
+            const float ax = plot.getX() + env.attack * segW;
+            env.decay = juce::jlimit(0.0f, 1.0f, (pos.x - ax) / segW);
+            env.sustain = juce::jlimit(0.0f, 1.0f, (plot.getBottom() - pos.y) / plot.getHeight());
+            break;
+        }
+        case 2: // Sustain plateau (vertical)
+            env.sustain = juce::jlimit(0.0f, 1.0f, (plot.getBottom() - pos.y) / plot.getHeight());
+            break;
+        case 3: // Release (horizontal)
+        {
+            const float sx = plot.getX() + (env.attack + env.decay) * segW + holdW;
+            env.release = juce::jlimit(0.0f, 1.0f, (pos.x - sx) / segW);
+            break;
+        }
+        default:
+            break;
+    }
+    return env;
+}
+
+void HardwareLookAndFeel::drawADSRDisplay(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                          const ADSR& env) const
+{
+    if (bounds.getWidth() < 24.0f || bounds.getHeight() < 20.0f)
+        return;
+
+    // Bevelled hardware chassis bezel matching drawVUMeter.
+    g.setColour(kGrooveLight);
+    g.fillRoundedRectangle(bounds.translated(0.0f, 1.0f), 5.0f);
+    g.setColour(kGrooveDark);
+    g.fillRoundedRectangle(bounds, 5.0f);
+    g.setColour(kHeaderTop);
+    g.fillRoundedRectangle(bounds.reduced(2.0f), 4.0f);
+    g.setColour(juce::Colours::black);
+    g.fillRoundedRectangle(bounds.reduced(5.0f), 3.0f);
+
+    const auto glass = bounds.reduced(6.0f);
+    juce::Path clip;
+    clip.addRoundedRectangle(glass, 4.0f);
+
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(clip);
+
+        // Wasp-style dark olive-green phosphor CRT glass with corner vignette.
+        juce::ColourGradient phosphor(juce::Colour(0xFF1F4A2A), glass.getCentreX(), glass.getCentreY(),
+                                      juce::Colour(0xFF0B1C10), glass.getX(), glass.getY(), true);
+        phosphor.addColour(0.58, juce::Colour(0xFF16351E));
+        g.setGradientFill(phosphor);
+        g.fillRect(glass);
+
+        // Subtle CRT graticule grid.
+        g.setColour(juce::Colour(0xFF4F8E5D).withAlpha(0.18f));
+        for (int i = 1; i < 4; ++i)
+        {
+            const float f = static_cast<float>(i) * 0.25f;
+            g.drawHorizontalLine(static_cast<int>(glass.getY() + glass.getHeight() * f),
+                                 glass.getX(), glass.getRight());
+            g.drawVerticalLine(static_cast<int>(glass.getX() + glass.getWidth() * f),
+                               glass.getY(), glass.getBottom());
+        }
+
+        // Faint horizontal scanlines.
+        g.setColour(juce::Colours::black.withAlpha(0.09f));
+        for (float sy = glass.getY(); sy < glass.getBottom(); sy += 3.0f)
+            g.drawHorizontalLine(static_cast<int>(sy), glass.getX(), glass.getRight());
+
+        // Curved glass reflection sheen along the top edge.
+        juce::ColourGradient sheen(juce::Colours::white.withAlpha(0.10f), glass.getCentreX(), glass.getY(),
+                                   juce::Colours::white.withAlpha(0.0f), glass.getCentreX(),
+                                   glass.getY() + glass.getHeight() * 0.42f, false);
+        g.setGradientFill(sheen);
+        g.fillRect(glass.withHeight(glass.getHeight() * 0.42f));
+
+        // ADSR curve + translucent warm phosphor fill.
+        const auto plot = adsrPlotBounds(bounds);
+        const auto pts = adsrNodePoints(bounds, env);
+        const juce::Point<float> start(plot.getX(), plot.getBottom());
+
+        juce::Path curve;
+        curve.startNewSubPath(start);
+        for (const auto& pt : pts) curve.lineTo(pt);
+
+        juce::Path fillPath(curve);
+        fillPath.lineTo(pts[3].x, plot.getBottom());
+        fillPath.lineTo(start);
+        fillPath.closeSubPath();
+        g.setColour(juce::Colour(0xFFE85A34).withAlpha(0.15f));
+        g.fillPath(fillPath);
+
+        // Optional live envelope playhead.
+        if (env.playhead >= 0.0f && env.playhead <= 1.0f)
+        {
+            const float px = plot.getX() + plot.getWidth() * env.playhead;
+            g.setColour(kAccentAmber.withAlpha(0.30f));
+            g.drawLine(px, plot.getY(), px, plot.getBottom(), 3.0f);
+            g.setColour(juce::Colour(0xFFF3C24B).withAlpha(0.85f));
+            g.drawLine(px, plot.getY(), px, plot.getBottom(), 1.0f);
+        }
+
+        // Vector phosphor glow + crisp core trace.
+        const juce::PathStrokeType glowStroke(3.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        const juce::PathStrokeType coreStroke(1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        g.setColour(juce::Colour(0xFFE85A34).withAlpha(0.34f));
+        g.strokePath(curve, glowStroke);
+        g.setColour(juce::Colour(0xFFFF6638));
+        g.strokePath(curve, coreStroke);
+
+        // Active node vertical guide line.
+        if (env.activeNode >= 0 && env.activeNode < 4)
+        {
+            const auto active = pts[static_cast<size_t>(env.activeNode)];
+            g.setColour(juce::Colour(0xFFF3C24B).withAlpha(0.35f));
+            g.drawLine(active.x, plot.getY(), active.x, plot.getBottom(), 1.0f);
+        }
+
+        // 4 golden-amber draggable corner nodes.
+        for (size_t i = 0; i < pts.size(); ++i)
+        {
+            const bool hot = (env.activeNode == static_cast<int>(i));
+            const float r = hot ? 4.8f : 3.6f;
+            const auto pt = pts[i];
+            if (hot)
+            {
+                g.setColour(juce::Colour(0xFFF3C24B).withAlpha(0.32f));
+                g.fillEllipse(pt.x - 8.5f, pt.y - 8.5f, 17.0f, 17.0f);
+            }
+            g.setColour(juce::Colour(0xFF120B08));
+            g.fillEllipse(pt.x - r - 1.1f, pt.y - r - 1.1f, (r + 1.1f) * 2.0f, (r + 1.1f) * 2.0f);
+            g.setColour(hot ? juce::Colour(0xFFFFDF7A) : juce::Colour(0xFFF3C24B));
+            g.fillEllipse(pt.x - r, pt.y - r, r * 2.0f, r * 2.0f);
+            g.setColour(juce::Colours::white.withAlpha(0.65f));
+            g.fillEllipse(pt.x - r * 0.45f, pt.y - r * 0.55f, r * 0.6f, r * 0.6f);
+        }
+    }
+
+    // Crisp recessed inner glass rim shadow.
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.strokePath(clip, juce::PathStrokeType(1.4f));
+}
+
+void HardwareLookAndFeel::drawLedButton(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                        bool active, bool highlighted, juce::Colour colour) const
+{
+    if (bounds.isEmpty())
+        return;
+
+    const float cx = bounds.getCentreX();
+    const float cy = bounds.getCentreY();
+    const float u = juce::jmin(bounds.getWidth(), bounds.getHeight()) / 24.0f;
+    const auto circle = [cx, cy](float r)
+    {
+        return juce::Rectangle<float>(cx - r, cy - r, r * 2.0f, r * 2.0f);
+    };
+
+    if (active)
+    {
+        g.setColour(colour.withAlpha(0.32f));
+        g.fillEllipse(circle(10.8f * u));
+    }
+
+    // Bevelled circular bezel and recessed metal collar.
+    g.setColour(kGrooveLight);
+    g.fillEllipse(circle(9.2f * u).translated(0.0f, 0.8f * u));
+    g.setColour(kGrooveDark);
+    g.fillEllipse(circle(9.4f * u));
+    juce::ColourGradient collar(juce::Colour(0xFF6B6A64), cx - 4.0f * u, cy - 8.0f * u,
+                                juce::Colour(0xFF23221F), cx + 4.0f * u, cy + 8.0f * u, false);
+    g.setGradientFill(collar);
+    g.fillEllipse(circle(8.4f * u));
+    g.setColour(highlighted ? kAccentAmber : juce::Colours::white.withAlpha(0.18f));
+    g.drawEllipse(circle(8.4f * u), juce::jmax(0.75f, 0.8f * u));
+    g.setColour(juce::Colours::black);
+    g.fillEllipse(circle(6.4f * u));
+
+    // Domed jewel LED lens.
+    const float lensR = 5.4f * u;
+    if (active)
+    {
+        juce::ColourGradient lens(colour.interpolatedWith(juce::Colours::white, 0.58f),
+                                  cx - 1.4f * u, cy - 1.8f * u,
+                                  colour.darker(0.95f), cx + lensR, cy + lensR, true);
+        lens.addColour(0.45, colour);
+        g.setGradientFill(lens);
+        g.fillEllipse(circle(lensR));
+        g.setColour(juce::Colours::white.withAlpha(0.78f));
+        g.fillEllipse(cx - 2.3f * u, cy - 2.7f * u, 2.2f * u, 1.8f * u);
+    }
+    else
+    {
+        juce::ColourGradient lens(colour.darker(2.1f), cx - 1.2f * u, cy - 1.6f * u,
+                                  juce::Colour(0xFF141110), cx + lensR, cy + lensR, true);
+        g.setGradientFill(lens);
+        g.fillEllipse(circle(lensR));
+        g.setColour(juce::Colours::white.withAlpha(0.16f));
+        g.fillEllipse(cx - 2.1f * u, cy - 2.4f * u, 1.9f * u, 1.5f * u);
+    }
+}
+
+void HardwareLookAndFeel::drawGlyph(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                    Glyph glyph, bool lit) const
+{
+    if (bounds.getWidth() < 4.0f || bounds.getHeight() < 4.0f)
+        return;
+
+    const float pad = juce::jmin(bounds.getWidth(), bounds.getHeight()) * 0.18f;
+    const auto r = bounds.reduced(pad);
+    const float x0 = r.getX(), x1 = r.getRight(), xm = r.getCentreX();
+    const float y0 = r.getY(), y1 = r.getBottom(), ym = r.getCentreY();
+    const float w = r.getWidth(), h = r.getHeight();
+
+    juce::Path path;
+    switch (glyph)
+    {
+        case Glyph::Sine:
+            path.startNewSubPath(x0, ym);
+            path.cubicTo(x0 + w * 0.18f, ym - h * 0.6667f, x0 + w * 0.32f, ym - h * 0.6667f, xm, ym);
+            path.cubicTo(xm + w * 0.18f, ym + h * 0.6667f, xm + w * 0.32f, ym + h * 0.6667f, x1, ym);
+            break;
+        case Glyph::Triangle:
+            path.startNewSubPath(x0, y1);
+            path.lineTo(xm, y0);
+            path.lineTo(x1, y1);
+            break;
+        case Glyph::Saw:
+            path.startNewSubPath(x0, y1);
+            path.lineTo(x1, y0);
+            path.lineTo(x1, y1);
+            break;
+        case Glyph::Square:
+            path.startNewSubPath(x0, y1);
+            path.lineTo(x0, y0);
+            path.lineTo(x1, y0);
+            path.lineTo(x1, y1);
+            break;
+    }
+
+    const float thickness = juce::jlimit(1.2f, 2.4f, juce::jmin(w, h) * 0.12f);
+    const juce::PathStrokeType stroke(thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    g.setColour(juce::Colours::black.withAlpha(0.42f));
+    g.strokePath(path, stroke, juce::AffineTransform::translation(0.0f, 0.7f));
+    g.setColour(lit ? kTextPrimary : kTextMuted);
+    g.strokePath(path, stroke);
 }
