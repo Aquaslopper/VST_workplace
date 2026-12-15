@@ -8,15 +8,49 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
 #include <atomic>
 #include <vector>
+
+class HardwareLookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    enum class Knob { Standard, PointerIvory, PointerBrown, PointerBlack, FlutedSilver, PointerBlue, SilverRed };
+    enum class Finish { Graphite, Ivory, Ochre, Brick, Sage, Slate };
+    enum class Glyph { Sine, Triangle, Saw, Square };
+
+    struct ADSR
+    {
+        float attack = 0.0f;
+        float decay = 0.0f;
+        float sustain = 1.0f;
+        float release = 0.0f;
+        int activeNode = -1;
+        float playhead = -1.0f;
+    };
+
+    juce::Font makeRegularFont(float) const { return {}; }
+    juce::Font makeMediumFont(float) const { return {}; }
+    juce::Font makeBoldFont(float) const { return {}; }
+    void drawSectionDivider(juce::Graphics&, int, int, int) const {}
+    void drawVUMeter(juce::Graphics&, juce::Rectangle<float>, float) const {}
+    void drawIndicatorLamp(juce::Graphics&, juce::Rectangle<float>, bool,
+                           juce::Colour = juce::Colour(0xFFD9953B)) const {}
+    void drawLedButton(juce::Graphics&, juce::Rectangle<float>, bool, bool,
+                       juce::Colour = juce::Colour(0xFFE44C35)) const {}
+    void drawGlyph(juce::Graphics&, juce::Rectangle<float>, Glyph, bool = false) const {}
+    static std::array<juce::Point<float>, 4> adsrNodePoints(juce::Rectangle<float>, const ADSR&) { return {}; }
+    static ADSR dragADSRNode(juce::Rectangle<float>, ADSR env, int, juce::Point<float>) { return env; }
+    void drawADSRDisplay(juce::Graphics&, juce::Rectangle<float>, const ADSR&) const {}
+};
 
 class BasePluginEditor : public juce::AudioProcessorEditor
 {
 public:
-    enum class Knob { Standard, PointerIvory, PointerBrown, PointerBlack, FlutedSilver, PointerBlue };
+    using Knob = HardwareLookAndFeel::Knob;
+    using Finish = HardwareLookAndFeel::Finish;
+    using Theme = HardwareLookAndFeel;
     enum class Type { Toggle, Latch, Lamp };
-    enum class Finish { Graphite, Ivory, Ochre, Brick, Sage, Slate };
     struct SwitchSpec
     {
         juce::String id;
@@ -41,19 +75,6 @@ public:
     void paint(juce::Graphics&) override {}
     void resized() override {}
 
-    // Minimal stand-in for HardwareLookAndFeel: only the drawing helpers that
-    // plugin editors call. Never executed in headless tests.
-    struct Theme
-    {
-        juce::Font makeRegularFont(float) const { return {}; }
-        juce::Font makeMediumFont(float) const { return {}; }
-        juce::Font makeBoldFont(float) const { return {}; }
-        void drawSectionDivider(juce::Graphics&, int, int, int) const {}
-        void drawVUMeter(juce::Graphics&, juce::Rectangle<float>, float) const {}
-        void drawIndicatorLamp(juce::Graphics&, juce::Rectangle<float>, bool,
-                               juce::Colour = juce::Colour(0xFFD9953B)) const {}
-    };
-
 protected:
     struct CustomPanel {};
     BasePluginEditor(juce::AudioProcessor& p, CustomPanel) : juce::AudioProcessorEditor(p) {}
@@ -61,8 +82,8 @@ protected:
     void placeControl(juce::AudioProcessorParameter&, const juce::String&, juce::Rectangle<int>,
                       Knob = Knob::Standard, const SwitchSpec* = nullptr, bool = false) {}
     virtual void refreshMeters() {}
-    Theme& hardware() noexcept { return theme; }
+    HardwareLookAndFeel& hardware() noexcept { return theme; }
 
 private:
-    Theme theme;
+    HardwareLookAndFeel theme;
 };
