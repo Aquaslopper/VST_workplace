@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "BasePluginEditor.h"
+#include <algorithm>
 #include <bit>
 #include <cmath>
 
@@ -7,9 +8,35 @@ namespace
 {
 using Group = juce::AudioProcessorParameterGroup;
 
+constexpr double kMaxDelayFeedback = 0.65;
+constexpr double kMaxZeroCrossSeconds = 0.025;
+
+const juce::StringArray kDelayTacts {
+    "1/2D", "1/2", "1/2T",
+    "1/4D", "1/4", "1/4T",
+    "1/8D", "1/8", "1/8T",
+    "1/16D", "1/16", "1/16T",
+    "1/32D", "1/32", "1/32T",
+    "1/64D", "1/64", "1/64T"
+};
+
+constexpr std::array<double, 18> kDelayBeats {
+    3.0, 2.0, 4.0 / 3.0,
+    1.5, 1.0, 2.0 / 3.0,
+    0.75, 0.5, 1.0 / 3.0,
+    0.375, 0.25, 1.0 / 6.0,
+    0.1875, 0.125, 1.0 / 12.0,
+    0.09375, 0.0625, 1.0 / 24.0
+};
+
 bool finiteValue(double x) noexcept
 {
     return (std::bit_cast<uint64_t>(x) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
+}
+
+bool crossedZero(double previous, double current) noexcept
+{
+    return current == 0.0 || previous == 0.0 || ((previous < 0.0) != (current < 0.0));
 }
 
 double readValue(const juce::AudioParameterFloat& p) noexcept
@@ -23,29 +50,6 @@ double readValue(const juce::AudioParameterFloat& p) noexcept
 double speed(double dt, double ms) noexcept
 {
     return 1.0 - std::exp(-6907.755279 * dt / ms);
-}
-
-template <typename T>
-T processSample(T input, double& memory, double pole, double gain, uint32_t& seed) noexcept
-{
-    const double x = static_cast<double>(input);
-    if (!finiteValue(x))
-    {
-        memory = 0.0;
-        return T{};
-    }
-    // Unity DC gain, no resonant boost. Pole zero is a fully open filter.
-    memory = (1.0 - pole) * x + pole * memory;
-    if (gain == 1.0 && pole == 0.0) return input;
-    const double y = memory * gain;
-    if (std::abs(y) < 1.0e-24) return T{};
-    int exponent = 0;
-    std::frexp(y, &exponent);
-    seed ^= seed << 13;
-    seed ^= seed >> 17;
-    seed ^= seed << 5;
-    const double noise = (static_cast<double>(seed) - 2147483648.0) * (sizeof(T) == 4 ? 5.5e-36 : 1.1e-44);
-    return static_cast<T>(y + std::ldexp(noise, exponent + 62));
 }
 }
 
@@ -83,10 +87,6 @@ PluginProcessor::PluginProcessor()
     sequence->addChild(std::move(filters));
 
     auto global = std::make_unique<Group>("global", "Controls", "|");
-    auto division = std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("rate", 1), "Rate",
-        juce::StringArray { "1/2", "1/4", "1/8", "1/16", "1/32", "1/64" }, 3);
-    rate = division.get();
-    global->addChild(std::move(division));
     const auto addKnob = [&](const char* id, const char* label, float maximum, float initial, bool time)
     {
         const auto text = juce::AudioParameterFloatAttributes().withStringFromValueFunction([time](float v, int)
@@ -99,6 +99,15 @@ PluginProcessor::PluginProcessor()
         global->addChild(std::move(knob));
         return parameter;
     };
+    delay = addKnob("delay", "Delay", 100, 0, false);
+    auto dlyTact = std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("delay_tact", 1), "Delay Tact",
+        kDelayTacts, 7);
+    delayTact = dlyTact.get();
+    global->addChild(std::move(dlyTact));
+    auto division = std::make_unique<juce::AudioParameterChoice>(juce::ParameterID("rate", 1), "Rate",
+        juce::StringArray { "1/2", "1/4", "1/8", "1/16", "1/32", "1/64" }, 3);
+    rate = division.get();
+    global->addChild(std::move(division));
     attack = addKnob("attack", "Attack", 500, 12, true);
     release = addKnob("release", "Release", 1000, 85, true);
     intensity = addKnob("intensity", "Intensity", 100, 75, false);
@@ -138,19 +147,133 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
 
 void PluginProcessor::prepareToPlay(double sampleRate, int)
 {
-    const double overallscale = finiteValue(sampleRate) && sampleRate > 0 ? sampleRate / 44100.0 : 1.0;
-    dt = 1.0 / (44100.0 * overallscale);
+    const double overallscale = finiteValue(sampleRate) && sampleRate > 0.0 ? sampleRate / 44100.0 : 1.0;
+    currentSampleRate = 44100.0 * overallscale;
+    dt = 1.0 / currentSampleRate;
+    maxZeroCrossWait = std::max(1, static_cast<int>(kMaxZeroCrossSeconds * currentSampleRate));
+    delaySmoothCoef = 1.0 - std::exp(-1.0 / (0.025 * currentSampleRate));
+    delaySize = std::max(4, static_cast<int>(std::ceil(maxDelaySeconds * currentSampleRate)) + 4);
+    delayBuffer.setSize(2, delaySize, false, true, false);
     reset();
 }
 
 void PluginProcessor::reset()
 {
     runningStep.store(-1, std::memory_order_relaxed);
-    gate = pole = 0.0;
+    gate.fill(0.0);
+    pole.fill(0.0);
     low.fill(0.0);
+    latchedTarget.fill(0.0);
+    latchedPole.fill(0.0);
+    prevFiltered.fill(0.0);
+    prevDiff.fill(0.0);
+    gateWait.fill(0);
+    poleWait.fill(0);
+    delayBuffer.clear();
+    delayWrite = 0;
+    currentDelaySamples = 1.0;
+    delayInitialized = false;
+    delayAmount = readValue(*delay) * 0.01;
     attackSpeed = speed(dt, readValue(*attack));
     releaseSpeed = speed(dt, readValue(*release));
     depth = readValue(*intensity) * 0.01;
+}
+
+template <typename T>
+T PluginProcessor::processChannel(T input, size_t ch, double targetGate, double targetPole,
+                                  double atk, double rel, double dep, int maxWait, uint32_t& seed,
+                                  double* dlyBuf, int i0, int i1, double frac, double wet, double fb) noexcept
+{
+    const double x = static_cast<double>(input);
+    if (!finiteValue(x))
+    {
+        low[ch] = prevFiltered[ch] = prevDiff[ch] = 0.0;
+        gateWait[ch] = poleWait[ch] = 0;
+        if (dlyBuf != nullptr) dlyBuf[delayWrite] = 0.0;
+        return T{};
+    }
+
+    // Switch filter pole when input crosses the filter state so LP changes stay click-free.
+    const double diff = x - low[ch];
+    if (targetPole != latchedPole[ch])
+    {
+        if (crossedZero(prevDiff[ch], diff) || poleWait[ch] >= maxWait)
+        {
+            latchedPole[ch] = targetPole;
+            poleWait[ch] = 0;
+        }
+        else
+        {
+            ++poleWait[ch];
+        }
+    }
+    else
+    {
+        poleWait[ch] = 0;
+    }
+    pole[ch] += (latchedPole[ch] - pole[ch]) * (latchedPole[ch] > pole[ch] ? atk : rel);
+    if (std::abs(latchedPole[ch] - pole[ch]) < 1.0e-7) pole[ch] = latchedPole[ch];
+
+    // Unity DC gain, no resonant boost. Pole zero is a fully open filter.
+    const double filtered = (1.0 - pole[ch]) * x + pole[ch] * low[ch];
+
+    // Switch gate at the post-filter zero crossing without adding transition fade time.
+    if (targetGate != latchedTarget[ch])
+    {
+        if (crossedZero(prevFiltered[ch], filtered) || gateWait[ch] >= maxWait)
+        {
+            latchedTarget[ch] = targetGate;
+            gateWait[ch] = 0;
+        }
+        else
+        {
+            ++gateWait[ch];
+        }
+    }
+    else
+    {
+        gateWait[ch] = 0;
+    }
+    gate[ch] += (latchedTarget[ch] - gate[ch]) * (latchedTarget[ch] > gate[ch] ? atk : rel);
+    if (std::abs(latchedTarget[ch] - gate[ch]) < 1.0e-7) gate[ch] = latchedTarget[ch];
+
+    low[ch] = filtered;
+    prevFiltered[ch] = filtered;
+    prevDiff[ch] = diff;
+
+    const double gain = juce::jlimit(0.0, 1.0, 1.0 - gate[ch] * dep);
+    const bool bypassGate = (gain == 1.0 && pole[ch] == 0.0);
+    double dry = x;
+    if (!bypassGate)
+    {
+        const double y = filtered * gain;
+        if (std::abs(y) < 1.0e-24)
+        {
+            dry = 0.0;
+        }
+        else
+        {
+            int exponent = 0;
+            std::frexp(y, &exponent);
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            const double noise = (static_cast<double>(seed) - 2147483648.0) * (sizeof(T) == 4 ? 5.5e-36 : 1.1e-44);
+            dry = y + std::ldexp(noise, exponent + 62);
+        }
+    }
+
+    if (dlyBuf == nullptr)
+        return bypassGate ? input : static_cast<T>(dry);
+
+    double delayed = dlyBuf[i0] + frac * (dlyBuf[i1] - dlyBuf[i0]);
+    if (!finiteValue(delayed) || std::abs(delayed) < 1.0e-24)
+        delayed = 0.0;
+    dlyBuf[delayWrite] = dry + delayed * fb;
+    if (wet == 0.0)
+        return bypassGate ? input : static_cast<T>(dry);
+    const double out = dry + delayed * wet;
+    return finiteValue(out) ? static_cast<T>(out) : T{};
 }
 
 template <typename T>
@@ -172,28 +295,56 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
 
     // Re-anchor each block so seeks, negative preroll and host loop jumps need no counter reset.
     double start = 0.0, advance = 0.0;
+    double delayBpm = 120.0;
     if (auto* host = getPlayHead())
     {
-        if (const auto position = host->getPosition(); position && position->getIsPlaying())
+        if (const auto position = host->getPosition())
         {
-            const auto ppq = position->getPpqPosition();
             const auto bpm = position->getBpm();
-            if (ppq && bpm && finiteValue(*ppq) && finiteValue(*bpm) && *bpm > 0.0 && *bpm < 100000.0)
+            if (bpm && finiteValue(*bpm) && *bpm > 0.0 && *bpm < 100000.0)
             {
-                const double perBeat = 0.5 * (1 << juce::jlimit(0, 5, rate->getIndex()));
-                start = std::fmod(*ppq, steps / perBeat) * perBeat;
-                if (start < 0.0) start += steps;
-                advance = perBeat * *bpm * dt / 60.0;
+                delayBpm = juce::jlimit(24.0, 999.0, *bpm);
+                if (position->getIsPlaying())
+                {
+                    if (const auto ppq = position->getPpqPosition(); ppq && finiteValue(*ppq))
+                    {
+                        const double perBeat = 0.5 * (1 << juce::jlimit(0, 5, rate->getIndex()));
+                        start = std::fmod(*ppq, steps / perBeat) * perBeat;
+                        if (start < 0.0) start += steps;
+                        advance = perBeat * *bpm * dt / 60.0;
+                    }
+                }
             }
         }
     }
+
+    const bool hasDelay = delaySize >= 4;
+    const double maxDelaySamples = hasDelay ? static_cast<double>(delaySize - 2) : 1.0;
+    const double sizeD = static_cast<double>(delaySize);
+    double targetDelaySamples = 1.0;
+    if (hasDelay)
+    {
+        const int tactIdx = juce::jlimit(0, static_cast<int>(kDelayBeats.size()) - 1, delayTact->getIndex());
+        targetDelaySamples = juce::jlimit(1.0, maxDelaySamples,
+                                          kDelayBeats[static_cast<size_t>(tactIdx)] * (60.0 / delayBpm) * currentSampleRate);
+        if (!delayInitialized)
+        {
+            currentDelaySamples = targetDelaySamples;
+            delayInitialized = true;
+        }
+    }
+    double* dlyL = hasDelay ? delayBuffer.getWritePointer(0) : nullptr;
+    double* dlyR = hasDelay && right != nullptr ? delayBuffer.getWritePointer(1) : nullptr;
+
     const bool inverted = invert->get();
     const double nextAttack = speed(dt, readValue(*attack));
     const double nextRelease = speed(dt, readValue(*release));
     const double nextDepth = readValue(*intensity) * 0.01;
+    const double nextDelay = readValue(*delay) * 0.01;
     const double da = (nextAttack - attackSpeed) / samples;
     const double dr = (nextRelease - releaseSpeed) / samples;
     const double dd = (nextDepth - depth) / samples;
+    const double dly = (nextDelay - delayAmount) / samples;
     int last = -1;
     double target = 0.0, targetPole = 0.0;
     for (int n = 0; n < samples; ++n)
@@ -205,25 +356,46 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
             const auto index = static_cast<size_t>(step);
             target = enabled[index]->get() != inverted ? 1.0 : 0.0;
             const double hz = readValue(*cutoff[index]);
-            targetPole = target == 0.0 || hz >= 20000.0 ? 0.0
+            targetPole = hz >= 20000.0 ? 0.0
                 : std::exp(-juce::MathConstants<double>::twoPi * hz * dt);
         }
         attackSpeed += da;
         releaseSpeed += dr;
         depth += dd;
-        // Consecutive gated steps may change cutoff without reopening the volume gate.
-        gate += (target - gate) * (target > gate ? attackSpeed : releaseSpeed);
-        pole += (targetPole - pole) * (targetPole > pole ? attackSpeed : releaseSpeed);
-        if (std::abs(target - gate) < 1.0e-7) gate = target;
-        if (std::abs(targetPole - pole) < 1.0e-7) pole = targetPole;
-        const double gain = juce::jlimit(0.0, 1.0, 1.0 - gate * depth);
-        left[n] = processSample(left[n], low[0], pole, gain, fpdL);
-        if (right) right[n] = processSample(right[n], low[1], pole, gain, fpdR);
+        delayAmount += dly;
+
+        int i0 = 0, i1 = 0;
+        double frac = 0.0;
+        if (hasDelay)
+        {
+            const double diffDelay = targetDelaySamples - currentDelaySamples;
+            currentDelaySamples = std::abs(diffDelay) < 0.001
+                ? targetDelaySamples : currentDelaySamples + diffDelay * delaySmoothCoef;
+            currentDelaySamples = juce::jlimit(1.0, maxDelaySamples, currentDelaySamples);
+            double readPos = static_cast<double>(delayWrite) - currentDelaySamples;
+            if (readPos < 0.0) readPos += sizeD;
+            if (readPos >= sizeD) readPos -= sizeD;
+            i0 = juce::jlimit(0, delaySize - 1, static_cast<int>(readPos));
+            i1 = (i0 + 1 == delaySize) ? 0 : (i0 + 1);
+            frac = juce::jlimit(0.0, 1.0, readPos - static_cast<double>(i0));
+        }
+        const double wet = juce::jlimit(0.0, 1.0, delayAmount);
+        const double fb = wet * kMaxDelayFeedback;
+
+        left[n] = processChannel(left[n], 0, target, targetPole, attackSpeed, releaseSpeed, depth,
+                                 maxZeroCrossWait, fpdL, dlyL, i0, i1, frac, wet, fb);
+        if (right)
+            right[n] = processChannel(right[n], 1, target, targetPole, attackSpeed, releaseSpeed, depth,
+                                      maxZeroCrossWait, fpdR, dlyR, i0, i1, frac, wet, fb);
+
+        if (hasDelay && ++delayWrite >= delaySize)
+            delayWrite = 0;
     }
     runningStep.store(last, std::memory_order_relaxed);
     attackSpeed = nextAttack;
     releaseSpeed = nextRelease;
     depth = nextDepth;
+    delayAmount = nextDelay;
 }
 
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer&) { render(audio); }

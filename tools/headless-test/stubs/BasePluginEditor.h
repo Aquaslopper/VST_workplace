@@ -8,6 +8,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <atomic>
+#include <vector>
 
 class BasePluginEditor : public juce::AudioProcessorEditor
 {
@@ -21,6 +23,18 @@ public:
         Type type;
         Finish finish = Finish::Graphite;
     };
+    struct KnobSpec
+    {
+        juce::String id;
+        Knob style;
+        int diameter = 104;
+    };
+
+    explicit BasePluginEditor(juce::AudioProcessor& p, const juce::StringArray& = {},
+                              const std::vector<SwitchSpec>& = {},
+                              const std::atomic<int>* = nullptr,
+                              const std::vector<KnobSpec>& = {})
+        : juce::AudioProcessorEditor(p) {}
 
     ~BasePluginEditor() override = default;
 
