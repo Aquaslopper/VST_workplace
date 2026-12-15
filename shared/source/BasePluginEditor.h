@@ -49,6 +49,7 @@ protected:
 
 private:
     class ParameterControl;
+    class PresetBar;
 
     struct ControlRow
     {
@@ -67,10 +68,13 @@ private:
 
     void buildControls(const juce::StringArray& verticalFaderIDs, const std::vector<SwitchSpec>& switches,
                        const std::vector<KnobSpec>& knobs);
+    void initPresetBar();
+    void layoutPresetBar();
     void timerCallback() override;
     void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);
 
     HardwareLookAndFeel lookAndFeel;
+    std::unique_ptr<PresetBar> presetBar;
     std::vector<ColumnSection> sections;
     std::vector<std::unique_ptr<ParameterControl>> panelControls;
     int maxSectionHeight = 0;

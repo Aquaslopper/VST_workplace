@@ -15,12 +15,23 @@ constexpr int kFaderHeight = 152;
 constexpr int kMiniControlWidth = 54;
 constexpr int kMiniControlHeight = 68;
 constexpr int kMaxFlatColumns = 4;
+constexpr int kPresetBarHeight = 26;
+constexpr int kPresetMinWidth = 172;
+constexpr int kPresetPreferredWidth = 280;
+constexpr int kPresetArrowWidth = 22;
+constexpr int kPresetSaveWidth = 40;
+constexpr juce::int64 kMaxPresetBytes = 4 * 1024 * 1024;
 
 const juce::Colour kLabelColour        { 0xFFD9D4C8 };
 const juce::Colour kWarningLabelColour { 0xFFE84A4A };
 const juce::Colour kSectionColour      { 0xFFB8B3A6 };
 const juce::Colour kValueColour        { 0xFFA29D90 };
 const juce::Colour kValueHoverColour   { 0xFFE3A145 };
+const juce::Colour kBarBgTop           { 0xFF1A1916 };
+const juce::Colour kBarBgBottom        { 0xFF12110F };
+const juce::Colour kBarBorderDark      { 0xFF0E0D0B };
+const juce::Colour kBarBorderLight     { 0xFF494741 };
+const juce::Colour kBarHoverFill       { 0x33D9953B };
 
 class ParameterSlider final : public juce::Slider
 {
@@ -312,12 +323,391 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ParameterControl)
 };
 
+class BasePluginEditor::PresetBar final : public juce::Component
+{
+public:
+    PresetBar(juce::AudioProcessor& proc, HardwareLookAndFeel& look)
+        : processor(proc), ui(look)
+    {
+        setRepaintsOnMouseActivity(true);
+        refreshPresetList();
+    }
+
+    ~PresetBar() override
+    {
+        fileChooser.reset();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto b = getLocalBounds().toFloat();
+        if (b.getWidth() < static_cast<float>(kPresetMinWidth))
+            return;
+
+        // Recessed hardware OLED bar sitting inside the dark header strip.
+        g.setColour(kBarBorderLight.withAlpha(0.55f));
+        g.fillRoundedRectangle(b.translated(0.0f, 0.8f), 4.0f);
+        g.setColour(kBarBorderDark);
+        g.fillRoundedRectangle(b, 4.0f);
+
+        const auto inner = b.reduced(1.0f);
+        juce::ColourGradient bg(kBarBgTop, inner.getCentreX(), inner.getY(),
+                                kBarBgBottom, inner.getCentreX(), inner.getBottom(), false);
+        g.setGradientFill(bg);
+        g.fillRoundedRectangle(inner, 3.0f);
+
+        const auto prevRect = prevBounds().toFloat();
+        const auto nameRect = nameBounds().toFloat();
+        const auto nextRect = nextBounds().toFloat();
+        const auto saveRect = saveBounds().toFloat();
+        const bool hasPresets = !presetFiles.empty();
+
+        if (hoverZone == Zone::Prev && hasPresets)
+        {
+            g.setColour(kBarHoverFill);
+            g.fillRect(prevRect);
+        }
+        else if (hoverZone == Zone::Name)
+        {
+            g.setColour(kBarHoverFill.withAlpha(0.14f));
+            g.fillRect(nameRect);
+        }
+        else if (hoverZone == Zone::Next && hasPresets)
+        {
+            g.setColour(kBarHoverFill);
+            g.fillRect(nextRect);
+        }
+        else if (hoverZone == Zone::Save)
+        {
+            g.setColour(kBarHoverFill);
+            g.fillRect(saveRect);
+        }
+
+        // Hairline segment dividers.
+        g.setColour(kBarBorderLight.withAlpha(0.45f));
+        g.drawVerticalLine(static_cast<int>(prevRect.getRight()), inner.getY() + 4.0f, inner.getBottom() - 4.0f);
+        g.drawVerticalLine(static_cast<int>(nextRect.getX()), inner.getY() + 4.0f, inner.getBottom() - 4.0f);
+        g.drawVerticalLine(static_cast<int>(saveRect.getX()), inner.getY() + 4.0f, inner.getBottom() - 4.0f);
+
+        // Prev / Next chevrons.
+        auto drawChevron = [&](juce::Rectangle<float> r, float dir, bool active, bool hot)
+        {
+            const float cx = r.getCentreX();
+            const float cy = r.getCentreY();
+            juce::Path p;
+            p.startNewSubPath(cx + dir * 2.5f, cy - 4.0f);
+            p.lineTo(cx - dir * 2.0f, cy);
+            p.lineTo(cx + dir * 2.5f, cy + 4.0f);
+            g.setColour(!active ? kValueColour.withAlpha(0.32f) : hot ? kValueHoverColour : kLabelColour);
+            g.strokePath(p, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        };
+        drawChevron(prevRect, 1.0f, hasPresets, hoverZone == Zone::Prev);
+        drawChevron(nextRect, -1.0f, hasPresets, hoverZone == Zone::Next);
+
+        // Active preset label + tiny menu caret.
+        g.setColour(hoverZone == Zone::Name ? kValueHoverColour : kLabelColour);
+        g.setFont(ui.makeMediumFont(11.0f));
+        g.drawText(currentName, nameRect.reduced(7.0f, 0.0f).withTrimmedRight(10.0f),
+                   juce::Justification::centredLeft, true);
+
+        juce::Path caret;
+        const float cx = nameRect.getRight() - 9.0f;
+        const float cy = nameRect.getCentreY();
+        caret.startNewSubPath(cx - 3.0f, cy - 1.5f);
+        caret.lineTo(cx, cy + 2.0f);
+        caret.lineTo(cx + 3.0f, cy - 1.5f);
+        g.strokePath(caret, juce::PathStrokeType(1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        // SAVE quick button.
+        g.setColour(hoverZone == Zone::Save ? kValueHoverColour : kValueColour);
+        g.setFont(ui.makeBoldFont(9.0f));
+        g.drawText("SAVE", saveRect, juce::Justification::centred, false);
+
+        g.setColour(hoverZone != Zone::None ? kValueHoverColour.withAlpha(0.65f)
+                                            : kBarBorderLight.withAlpha(0.55f));
+        g.drawRoundedRectangle(inner, 3.0f, 0.9f);
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override { updateHover(zoneAt(e.getPosition())); }
+    void mouseExit(const juce::MouseEvent&) override { updateHover(Zone::None); }
+
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        switch (zoneAt(e.getPosition()))
+        {
+            case Zone::Prev: stepPreset(-1); break;
+            case Zone::Next: stepPreset(1); break;
+            case Zone::Name: showMenu(); break;
+            case Zone::Save: savePresetAsync(); break;
+            case Zone::None: break;
+        }
+    }
+
+private:
+    enum class Zone { None, Prev, Name, Next, Save };
+
+    juce::Rectangle<int> prevBounds() const noexcept
+    {
+        return { 1, 1, kPresetArrowWidth, getHeight() - 2 };
+    }
+    juce::Rectangle<int> saveBounds() const noexcept
+    {
+        return { getWidth() - 1 - kPresetSaveWidth, 1, kPresetSaveWidth, getHeight() - 2 };
+    }
+    juce::Rectangle<int> nextBounds() const noexcept
+    {
+        return { getWidth() - 1 - kPresetSaveWidth - kPresetArrowWidth, 1, kPresetArrowWidth, getHeight() - 2 };
+    }
+    juce::Rectangle<int> nameBounds() const noexcept
+    {
+        const int x = 1 + kPresetArrowWidth;
+        const int right = getWidth() - 1 - kPresetSaveWidth - kPresetArrowWidth;
+        return { x, 1, juce::jmax(0, right - x), getHeight() - 2 };
+    }
+
+    Zone zoneAt(juce::Point<int> pt) const noexcept
+    {
+        if (prevBounds().contains(pt)) return Zone::Prev;
+        if (nameBounds().contains(pt)) return Zone::Name;
+        if (nextBounds().contains(pt)) return Zone::Next;
+        if (saveBounds().contains(pt)) return Zone::Save;
+        return Zone::None;
+    }
+
+    void updateHover(Zone z)
+    {
+        if (hoverZone != z)
+        {
+            hoverZone = z;
+            setMouseCursor(z == Zone::None ? juce::MouseCursor::NormalCursor
+                                           : juce::MouseCursor::PointingHandCursor);
+            repaint();
+        }
+    }
+
+    juce::File presetsDir() const
+    {
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("Audio Plugin Project")
+            .getChildFile("Presets")
+            .getChildFile(juce::File::createLegalFileName(processor.getName()));
+    }
+
+    void refreshPresetList()
+    {
+        presetFiles.clear();
+        const auto dir = presetsDir();
+        if (dir.isDirectory())
+        {
+            juce::Array<juce::File> found;
+            dir.findChildFiles(found, juce::File::findFiles, false, "*.preset");
+            for (const auto& f : found)
+                presetFiles.push_back(f);
+            std::sort(presetFiles.begin(), presetFiles.end(),
+                      [](const juce::File& a, const juce::File& b)
+                      {
+                          return a.getFileNameWithoutExtension().compareNatural(
+                                     b.getFileNameWithoutExtension()) < 0;
+                      });
+        }
+
+        activeIndex = -1;
+        for (size_t i = 0; i < presetFiles.size(); ++i)
+        {
+            if (presetFiles[i].getFileNameWithoutExtension() == currentName)
+            {
+                activeIndex = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+
+    void applyDefault()
+    {
+        for (auto* p : processor.getParameters())
+        {
+            if (p == nullptr) continue;
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(p->getDefaultValue());
+            p->endChangeGesture();
+        }
+        currentName = "Default";
+        activeIndex = -1;
+        repaint();
+    }
+
+    void loadPresetFile(const juce::File& file, int listIdx = -1)
+    {
+        if (!file.existsAsFile()) return;
+        const auto bytes = file.getSize();
+        if (bytes <= 0 || bytes > kMaxPresetBytes) return;
+
+        juce::MemoryBlock blob;
+        if (!file.loadFileAsData(blob) || blob.isEmpty()) return;
+
+        processor.setStateInformation(blob.getData(), static_cast<int>(blob.getSize()));
+        currentName = file.getFileNameWithoutExtension();
+        activeIndex = listIdx;
+        repaint();
+    }
+
+    void stepPreset(int delta)
+    {
+        refreshPresetList();
+        if (presetFiles.empty()) return;
+
+        const int count = static_cast<int>(presetFiles.size());
+        int nextIdx = 0;
+        if (activeIndex < 0)
+            nextIdx = (delta > 0) ? 0 : (count - 1);
+        else
+            nextIdx = (activeIndex + delta + count) % count;
+
+        loadPresetFile(presetFiles[static_cast<size_t>(nextIdx)], nextIdx);
+    }
+
+    void savePresetAsync()
+    {
+        auto dir = presetsDir();
+        dir.createDirectory();
+        const auto suggested = (currentName.isNotEmpty() && currentName != "Default")
+            ? juce::File::createLegalFileName(currentName)
+            : "New Preset";
+        const auto initial = dir.getChildFile(suggested + ".preset");
+
+        fileChooser = std::make_unique<juce::FileChooser>("Save Preset", initial, "*.preset");
+        const int browserFlags = juce::FileBrowserComponent::saveMode
+                               | juce::FileBrowserComponent::canSelectFiles
+                               | juce::FileBrowserComponent::warnAboutOverwriting;
+
+        juce::Component::SafePointer<PresetBar> safe(this);
+        fileChooser->launchAsync(browserFlags, [safe](const juce::FileChooser& chooser)
+        {
+            if (safe == nullptr) return;
+            auto target = chooser.getResult();
+            safe->fileChooser.reset();
+            if (target == juce::File()) return;
+            if (!target.hasFileExtension(".preset"))
+                target = juce::File(target.getFullPathName() + ".preset");
+
+            juce::MemoryBlock blob;
+            safe->processor.getStateInformation(blob);
+            if (blob.isEmpty()) return;
+
+            target.getParentDirectory().createDirectory();
+            if (target.replaceWithData(blob.getData(), blob.getSize()))
+            {
+                safe->currentName = target.getFileNameWithoutExtension();
+                safe->refreshPresetList();
+                safe->repaint();
+            }
+        });
+    }
+
+    void loadPresetFileAsync()
+    {
+        const auto dir = presetsDir();
+        const auto start = dir.isDirectory()
+            ? dir
+            : juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+
+        fileChooser = std::make_unique<juce::FileChooser>("Load Preset", start, "*.preset");
+        const int browserFlags = juce::FileBrowserComponent::openMode
+                               | juce::FileBrowserComponent::canSelectFiles;
+
+        juce::Component::SafePointer<PresetBar> safe(this);
+        fileChooser->launchAsync(browserFlags, [safe](const juce::FileChooser& chooser)
+        {
+            if (safe == nullptr) return;
+            const auto chosen = chooser.getResult();
+            safe->fileChooser.reset();
+            if (chosen == juce::File()) return;
+            safe->loadPresetFile(chosen);
+            safe->refreshPresetList();
+            safe->repaint();
+        });
+    }
+
+    void deleteCurrentPreset()
+    {
+        if (activeIndex < 0 || static_cast<size_t>(activeIndex) >= presetFiles.size())
+            return;
+        const auto file = presetFiles[static_cast<size_t>(activeIndex)];
+        if (file.existsAsFile())
+            file.moveToTrash();
+        currentName = "Default";
+        refreshPresetList();
+        repaint();
+    }
+
+    void showMenu()
+    {
+        refreshPresetList();
+
+        juce::PopupMenu menu;
+        menu.setLookAndFeel(&ui);
+        menu.addItem(1, "Default (Init)", true, activeIndex == -1 && currentName == "Default");
+
+        if (!presetFiles.empty())
+        {
+            menu.addSeparator();
+            for (size_t i = 0; i < presetFiles.size(); ++i)
+            {
+                const int itemId = 100 + static_cast<int>(i);
+                menu.addItem(itemId, presetFiles[i].getFileNameWithoutExtension(),
+                             true, activeIndex == static_cast<int>(i));
+            }
+        }
+
+        menu.addSeparator();
+        menu.addItem(2, "Save Preset...");
+        menu.addItem(3, "Load Preset File...");
+        menu.addItem(4, "Delete Current Preset",
+                     activeIndex >= 0 && static_cast<size_t>(activeIndex) < presetFiles.size());
+        menu.addItem(5, "Open Presets Folder");
+
+        juce::Component::SafePointer<PresetBar> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this),
+                           [safe](int result)
+                           {
+                               if (safe == nullptr || result == 0) return;
+                               if (result == 1) safe->applyDefault();
+                               else if (result == 2) safe->savePresetAsync();
+                               else if (result == 3) safe->loadPresetFileAsync();
+                               else if (result == 4) safe->deleteCurrentPreset();
+                               else if (result == 5)
+                               {
+                                   auto dir = safe->presetsDir();
+                                   dir.createDirectory();
+                                   dir.revealToUser();
+                               }
+                               else if (result >= 100)
+                               {
+                                   const size_t idx = static_cast<size_t>(result - 100);
+                                   if (idx < safe->presetFiles.size())
+                                       safe->loadPresetFile(safe->presetFiles[idx], static_cast<int>(idx));
+                               }
+                           });
+    }
+
+    juce::AudioProcessor& processor;
+    HardwareLookAndFeel& ui;
+    std::vector<juce::File> presetFiles;
+    juce::String currentName { "Default" };
+    int activeIndex = -1;
+    Zone hoverZone = Zone::None;
+    std::unique_ptr<juce::FileChooser> fileChooser;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PresetBar)
+};
+
 BasePluginEditor::BasePluginEditor(juce::AudioProcessor& processorRef, const juce::StringArray& verticalFaderIDs,
                                    const std::vector<SwitchSpec>& switches,
                                    const std::atomic<int>* stepSource, const std::vector<KnobSpec>& knobs)
     : AudioProcessorEditor(processorRef), runningStep(stepSource)
 {
     setLookAndFeel(&lookAndFeel);
+    initPresetBar();
     buildControls(verticalFaderIDs, switches, knobs);
 
     const bool hasSectionHeaders = sections.size() > 1 || (!sections.empty() && sections[0].title.isNotEmpty());
@@ -344,8 +734,50 @@ BasePluginEditor::BasePluginEditor(juce::AudioProcessor& owner, CustomPanel)
     : AudioProcessorEditor(owner), runningStep(nullptr)
 {
     setLookAndFeel(&lookAndFeel);
+    initPresetBar();
     setOpaque(true);
     startTimerHz(30);
+}
+
+void BasePluginEditor::initPresetBar()
+{
+    if (processor.getParameters().isEmpty())
+        return;
+    presetBar = std::make_unique<PresetBar>(processor, lookAndFeel);
+    addAndMakeVisible(*presetBar);
+}
+
+void BasePluginEditor::layoutPresetBar()
+{
+    if (!presetBar) return;
+
+    juce::String spacedTitle;
+    const auto upper = processor.getName().toUpperCase();
+    for (int i = 0; i < upper.length(); ++i)
+    {
+        if (i > 0) spacedTitle << ' ';
+        spacedTitle << upper[i];
+    }
+
+    juce::GlyphArrangement glyphs;
+    glyphs.addLineOfText(lookAndFeel.makeMediumFont(16.0f), spacedTitle, 0.0f, 0.0f);
+    const int titleW = static_cast<int>(std::ceil(glyphs.getBoundingBox(0, -1, false).getWidth()));
+    const int minX = 18 + titleW + 16;
+    const int maxLogoW = static_cast<int>(std::ceil(static_cast<float>(getWidth()) * 0.25f));
+    const int logoW = juce::jmin(maxLogoW, 54);
+    const int maxX = getWidth() - 10 - logoW - 14;
+    const int avail = maxX - minX;
+
+    if (avail < kPresetMinWidth)
+    {
+        presetBar->setVisible(false);
+        return;
+    }
+
+    const int w = juce::jlimit(kPresetMinWidth, kPresetPreferredWidth, avail);
+    const int x = juce::jlimit(minX, maxX - w, (getWidth() - w) / 2);
+    presetBar->setVisible(true);
+    presetBar->setBounds(x, (kHeaderHeight - kPresetBarHeight) / 2, w, kPresetBarHeight);
 }
 
 void BasePluginEditor::placeControl(juce::AudioProcessorParameter& param, const juce::String& label,
@@ -364,6 +796,7 @@ BasePluginEditor::~BasePluginEditor()
 {
     juce::PopupMenu::dismissAllActiveMenus();
     stopTimer();
+    presetBar.reset();
     panelControls.clear();
     sections.clear();
     setLookAndFeel(nullptr);
@@ -549,6 +982,8 @@ void BasePluginEditor::paint(juce::Graphics& g)
 
 void BasePluginEditor::resized()
 {
+    layoutPresetBar();
+
     if (sections.empty())
         return;
 
