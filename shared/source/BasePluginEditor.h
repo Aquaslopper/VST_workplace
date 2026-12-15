@@ -43,7 +43,7 @@ protected:
     struct CustomPanel {};
     BasePluginEditor(juce::AudioProcessor&, CustomPanel);
     void placeControl(juce::AudioProcessorParameter&, const juce::String& label, juce::Rectangle<int>,
-                      Knob = Knob::Standard, const SwitchSpec* = nullptr);
+                      Knob = Knob::Standard, const SwitchSpec* = nullptr, bool verticalFader = false);
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return lookAndFeel; }
 

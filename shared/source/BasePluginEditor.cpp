@@ -349,10 +349,11 @@ BasePluginEditor::BasePluginEditor(juce::AudioProcessor& owner, CustomPanel)
 }
 
 void BasePluginEditor::placeControl(juce::AudioProcessorParameter& param, const juce::String& label,
-                                    juce::Rectangle<int> bounds, Knob style, const SwitchSpec* spec)
+                                    juce::Rectangle<int> bounds, Knob style, const SwitchSpec* spec,
+                                    bool verticalFader)
 {
-    auto ctrl = std::make_unique<ParameterControl>(*this, param, label, bounds.getHeight() < 90, false, spec);
-    if (style != Knob::Standard)
+    auto ctrl = std::make_unique<ParameterControl>(*this, param, label, bounds.getHeight() < 90, verticalFader, spec);
+    if (!verticalFader && style != Knob::Standard)
         ctrl->setKnob({ {}, style, bounds.getHeight() - 32 });
     addAndMakeVisible(*ctrl);
     ctrl->setBounds(bounds);

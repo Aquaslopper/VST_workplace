@@ -59,7 +59,7 @@ protected:
     BasePluginEditor(juce::AudioProcessor& p, CustomPanel) : juce::AudioProcessorEditor(p) {}
 
     void placeControl(juce::AudioProcessorParameter&, const juce::String&, juce::Rectangle<int>,
-                      Knob = Knob::Standard, const SwitchSpec* = nullptr) {}
+                      Knob = Knob::Standard, const SwitchSpec* = nullptr, bool = false) {}
     virtual void refreshMeters() {}
     Theme& hardware() noexcept { return theme; }
 
