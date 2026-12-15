@@ -342,6 +342,9 @@ struct Delay
         const int capacity = static_cast<int>(data.size());
         float position = static_cast<float>(index) - juce::jlimit(1.0f, float(capacity - 1), delay);
         if (position < 0) position += float(capacity);
+        // When index - delay is a tiny negative value the float addition above
+        // can round up to exactly capacity; wrap to 0 so the tap stays in range.
+        if (position >= float(capacity)) position = 0.0f;
         const int i = static_cast<int>(position);
         const float fraction = position - float(i);
         return data[i] + fraction * (data[i + 1 == capacity ? 0 : i + 1] - data[i]);
@@ -648,7 +651,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
     juce::ScopedNoDenormals noDenormals;
     const auto* in = getBus(true, 0);
     const auto* out = getBus(false, 0);
-    if (!in || !out || !in->isEnabled() || !out->isEnabled() || !engine)
+    // A host that hands over fewer channels than the main buses imply would
+    // make getBusBuffer() read past the buffer's channel pointers; only then
+    // is there nothing to render. A missing sidechain allocation is handled
+    // below by leaving the key silent instead of muting the whole plugin.
+    const bool shortMain = audio.getNumChannels()
+                         < juce::jmax(getChannelCountOfBus(true, 0), getChannelCountOfBus(false, 0));
+    if (!in || !out || !in->isEnabled() || !out->isEnabled() || !engine || shortMain)
     {
         audio.clear();
         return;
@@ -660,7 +669,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
     auto* r = main.getNumChannels() > 1 ? main.getWritePointer(1) : nullptr;
     const T* keyL = nullptr;
     const T* keyR = nullptr;
-    if (const auto* aux = getBus(true, 1); aux && aux->isEnabled())
+    if (const auto* aux = getBus(true, 1); aux && aux->isEnabled()
+        && audio.getNumChannels() >= getTotalNumInputChannels())
     {
         const auto key = getBusBuffer(audio, true, 1);
         keyL = key.getReadPointer(0);
