@@ -78,5 +78,5 @@ pluginval_Windows.zip
 .vscode/
 .DS_Store
 
-# test harness artifacts
-test/build/
+# headless test harness artifacts
+tools/headless-test/build/

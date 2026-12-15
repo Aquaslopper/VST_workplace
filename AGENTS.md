@@ -30,3 +30,8 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Assign a unique 4-character `PLUGIN_CODE` (at least one uppercase letter) and unique `PRODUCT_NAME` per plugin; never reuse codes across plugins.
 - Keep `AudioParameterFloat` string IDs, `JUCE_VST3_CAN_REPLACE_VST2=0`, and each plugin's XML root tag name stable once created so saved DAW projects remain compatible.
 - For DSP plugins: scale sample-rate-dependent math via `overallscale = getSampleRate() / 44100.0` (guarding `getSampleRate() > 0.0`), smooth parameters block-to-block (`A`/`B` interpolation) to prevent zipper noise, and use Airwindows-style `fpdL`/`fpdR` xorshift32 denormal/dither handling when processing non-transparent DSP.
+
+## 5. Headless Sanitizer Harness (tools/headless-test)
+- After any DSP or `processBlock()` change, build and run the manual harness: `./tools/headless-test/build.sh plugins/<Name>` then `tools/headless-test/build/harness 1`. It is ASan+UBSan, needs no CMake/X11/CMake, auto-clones the pinned JUCE tag, and is deliberately not part of the CMake build or CI.
+- It catches heap OOB, UB, and silent/non-finite output deaths (it found the XenoKoi delay-tap OOB). A green run does NOT cover the GUI or VST3 validation — pluginval in CI still owns those.
+- Before trusting results on a different plugin, read `tools/headless-test/README.md` (honest limits): GUI stubbed, JUCE-version-coupled to 8.0.18-security, auto-stubs are only safe for symbols never called headless, and test suites are per-plugin (`plugins/XenoKoi/tests.cpp` is the template).

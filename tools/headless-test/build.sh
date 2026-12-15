@@ -1,10 +1,41 @@
 #!/usr/bin/env bash
-# Builds the headless XenoKoi test harness (Linux, ASan+UBSan).
+# Builds the headless JUCE test harness for one plugin (Linux, g++, ASan+UBSan).
+#
+#   ./tools/headless-test/build.sh plugins/XenoKoi
+#   tools/headless-test/build/harness 1
+#
+# Env overrides:
+#   JUCE             JUCE checkout (default /tmp/juceedk, auto-cloned if missing)
+#   JUCE_TAG         clone tag (default 8.0.18-security; keep in sync with root CMakeLists)
+#   JUCE_PLUGIN_NAME -DJucePlugin_Name value (default: plugin dir basename)
+#   TESTS            test-suite source (default tools/headless-test/plugins/<Plugin>/tests.cpp)
+#
+# Not wired into CMake or CI on purpose: manual tool only, zero effect on
+# normal build times. See README.md for how it works and its honest limits.
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
+
+PLUGIN_DIR=${1:-plugins/XenoKoi}
+PLUGIN=$(basename "$PLUGIN_DIR")
+PROC="$PLUGIN_DIR/source/PluginProcessor.cpp"
+TESTS=${TESTS:-tools/headless-test/plugins/$PLUGIN/tests.cpp}
+OUT=tools/headless-test/build
+
+if [ ! -f "$PROC" ]; then echo "ERROR: $PROC not found (pass e.g. plugins/XenoKoi)"; exit 1; fi
+if [ ! -f "$TESTS" ]; then
+  echo "ERROR: no test suite for $PLUGIN."
+  echo "       Expected $TESTS — copy plugins/XenoKoi/tests.cpp as a template"
+  echo "       (its golden-default/wetProbe helpers use XenoKoi param IDs)."
+  exit 1
+fi
 
 JUCE=${JUCE:-/tmp/juceedk}
-OUT=test/build
+JUCE_TAG=${JUCE_TAG:-8.0.18-security}
+if [ ! -d "$JUCE/modules" ]; then
+  echo "CLONE JUCE $JUCE_TAG -> $JUCE"
+  git clone --depth 1 --branch "$JUCE_TAG" https://github.com/juce-framework/JUCE.git "$JUCE" || exit 1
+fi
+JUCE_PLUGIN_NAME=${JUCE_PLUGIN_NAME:-$PLUGIN}
 mkdir -p "$OUT"
 
 CXX=g++
@@ -16,8 +47,8 @@ FLAGS=(
   -DJUCE_WEB_BROWSER=0 -DJUCE_USE_CURL=0 -DJUCE_DISPLAY_SPLASH_SCREEN=0
   -DJUCE_VST3_CAN_REPLACE_VST2=0 -DJUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
   -DJUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
-  '-DJucePlugin_Name="XenoKoi Effect"'
-  -Itest/stubs -Iplugins/XenoKoi/source -I"$JUCE/modules"
+  "-DJucePlugin_Name=\"$JUCE_PLUGIN_NAME\""
+  -Itools/headless-test/stubs -I"$PLUGIN_DIR/source" -I"$JUCE/modules"
 )
 
 FAIL=0
@@ -34,10 +65,10 @@ compile() { # src out
 compile "$JUCE/modules/juce_core/juce_core.cpp"                 "$OUT/juce_core.o"
 compile "$JUCE/modules/juce_events/juce_events.cpp"             "$OUT/juce_events.o"
 compile "$JUCE/modules/juce_audio_basics/juce_audio_basics.cpp" "$OUT/juce_audio_basics.o"
-compile "test/juce_ap_headless_partial.cpp"                     "$OUT/ap_headless.o"
-compile "test/juce_ap_editor_partial.cpp"                       "$OUT/ap_editor.o"
-compile "plugins/XenoKoi/source/PluginProcessor.cpp"            "$OUT/processor.o"
-compile "test/harness.cpp"                                      "$OUT/harness.o"
+compile "tools/headless-test/juce_ap_headless_partial.cpp"      "$OUT/ap_headless.o"
+compile "tools/headless-test/juce_ap_editor_partial.cpp"        "$OUT/ap_editor.o"
+compile "$PROC"                                                 "$OUT/processor.o"
+compile "$TESTS"                                                "$OUT/harness.o"
 
 for i in "${!pids[@]}"; do
   if ! wait "${pids[$i]}"; then
