@@ -74,9 +74,9 @@ inline juce::String formatVxPitch(int raw)
     const double st = 12.0 * std::log2(ratio);
     char buf[48] {};
     if (std::abs(st) < 0.05)
-        std::snprintf(buf, sizeof(buf), "%04Xh · 0 st", raw & 0xFFFF);
+        std::snprintf(buf, sizeof(buf), "%04Xh (0.0 st)", raw & 0xFFFF);
     else
-        std::snprintf(buf, sizeof(buf), "%04Xh · %+.1fst", raw & 0xFFFF, st);
+        std::snprintf(buf, sizeof(buf), "%04Xh (%+.1f st)", raw & 0xFFFF, st);
     return buf;
 }
 
@@ -95,6 +95,39 @@ inline juce::String formatSignedPct(int raw)
     return buf;
 }
 
+inline juce::String formatGainDb(float gain)
+{
+    if (gain <= 1e-4f) return "-inf dB";
+    const float db = 20.0f * std::log10(gain);
+    char buf[24] {};
+    std::snprintf(buf, sizeof(buf), "%+.1f dB", db);
+    return buf;
+}
+
+inline juce::String formatFreqHz(float hz)
+{
+    if (hz >= 1000.0f)
+        return juce::String(hz * 0.001f, 2) + " kHz";
+    return juce::String(juce::roundToInt(hz)) + " Hz";
+}
+
+inline juce::String formatApfDelay(int raw)
+{
+    const double ms = static_cast<double>(juce::jlimit(0, 0x0FFF, raw)) * 4.0 * 1000.0 / 22050.0;
+    char buf[32] {};
+    std::snprintf(buf, sizeof(buf), "%04Xh (%d ms)", static_cast<unsigned>(raw & 0xFFFF), static_cast<int>(std::llround(ms)));
+    return buf;
+}
+
+inline juce::String formatMbase(int raw)
+{
+    const uint32_t baseBytes = static_cast<uint32_t>(juce::jlimit(0, 0xFFFF, raw)) * 8u;
+    const double kb = (baseBytes < kSpuRamBytes) ? (static_cast<double>(kSpuRamBytes - baseBytes) / 1024.0) : 0.0;
+    char buf[40] {};
+    std::snprintf(buf, sizeof(buf), "%04Xh (%.1f KB)", static_cast<unsigned>(raw & 0xFFFF), kb);
+    return buf;
+}
+
 // Exact PSXSPX register metadata for the 32 registers at 1F801DC0h..1F801DFEh.
 struct RegMeta
 {
@@ -108,41 +141,41 @@ struct RegMeta
 
 constexpr std::array<RegMeta, 32> kMatrixMeta = {{
     // Row 1: 1F801DC0h..CEh
-    { PluginProcessor::reg_dAPF1,   "dAPF1",   "1DC0h", "APF1 Displacement Offset (/8)",     false, 0x0FFF },
-    { PluginProcessor::reg_dAPF2,   "dAPF2",   "1DC2h", "APF2 Displacement Offset (/8)",     false, 0x0FFF },
-    { PluginProcessor::reg_vIIR,    "vIIR",    "1DC4h", "Reflection Vol 1 (IIR Damping)",    true,  0 },
-    { PluginProcessor::reg_vCOMB1,  "vCOMB1",  "1DC6h", "Early Echo Comb Vol 1",             true,  0 },
-    { PluginProcessor::reg_vCOMB2,  "vCOMB2",  "1DC8h", "Early Echo Comb Vol 2",             true,  0 },
-    { PluginProcessor::reg_vCOMB3,  "vCOMB3",  "1DCAh", "Early Echo Comb Vol 3",             true,  0 },
-    { PluginProcessor::reg_vCOMB4,  "vCOMB4",  "1DCCh", "Early Echo Comb Vol 4",             true,  0 },
-    { PluginProcessor::reg_vWALL,   "vWALL",   "1DCEh", "Reflection Vol 2 (Wall Feedback)",  true,  0 },
+    { PluginProcessor::reg_dAPF1,   "dAPF1",   "1DC0h", "APF1 delay time (0..743 ms @ 22.05 kHz; isolated lane unless WRAP GLT)", false, 0x0FFF },
+    { PluginProcessor::reg_dAPF2,   "dAPF2",   "1DC2h", "APF2 delay time (0..743 ms @ 22.05 kHz; isolated lane unless WRAP GLT)", false, 0x0FFF },
+    { PluginProcessor::reg_vIIR,    "vIIR",    "1DC4h", "Reflection low-pass / damping coefficient (-100%..+100%, neg. inverts)", true,  0 },
+    { PluginProcessor::reg_vCOMB1,  "vCOMB1",  "1DC6h", "Early reflection comb tap 1 gain (-100%..+100%)",                        true,  0 },
+    { PluginProcessor::reg_vCOMB2,  "vCOMB2",  "1DC8h", "Early reflection comb tap 2 gain (-100%..+100%)",                        true,  0 },
+    { PluginProcessor::reg_vCOMB3,  "vCOMB3",  "1DCAh", "Early reflection comb tap 3 gain (-100%..+100%)",                        true,  0 },
+    { PluginProcessor::reg_vCOMB4,  "vCOMB4",  "1DCCh", "Early reflection comb tap 4 gain (-100%..+100%)",                        true,  0 },
+    { PluginProcessor::reg_vWALL,   "vWALL",   "1DCEh", "Wall feedback gain (safe cap +/-88%, +/-94% with Decay >100%)",          true,  0 },
     // Row 2: 1F801DD0h..DEh
-    { PluginProcessor::reg_vAPF1,   "vAPF1",   "1DD0h", "Late Allpass Filter Vol 1",         true,  0 },
-    { PluginProcessor::reg_vAPF2,   "vAPF2",   "1DD2h", "Late Allpass Filter Vol 2",         true,  0 },
-    { PluginProcessor::reg_mLSAME,  "mLSAME",  "1DD4h", "Same-Side Reflect 1 Addr L (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_mRSAME,  "mRSAME",  "1DD6h", "Same-Side Reflect 1 Addr R (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_mLCOMB1, "mLCOMB1", "1DD8h", "Comb Tap 1 Addr L (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mRCOMB1, "mRCOMB1", "1DDAh", "Comb Tap 1 Addr R (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mLCOMB2, "mLCOMB2", "1DDCh", "Comb Tap 2 Addr L (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mRCOMB2, "mRCOMB2", "1DDEh", "Comb Tap 2 Addr R (/8)",            false, 0x3FFF },
+    { PluginProcessor::reg_vAPF1,   "vAPF1",   "1DD0h", "Output allpass 1 feedback/diffusion gain (safe cap +/-84%; best on transients)", true, 0 },
+    { PluginProcessor::reg_vAPF2,   "vAPF2",   "1DD2h", "Output allpass 2 feedback/diffusion gain (safe cap +/-84%; best on transients)", true, 0 },
+    { PluginProcessor::reg_mLSAME,  "mLSAME",  "1DD4h", "Same-side reflection write offset L (8-byte units)",                     false, 0x3FFF },
+    { PluginProcessor::reg_mRSAME,  "mRSAME",  "1DD6h", "Same-side reflection write offset R (8-byte units)",                     false, 0x3FFF },
+    { PluginProcessor::reg_mLCOMB1, "mLCOMB1", "1DD8h", "Early comb tap 1 read offset L (8-byte units)",                          false, 0x3FFF },
+    { PluginProcessor::reg_mRCOMB1, "mRCOMB1", "1DDAh", "Early comb tap 1 read offset R (8-byte units)",                          false, 0x3FFF },
+    { PluginProcessor::reg_mLCOMB2, "mLCOMB2", "1DDCh", "Early comb tap 2 read offset L (8-byte units)",                          false, 0x3FFF },
+    { PluginProcessor::reg_mRCOMB2, "mRCOMB2", "1DDEh", "Early comb tap 2 read offset R (8-byte units)",                          false, 0x3FFF },
     // Row 3: 1F801DE0h..EEh
-    { PluginProcessor::reg_dLSAME,  "dLSAME",  "1DE0h", "Same-Side Reflect 2 Addr L (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_dRSAME,  "dRSAME",  "1DE2h", "Same-Side Reflect 2 Addr R (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_mLDIFF,  "mLDIFF",  "1DE4h", "Diff-Side Reflect 1 Addr L (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_mRDIFF,  "mRDIFF",  "1DE6h", "Diff-Side Reflect 1 Addr R (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_mLCOMB3, "mLCOMB3", "1DE8h", "Comb Tap 3 Addr L (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mRCOMB3, "mRCOMB3", "1DEAh", "Comb Tap 3 Addr R (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mLCOMB4, "mLCOMB4", "1DECh", "Comb Tap 4 Addr L (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mRCOMB4, "mRCOMB4", "1DEEh", "Comb Tap 4 Addr R (/8)",            false, 0x3FFF },
+    { PluginProcessor::reg_dLSAME,  "dLSAME",  "1DE0h", "Same-side reflection feedback tap L (8-byte units)",                     false, 0x3FFF },
+    { PluginProcessor::reg_dRSAME,  "dRSAME",  "1DE2h", "Same-side reflection feedback tap R (8-byte units)",                     false, 0x3FFF },
+    { PluginProcessor::reg_mLDIFF,  "mLDIFF",  "1DE4h", "Cross-side reflection write offset L (8-byte units)",                    false, 0x3FFF },
+    { PluginProcessor::reg_mRDIFF,  "mRDIFF",  "1DE6h", "Cross-side reflection write offset R (8-byte units)",                    false, 0x3FFF },
+    { PluginProcessor::reg_mLCOMB3, "mLCOMB3", "1DE8h", "Early comb tap 3 read offset L (8-byte units)",                          false, 0x3FFF },
+    { PluginProcessor::reg_mRCOMB3, "mRCOMB3", "1DEAh", "Early comb tap 3 read offset R (8-byte units)",                          false, 0x3FFF },
+    { PluginProcessor::reg_mLCOMB4, "mLCOMB4", "1DECh", "Early comb tap 4 read offset L (8-byte units)",                          false, 0x3FFF },
+    { PluginProcessor::reg_mRCOMB4, "mRCOMB4", "1DEEh", "Early comb tap 4 read offset R (8-byte units)",                          false, 0x3FFF },
     // Row 4: 1F801DF0h..FEh
-    { PluginProcessor::reg_dLDIFF,  "dLDIFF",  "1DF0h", "Diff-Side Reflect 2 Addr L (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_dRDIFF,  "dRDIFF",  "1DF2h", "Diff-Side Reflect 2 Addr R (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_mLAPF1,  "mLAPF1",  "1DF4h", "Late APF 1 Addr L (WRAP GLT only)", false, 0x3FFF },
-    { PluginProcessor::reg_mRAPF1,  "mRAPF1",  "1DF6h", "Late APF 1 Addr R (WRAP GLT only)", false, 0x3FFF },
-    { PluginProcessor::reg_mLAPF2,  "mLAPF2",  "1DF8h", "Late APF 2 Addr L (WRAP GLT only)", false, 0x3FFF },
-    { PluginProcessor::reg_mRAPF2,  "mRAPF2",  "1DFAh", "Late APF 2 Addr R (WRAP GLT only)", false, 0x3FFF },
-    { PluginProcessor::reg_vLIN,    "vLIN",    "1DFCh", "Reverb Input Vol L",                true,  0 },
-    { PluginProcessor::reg_vRIN,    "vRIN",    "1DFEh", "Reverb Input Vol R",                true,  0 },
+    { PluginProcessor::reg_dLDIFF,  "dLDIFF",  "1DF0h", "Cross-side reflection feedback tap L (8-byte units)",                    false, 0x3FFF },
+    { PluginProcessor::reg_dRDIFF,  "dRDIFF",  "1DF2h", "Cross-side reflection feedback tap R (8-byte units)",                    false, 0x3FFF },
+    { PluginProcessor::reg_mLAPF1,  "mLAPF1",  "1DF4h", "Shared-RAM APF1 address L (active only with WRAP GLT enabled)",          false, 0x3FFF },
+    { PluginProcessor::reg_mRAPF1,  "mRAPF1",  "1DF6h", "Shared-RAM APF1 address R (active only with WRAP GLT enabled)",          false, 0x3FFF },
+    { PluginProcessor::reg_mLAPF2,  "mLAPF2",  "1DF8h", "Shared-RAM APF2 address L (active only with WRAP GLT enabled)",          false, 0x3FFF },
+    { PluginProcessor::reg_mRAPF2,  "mRAPF2",  "1DFAh", "Shared-RAM APF2 address R (active only with WRAP GLT enabled)",          false, 0x3FFF },
+    { PluginProcessor::reg_vLIN,    "vLIN",    "1DFCh", "Reverb tank input gain L (-100%..+100%, neg. inverts)",                true,  0 },
+    { PluginProcessor::reg_vRIN,    "vRIN",    "1DFEh", "Reverb tank input gain R (-100%..+100%, neg. inverts)",                true,  0 },
 }};
 
 // Order matches PluginProcessor::pRegs[0..34]: vLOUT, vROUT, mBASE, then regs[0..31].
@@ -395,30 +428,38 @@ PluginProcessor::PluginProcessor()
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
     pAdpcmShift = reg(adpcmShift, new juce::AudioParameterInt(
-        juce::ParameterID("adpcm_shift", 1), "ADPCM Crush", 0, 13, 0,
+        juce::ParameterID("adpcm_shift", 1), "ADPCM Shift", 0, 13, 0,
         juce::AudioParameterIntAttributes().withStringFromValueFunction(
-            [](int v, int) { return v == 0 ? "AUTO" : ("CR " + juce::String(v - 1)); })));
+            [](int v, int) { return v == 0 ? "AUTO" : ("Shift " + juce::String(v - 1)); })));
     pAdpcmFilter = reg(adpcmFilter, new juce::AudioParameterChoice(
         juce::ParameterID("adpcm_filter", 1), "ADPCM Filter",
         juce::StringArray{ "AUTO", "F0", "F1", "F2", "F3", "F4" }, 0));
     pVxPitch = reg(vxPitch, new juce::AudioParameterInt(
-        juce::ParameterID("vx_pitch", 1), "VxPitch", 0, 0x4000, 0x1000,
+        juce::ParameterID("vx_pitch", 1), "Pitch Shift", 0, 0x4000, 0x1000,
         juce::AudioParameterIntAttributes().withStringFromValueFunction(
             [](int v, int) { return formatVxPitch(v); })));
     pGaussOn = reg(gaussOn, new juce::AudioParameterBool(
         juce::ParameterID("gauss_on", 1), "Gaussian Interp", true));
     pPmonAmt = reg(pmonAmt, new juce::AudioParameterFloat(
-        juce::ParameterID("pmon_amt", 1), "PMON Amount", pctRange, 0.0f,
+        juce::ParameterID("pmon_amt", 1), "Pitch Mod Depth", pctRange, 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
     pPmonGlitch = reg(pmonGlitch, new juce::AudioParameterBool(
-        juce::ParameterID("pmon_glitch", 1), "PMON Sign Glitch", false));
+        juce::ParameterID("pmon_glitch", 1), "PMON Sign Wrap", false));
 
     // Noise Generator (1F801D94h / SPUCNT)
     pNoiseShift = reg(noiseShift, new juce::AudioParameterInt(
-        juce::ParameterID("noise_shift", 1), "Noise Shift", 0, 15, 9));
+        juce::ParameterID("noise_shift", 1), "Noise Clock Shift", 0, 15, 9,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction(
+            [this](int v, int)
+            {
+                const int st = (pNoiseStep != nullptr) ? pNoiseStep->get() : 4;
+                return "S" + juce::String(v) + " (~" + juce::String(juce::roundToInt(estimateNoiseHz(v, st))) + " Hz)";
+            })));
     pNoiseStep = reg(noiseStep, new juce::AudioParameterInt(
-        juce::ParameterID("noise_step", 1), "Noise Step", 4, 15, 4));
+        juce::ParameterID("noise_step", 1), "Noise Step", 4, 15, 4,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction(
+            [](int v, int) { return juce::String(v) + "x"; })));
     pNoiseMix = reg(noiseMix, new juce::AudioParameterFloat(
         juce::ParameterID("noise_mix", 1), "Noise Mix", pctRange, 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
@@ -462,67 +503,66 @@ PluginProcessor::PluginProcessor()
 
     // Reverb Modes & Macros
     pRevClock = reg(revClock, new juce::AudioParameterChoice(
-        juce::ParameterID("rev_clock", 1), "Reverb Clock",
-        juce::StringArray{ "22.05k", "11.0k", "FULL" }, 0));
+        juce::ParameterID("rev_clock", 1), "Reverb Sample Rate",
+        juce::StringArray{ "22.05 kHz", "11.03 kHz", "Host Rate" }, 0));
     pRevBits = reg(revBits, new juce::AudioParameterChoice(
-        juce::ParameterID("rev_bits", 1), "Reverb Bits",
-        juce::StringArray{ "16-BIT", "8-BIT", "FLOAT" }, 0));
+        juce::ParameterID("rev_bits", 1), "Reverb Bit Depth",
+        juce::StringArray{ "16-bit PCM", "8-bit PCM", "32-bit Float" }, 0));
     pRevSize = reg(revSize, new juce::AudioParameterFloat(
         juce::ParameterID("rev_size", 1), "Reverb Size",
         juce::NormalisableRange<float>(0.10f, 8.00f, 0.01f, 0.50f), 1.00f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(v, 2) + "x"; })));
     pRevXfeed = reg(revXfeed, new juce::AudioParameterFloat(
-        juce::ParameterID("rev_xfeed", 1), "Crossfeed", pctRange, 0.0f,
+        juce::ParameterID("rev_xfeed", 1), "Stereo Crossfeed", pctRange, 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
     pRevSkew = reg(revSkew, new juce::AudioParameterFloat(
-        juce::ParameterID("rev_skew", 1), "Stereo Skew", biRange, 0.0f,
+        juce::ParameterID("rev_skew", 1), "Stereo Tap Skew", biRange, 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String::formatted("%+.0f%%", v * 100.0f); })));
     pRevFreeze = reg(revFreeze, new juce::AudioParameterBool(
         juce::ParameterID("rev_freeze", 1), "Reverb Freeze", false));
     pRevIirBug = reg(revIirBug, new juce::AudioParameterBool(
-        juce::ParameterID("rev_iir_bug", 1), "vIIR -8000h Bug", false));
+        juce::ParameterID("rev_iir_bug", 1), "vIIR -8000h Quirk", false));
     pRevWrapGlitch = reg(revWrapGlitch, new juce::AudioParameterBool(
-        juce::ParameterID("rev_wrap_glitch", 1), "Wrap Glitch", false));
+        juce::ParameterID("rev_wrap_glitch", 1), "Shared-RAM Wrap Glitch", false));
     pMonoTv = reg(monoTv, new juce::AudioParameterBool(
-        juce::ParameterID("mono_tv", 1), "Mono TV", false));
+        juce::ParameterID("mono_tv", 1), "Mono Folddown", false));
     pMix = reg(mix, new juce::AudioParameterFloat(
-        juce::ParameterID("mix", 1), "Dry/Wet", pctRange, 0.38f,
+        juce::ParameterID("mix", 1), "Dry/Wet Mix", pctRange, 0.38f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
     pOutGain = reg(outGain, new juce::AudioParameterFloat(
         juce::ParameterID("out_gain", 1), "Output Gain",
         juce::NormalisableRange<float>(0.0f, 2.0f, 0.01f), 1.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
+            [](float v, int) { return formatGainDb(v); })));
 
     // General / Post-SPU Reverb Shaping Controls (neutral defaults preserve pure PS1 sound!)
     pRevPreDelay = reg(revPreDelay, new juce::AudioParameterFloat(
         juce::ParameterID("rev_pre_delay", 1), "Pre-Delay",
         juce::NormalisableRange<float>(0.0f, 250.0f, 0.1f, 0.65f), 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int) { return juce::String(juce::roundToInt(v)) + " ms"; })));
+            [](float v, int) { return v < 10.0f ? (juce::String(v, 1) + " ms") : (juce::String(juce::roundToInt(v)) + " ms"); })));
     pRevDecay = reg(revDecay, new juce::AudioParameterFloat(
-        juce::ParameterID("rev_decay", 1), "Decay",
+        juce::ParameterID("rev_decay", 1), "Decay Scale",
         juce::NormalisableRange<float>(0.0f, 2.0f, 0.005f), 1.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
     pRevLowCut = reg(revLowCut, new juce::AudioParameterFloat(
-        juce::ParameterID("rev_lowcut", 1), "Low-Cut",
+        juce::ParameterID("rev_lowcut", 1), "Low-Cut Frequency",
         juce::NormalisableRange<float>(20.0f, 600.0f, 1.0f, 0.50f), 20.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return v <= 20.5f ? "OFF" : (juce::String(juce::roundToInt(v)) + " Hz"); })));
     pRevDamping = reg(revDamping, new juce::AudioParameterFloat(
-        juce::ParameterID("rev_damping", 1), "Damping",
+        juce::ParameterID("rev_damping", 1), "Damping Frequency",
         juce::NormalisableRange<float>(800.0f, 20000.0f, 1.0f, 0.45f), 20000.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int)
             {
                 if (v >= 19950.0f) return juce::String("OFF");
-                return v >= 1000.0f ? (juce::String(v * 0.001f, 1) + "k")
-                                    : (juce::String(juce::roundToInt(v)) + " Hz");
+                return formatFreqHz(v);
             })));
     pRevWidth = reg(revWidth, new juce::AudioParameterFloat(
         juce::ParameterID("rev_width", 1), "Width",
@@ -558,10 +598,15 @@ PluginProcessor::PluginProcessor()
 
     auto makeOffsetReg = [&](int regSlot, Param pIdx, const char* id, int maxVal, int defaultVal)
     {
+        auto fmtFn = [pIdx](int v, int)
+        {
+            if (pIdx == reg_dAPF1 || pIdx == reg_dAPF2) return formatApfDelay(v);
+            if (pIdx == reg_mBASE) return formatMbase(v);
+            return formatHex16(v);
+        };
         auto* p = new juce::AudioParameterInt(
             juce::ParameterID(id, 1), id, 0, maxVal, defaultVal,
-            juce::AudioParameterIntAttributes().withStringFromValueFunction(
-                [](int v, int) { return formatHex16(v); }));
+            juce::AudioParameterIntAttributes().withStringFromValueFunction(fmtFn));
         pRegs[static_cast<size_t>(regSlot)] = p;
         reg(pIdx, p);
     };
@@ -650,8 +695,14 @@ void PluginProcessor::clearReverbBuffersNow() noexcept
     revPrevOutL = revPrevOutR = 0.0;
     revCurOutL = revCurOutR = 0.0;
     aaLpL = aaLpR = 0.0;
+    wrapLpL = wrapLpR = 0.0;
     dcX1L = dcY1L = 0.0;
     dcX1R = dcY1R = 0.0;
+    lenDipGain = 1.0;
+    lenDipPhase = 1.0;
+    lenDipActive = false;
+    lastWrIdx.fill(SIZE_MAX);
+    lastWrVal.fill(0.0);
     std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
     std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
     preDelayPos = 0;
@@ -711,6 +762,8 @@ void PluginProcessor::resetDspState() noexcept
     clearState = 0;
     clearPhase = 1.0;
     clearGain = 1.0;
+    clearHoldRemaining = 0.0;
+    clearHoldTarget = 0.0;
     modeInit = false;
     lastModeHash = 0;
     lastOffsetHash = 0;
@@ -734,7 +787,7 @@ void PluginProcessor::resetDspState() noexcept
 
     fpdL = 1;
     fpdR = 1;
-    uiPeakHold = 0;
+    uiPeakHoldSec = 0.0;
     vuBallistic = 0.0;
     vuLevel.store(0.0f, std::memory_order_relaxed);
     peakFlag.store(0.0f, std::memory_order_relaxed);
@@ -952,8 +1005,15 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const size_t newLen = juce::jlimit<size_t>(8, revBuf.size(), static_cast<size_t>(std::llround(targetLenF)));
     if (newLen != revActiveLen)
     {
+        if (revPos >= newLen)
+        {
+            // De-click buffer wrap when SIZE shrinks below the active write cursor
+            revPos %= newLen;
+            lenDipActive = true;
+            lenDipPhase = 0.0;
+            lenDipGain = 0.0;
+        }
         revActiveLen = newLen;
-        if (revPos >= revActiveLen) revPos %= revActiveLen;
     }
     if (lastMbaseReg != mbaseReg)
     {
@@ -966,11 +1026,15 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
                          && (std::abs(dApf2F - static_cast<double>(regs[4])) < 1e-4);
     const bool exactHwMode = (clockMode == 0 && std::abs(sizeScale - 1.0) < 1e-6 && std::abs(skew) < 1e-6 && apfIsExact);
 
+    // Gently constrain stereo tap skew inside shared-RAM WRAP GLT mode so dragging
+    // STEREO SKEW produces retro detune/glitches without violent colliding noise blasts.
+    const double effSkew = wrapGlitch ? (skew * 0.25) : skew;
+
     auto mapOffF = [&](double regValF, double skewSide) noexcept -> double
     {
         if (exactHwMode)
             return static_cast<double>(static_cast<int64_t>(std::llround(regValF)) * 4);
-        const double factor = std::max(0.15, 1.0 + skew * 0.18 * skewSide);
+        const double factor = std::max(0.15, 1.0 + effSkew * 0.18 * skewSide);
         return regValF * 4.0 * totalScale * factor;
     };
 
@@ -997,6 +1061,40 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
             revBuf[wi] = q;
         else
             revBuf[wi] += (q - revBuf[wi]) * writeGain;
+    };
+    // Gap-filling write for the 4 reflection lanes when SIZE/SKEW scales dynamically:
+    // prevents moving write cursors from skipping samples and leaving jagged stale seams in revBuf.
+    auto wrLane = [&](size_t lane, double offF, double val) noexcept
+    {
+        if (writeGain <= 1e-6) { lastWrIdx[lane] = SIZE_MAX; return; }
+        const size_t wi = wrapIndex(cur + (exactHwMode ? static_cast<int64_t>(offF) : static_cast<int64_t>(std::llround(offF))), len);
+        const double q = quantizeBufSample(val, bitMode);
+        auto store = [&](size_t idx, double s) noexcept
+        {
+            if (writeGain >= 0.999999) revBuf[idx] = s;
+            else revBuf[idx] += (s - revBuf[idx]) * writeGain;
+        };
+        if (!exactHwMode && !wrapGlitch && lastWrIdx[lane] < len)
+        {
+            const size_t prev = lastWrIdx[lane];
+            const int64_t fwd = static_cast<int64_t>((wi + len - prev) % len);
+            const int64_t bwd = static_cast<int64_t>((prev + len - wi) % len);
+            if (fwd > 1 && fwd <= 16)
+            {
+                const double pv = lastWrVal[lane];
+                for (int64_t k = 1; k < fwd; ++k)
+                    store((prev + static_cast<size_t>(k)) % len, pv + (q - pv) * (static_cast<double>(k) / static_cast<double>(fwd)));
+            }
+            else if (bwd > 1 && bwd <= 16)
+            {
+                const double pv = lastWrVal[lane];
+                for (int64_t k = 1; k < bwd; ++k)
+                    store((prev + len - static_cast<size_t>(k)) % len, pv + (q - pv) * (static_cast<double>(k) / static_cast<double>(bwd)));
+            }
+        }
+        store(wi, q);
+        lastWrIdx[lane] = wi;
+        lastWrVal[lane] = q;
     };
 
     // Smoothed signed 16-bit volume registers (-1.0 .. +1.0)
@@ -1025,12 +1123,13 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
             vWALL = baseSign * std::min(0.94, targetAbs);
         }
     }
-    // Hearing-safety wall feedback clamp (prevents infinite screaming resonance in raw register mode).
-    const double wallLimit = (decayMacro > 1.01) ? 0.94 : 0.88;
+    // Hearing-safety wall feedback clamp (prevents runaway screaming resonance in raw or WRAP GLT mode).
+    const double wallLimit = wrapGlitch ? 0.72 : ((decayMacro > 1.01) ? 0.94 : 0.88);
     vWALL = juce::jlimit(-wallLimit, wallLimit, vWALL);
-    // Keep APF feedback strictly inside the unit circle (max real PS1 preset is 0.75)
-    // unless WRAP GLT is intentionally enabled for raw hardware glitching.
-    const double apfLimit = wrapGlitch ? 0.94 : 0.82;
+    // Keep isolated APF feedback strictly inside the unit circle (up to ±0.84 for clear transient
+    // diffusion headroom above Hall's 0.75 default while ensuring Space Echo max APF decays cleanly);
+    // cap colliding shared-RAM WRAP GLT feedback at ±0.68 to eliminate pink-noise blasts.
+    const double apfLimit = wrapGlitch ? 0.68 : 0.84;
     const double vAPF1  = juce::jlimit(-apfLimit, apfLimit, vols[8]);
     const double vAPF2  = juce::jlimit(-apfLimit, apfLimit, vols[9]);
     const double vLIN   = vols[10];
@@ -1075,6 +1174,11 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const double rin = vRIN * (dryR16 * (1.0 - 0.5 * xf) + dryL16 * (0.5 * xf));
 
     const bool negateIirOut = iirBug && (regs[5] == -32768);
+    auto softWrap16 = [](double x) noexcept -> double
+    {
+        constexpr double kKnee16 = 14000.0;
+        return kKnee16 * std::tanh(sanitize(x) / kKnee16);
+    };
 
     juce::ignoreUnused(freeze);
     if (writeGain > 1e-6)
@@ -1084,18 +1188,20 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         const double rSamePrev = rd(mRSAME - 1);
         double lSameVal = (lin + rd(dLSAME) * vWALL - lSamePrev) * vIIR + lSamePrev;
         double rSameVal = (rin + rd(dRSAME) * vWALL - rSamePrev) * vIIR + rSamePrev;
-        if (negateIirOut) { lSameVal = -lSameVal; rSameVal = -rSameVal; }
-        wr(mLSAME, lSameVal);
-        wr(mRSAME, rSameVal);
+        if (negateIirOut) { lSameVal = -softWrap16(lSameVal) * 0.48; rSameVal = -softWrap16(rSameVal) * 0.48; }
+        else if (wrapGlitch) { lSameVal = softWrap16(lSameVal); rSameVal = softWrap16(rSameVal); }
+        wrLane(0, mLSAME, lSameVal);
+        wrLane(1, mRSAME, rSameVal);
 
         // Diff-side cross-reflection IIR (R->L, L->R)
         const double lDiffPrev = rd(mLDIFF - 1);
         const double rDiffPrev = rd(mRDIFF - 1);
         double lDiffVal = (lin + rd(dRDIFF) * vWALL - lDiffPrev) * vIIR + lDiffPrev;
         double rDiffVal = (rin + rd(dLDIFF) * vWALL - rDiffPrev) * vIIR + rDiffPrev;
-        if (negateIirOut) { lDiffVal = -lDiffVal; rDiffVal = -rDiffVal; }
-        wr(mLDIFF, lDiffVal);
-        wr(mRDIFF, rDiffVal);
+        if (negateIirOut) { lDiffVal = -softWrap16(lDiffVal) * 0.48; rDiffVal = -softWrap16(rDiffVal) * 0.48; }
+        else if (wrapGlitch) { lDiffVal = softWrap16(lDiffVal); rDiffVal = softWrap16(rDiffVal); }
+        wrLane(2, mLDIFF, lDiffVal);
+        wrLane(3, mRDIFF, rDiffVal);
     }
 
     // Isolated Schroeder APF buffers prevent dAPF1/2 from colliding into adjacent lanes
@@ -1166,8 +1272,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     {
         const double lApf1Del = rd(mLAPF1 - dAPF1);
         const double rApf1Del = rd(mRAPF1 - dAPF1);
-        const double lApf1New = lOut - vAPF1 * lApf1Del;
-        const double rApf1New = rOut - vAPF1 * rApf1Del;
+        const double lApf1New = softWrap16(lOut - vAPF1 * lApf1Del);
+        const double rApf1New = softWrap16(rOut - vAPF1 * rApf1Del);
         wr(mLAPF1, lApf1New);
         wr(mRAPF1, rApf1New);
         const double lApf1Q = writeGain <= 1e-6 ? rd(mLAPF1) : quantizeBufSample(lApf1New, bitMode);
@@ -1177,8 +1283,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
 
         const double lApf2Del = rd(mLAPF2 - dAPF2);
         const double rApf2Del = rd(mRAPF2 - dAPF2);
-        const double lApf2New = lOut - vAPF2 * lApf2Del;
-        const double rApf2New = rOut - vAPF2 * rApf2Del;
+        const double lApf2New = softWrap16(lOut - vAPF2 * lApf2Del);
+        const double rApf2New = softWrap16(rOut - vAPF2 * rApf2Del);
         wr(mLAPF2, lApf2New);
         wr(mRAPF2, rApf2New);
         const double lApf2Q = writeGain <= 1e-6 ? rd(mLAPF2) : quantizeBufSample(lApf2New, bitMode);
@@ -1187,9 +1293,29 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         rOut = rApf2Q * vAPF2 + rApf2Del;
     }
 
-    // Wet output volume scaling (-1.0 .. +1.0)
-    outL = sanitize(lOut * vLOUT * kInv32k);
-    outR = sanitize(rOut * vROUT * kInv32k);
+    // Wet output volume scaling (-1.0 .. +1.0) + soft safety damper on glitch/quirk modes
+    double rawOutL = sanitize(lOut * vLOUT * kInv32k);
+    double rawOutR = sanitize(rOut * vROUT * kInv32k);
+    if (wrapGlitch || negateIirOut)
+    {
+        const double safetyCut = negateIirOut ? 2600.0 : 5200.0;
+        const double lpC = 1.0 - std::exp(-kTwoPi * safetyCut / std::max(1000.0, revRate));
+        wrapLpL += (rawOutL - wrapLpL) * lpC;
+        wrapLpR += (rawOutR - wrapLpR) * lpC;
+        const double trim = wrapGlitch ? 0.58 : 0.72;
+        rawOutL = wrapLpL * trim;
+        rawOutR = wrapLpR * trim;
+    }
+    if (lenDipActive)
+    {
+        lenDipPhase += 1.0 / std::max(1.0, 0.014 * revRate);
+        if (lenDipPhase >= 1.0) { lenDipPhase = 1.0; lenDipGain = 1.0; lenDipActive = false; }
+        else { lenDipGain = 0.5 * (1.0 - std::cos(3.14159265358979323846 * lenDipPhase)); }
+        rawOutL *= lenDipGain;
+        rawOutR *= lenDipGain;
+    }
+    outL = 0.96 * std::tanh(rawOutL / 0.96);
+    outR = 0.96 * std::tanh(rawOutR / 0.96);
 
     if (++revPos >= len)
         revPos = 0;
@@ -1301,9 +1427,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double tDapf1 = static_cast<double>(regs[3]);
     const double tDapf2 = static_cast<double>(regs[4]);
 
-    // Click-free preset / CLR RAM request: if tank is silent clear immediately; else cosine fade out -> clear -> cosine fade in.
+    // Click-free preset / CLR RAM request: if tank is silent clear immediately; else cosine fade out -> clear -> optional hold -> cosine fade in.
     if (clearRevRequest.exchange(false, std::memory_order_acq_rel))
     {
+        const bool manual = clearManualHold.exchange(false, std::memory_order_relaxed);
+        clearHoldTarget = manual ? 0.045 : 0.0;
         if (lastWetEnv < 1e-5 || !smoothInit)
         {
             clearReverbBuffersNow();
@@ -1315,9 +1443,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             apfXfadePos = { 0.0, 0.0 };
             apfXfadeActive = { false, false };
             apRegs = regs;
-            clearState = 0;
-            clearPhase = 1.0;
-            clearGain = 1.0;
+            clearHoldRemaining = clearHoldTarget;
+            if (clearHoldRemaining > 0.0)
+            {
+                clearState = 2;
+                clearPhase = 0.0;
+                clearGain = 0.0;
+            }
+            else
+            {
+                clearState = 0;
+                clearPhase = 1.0;
+                clearGain = 1.0;
+            }
         }
         else if (clearState != 1)
         {
@@ -1327,9 +1465,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     }
 
     // Click-free discrete mode-switch & integer offset-register cosine S-curve crossfade.
-    // Note: FREEZE and TO REV ONLY use continuous crossfade blends (zero dip/click!).
+    // Note: FREEZE, TO REV ONLY, and bit-depth (16b/8b/FLT) switch continuously without wiping the tank.
     const uint32_t modeHash = (static_cast<uint32_t>(reqClockMode) & 0x3u)
-                            | ((static_cast<uint32_t>(reqBitMode) & 0x3u) << 2)
                             | (reqIirBug ? (1u << 5) : 0u)
                             | (reqWrapGlitch ? (1u << 6) : 0u)
                             | (reqGauss ? (1u << 7) : 0u)
@@ -1345,7 +1482,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         fnvMix(regs[ri]);
 
     const bool needTankClear = (reqClockMode != apClockMode)
-                            || (reqBitMode != apBitMode)
                             || (reqWrapGlitch != apWrapGlitch)
                             || (offsetHash != lastOffsetHash);
 
@@ -1363,6 +1499,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         lastModeHash = modeHash;
         lastOffsetHash = offsetHash;
     };
+
+    // Bit-depth updates immediately (no tank wipe, zero dropouts under rapid automation!).
+    apBitMode = reqBitMode;
 
     // Never interrupt an active fade-out/fade-in even if lastWetEnv was reset during tank clear.
     if (!modeInit || (clearState == 0 && modeFadeState == 0 && lastWetEnv < 1e-5))
@@ -1442,7 +1581,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double dMod = (tModDepth - smModDepth) * invN;
     const double regCoef = 1.0 - std::exp(-1.0 / (0.025 * sr));
     const double apfCoef = 1.0 - std::exp(-1.0 / (0.045 * sr));
-    const double sizeCoef = 1.0 - std::exp(-1.0 / (0.055 * sr));
+    const double sizeCoef = 1.0 - std::exp(-1.0 / (0.110 * sr));
+    const double maxSizeStep = 1.40 / sr; // Gentle tape-varispeed slew cap eliminates 12 kHz Doppler chirp on Delay!
     const double blendCoef = 1.0 - std::exp(-1.0 / (0.015 * sr));
     const double freezeCoef = 1.0 - std::exp(-1.0 / (0.025 * sr));
     const double pitchCoef = 1.0 - std::exp(-1.0 / (0.015 * sr));
@@ -1472,6 +1612,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const int retrigCoolSamples = std::max(1, static_cast<int>(std::llround(0.110 * sr)));
 
     double blockPeak = 0.0;
+    double preLimitPeak = 0.0;
+    double blockSumSq = 0.0;
     double lastEnvVal = envEnabled ? spuEnv.level : 1.0;
 
     for (int n = 0; n < numSamples; ++n)
@@ -1497,7 +1639,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 smDecayMacro = decayMacro;
                 smXfeed = xfeed;
                 smSkew = skew;
-                clearState = 2;
+                clearHoldRemaining = clearHoldTarget;
+                clearState = (clearHoldRemaining > 0.0) ? 2 : 3;
             }
             else
             {
@@ -1506,8 +1649,20 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         }
         else if (clearState == 2)
         {
+            clearGain = 0.0;
+            clearHoldRemaining -= 1.0 / sr;
+            if (clearHoldRemaining <= 0.0)
+            {
+                clearHoldRemaining = 0.0;
+                clearReverbBuffersNow();
+                clearPhase = 0.0;
+                clearState = 3;
+            }
+        }
+        else if (clearState == 3)
+        {
             clearPhase += clearUpStep;
-            if (clearPhase >= 1.0) { clearPhase = 1.0; clearGain = 1.0; clearState = 0; }
+            if (clearPhase >= 1.0) { clearPhase = 1.0; clearGain = 1.0; clearHoldTarget = 0.0; clearState = 0; }
             else { clearGain = 0.5 * (1.0 - std::cos(kPi * clearPhase)); }
         }
 
@@ -1559,7 +1714,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smPreDelayMs += dPd;
         if (clearState != 1)
         {
-            smSizeScale += (sizeScale - smSizeScale) * sizeCoef;
+            const double rawSizeDelta = (sizeScale - smSizeScale) * sizeCoef;
+        smSizeScale += juce::jlimit(-maxSizeStep, maxSizeStep, rawSizeDelta);
             if (std::abs(sizeScale - smSizeScale) < 1e-5) smSizeScale = sizeScale;
             smDecayMacro += (decayMacro - smDecayMacro) * regCoef;
             if (std::abs(decayMacro - smDecayMacro) < 1e-5) smDecayMacro = decayMacro;
@@ -1977,6 +2133,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         constexpr double kCeiling = 0.944; // -0.50 dBFS
         constexpr double kSpan = kCeiling - kKnee;
         const double linkPk = std::max(std::abs(outL), std::abs(outR));
+        if (linkPk > preLimitPeak) preLimitPeak = linkPk;
         if (linkPk > kKnee)
         {
             const double safePk = kKnee + kSpan * std::tanh((linkPk - kKnee) / kSpan);
@@ -1990,6 +2147,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
         const double pk = std::max(std::abs(outL), std::abs(outR));
         if (pk > blockPeak) blockPeak = pk;
+        blockSumSq += 0.5 * (outL * outL + outR * outR);
 
         if (stereo)
         {
@@ -2002,13 +2160,24 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         }
     }
 
-    // Update UI meter/telemetry atomics
-    const double targetVu = juce::jlimit(0.0, 1.0, blockPeak / 1.4125375); // +3 VU ceiling
-    vuBallistic += (targetVu - vuBallistic) * (targetVu > vuBallistic ? 0.45 : 0.14);
+    // Update UI meter/telemetry atomics (sample-rate / block-size independent ballistics).
+    // HardwareLookAndFeel::drawVUMeter maps 0.708 -> 0 VU and 1.0 -> +3 VU (red full scale).
+    // Normalizing RMS-weighted output peak against the 0.95 brickwall ceiling makes hot/limited
+    // audio swing cleanly into 0..+3 VU instead of stalling at ~67%.
+    const double blockDt = static_cast<double>(numSamples) / sr;
+    const double blockRms = std::sqrt(blockSumSq / static_cast<double>(numSamples));
+    const double targetVu = juce::jlimit(0.0, 1.0, (0.65 * blockPeak + 0.35 * blockRms) / 0.95);
+    const double vuAtk = 1.0 - std::exp(-blockDt / 0.040);
+    const double vuRel = 1.0 - std::exp(-blockDt / 0.280);
+    vuBallistic += (targetVu - vuBallistic) * (targetVu > vuBallistic ? vuAtk : vuRel);
     vuLevel.store(static_cast<float>(vuBallistic), std::memory_order_relaxed);
-    if (blockPeak >= 0.99) uiPeakHold = 12;
-    else if (uiPeakHold > 0) --uiPeakHold;
-    peakFlag.store(uiPeakHold > 0 ? 1.0f : 0.0f, std::memory_order_relaxed);
+
+    // Peak/Limit lamp fires whenever the pre-limiter peak hits >=0.90 (-0.9 dBFS) or ceiling clips.
+    if (preLimitPeak >= 0.90 || blockPeak >= 0.93)
+        uiPeakHoldSec = 0.45;
+    else if (uiPeakHoldSec > 0.0)
+        uiPeakHoldSec = std::max(0.0, uiPeakHoldSec - blockDt);
+    peakFlag.store(uiPeakHoldSec > 0.0 ? 1.0f : 0.0f, std::memory_order_relaxed);
 
     if (envEnabled)
     {
@@ -2614,11 +2783,12 @@ public:
                    [this] { return showRawPage; },
                    [this] { showRawPage = true; updatePageVisibility(); });
         makeTopBtn("CLR RAM", 984, 82, juce::Colour(0xFF5FA8E8),
-                   [] { return false; },
+                   [this] { return clearFlashTicks > 0; },
                    [this]
                    {
-                       proc.requestClearReverbBuffer();
-                       statusText = "Reverb work area cleared (0000h)";
+                       proc.requestClearReverbBuffer(true);
+                       clearFlashTicks = 8; // ~260 ms cyan confirmation flash
+                       statusText = "Reverb work area cleared (0000h) — 45 ms silence flush";
                        repaint();
                    });
 
@@ -2669,6 +2839,12 @@ public:
         if (mainRamMap) mainRamMap->refreshIfChanged();
         if (rawRamMap) rawRamMap->refreshIfChanged();
         if (vuMeter) vuMeter->refresh();
+        if (clearFlashTicks > 0)
+        {
+            --clearFlashTicks;
+            if (!topButtons.empty())
+                topButtons.back()->repaint();
+        }
 
         // Readouts / lamps repaint lightly inside visible page
         if (!showRawPage && mainPage)
@@ -2676,7 +2852,7 @@ public:
             mainPage->repaint(24, 266, 224, 22);   // VxPitch readout
             mainPage->repaint(24, 570, 224, 18);   // Noise readout
             mainPage->repaint(452, 470, 54, 42);   // Gate lamp
-            mainPage->repaint(1036, 127, 18, 18);  // Peak lamp
+            mainPage->repaint(1014, 126, 44, 18);  // LIM / Peak lamp
         }
     }
 
@@ -2758,34 +2934,34 @@ private:
 
         addKnob(*mainPage, adpcmAmt, "AMT", 24, 60, 72, 82, Knob::SilverRed,
                 [this](float) { return juce::String(juce::roundToInt(proc.pAdpcmAmt->get() * 100.0f)) + "%"; },
-                "SPU-ADPCM 4-bit block quantization blend");
-        addKnob(*mainPage, adpcmShift, "CRUSH", 102, 60, 72, 82, Knob::PointerIvory,
-                [this](float) { const int v = proc.pAdpcmShift->get(); return v == 0 ? "AUTO" : ("CR " + juce::String(v - 1)); },
-                "ADPCM quantizer (AUTO = exact PS1 4-bit, CR 0..12 = heavier crunch)");
+                "Wet/dry blend for 4-bit PS1 SPU-ADPCM block quantization");
+        addKnob(*mainPage, adpcmShift, "SHIFT", 102, 60, 72, 82, Knob::PointerIvory,
+                [this](float) { const int v = proc.pAdpcmShift->get(); return v == 0 ? "AUTO" : ("Shift " + juce::String(v - 1)); },
+                "ADPCM quantizer shift (AUTO = 4-bit adaptive, Shift 0..12 = fixed grit)");
         addKnob(*mainPage, adpcmFilter, "FILTER", 180, 60, 72, 82, Knob::PointerIvory,
                 [this](float) { return proc.pAdpcmFilter->getCurrentChoiceName(); },
-                "ADPCM linear predictor filter (F0..F4)");
+                "ADPCM 2-tap IIR predictor filter preset (F0..F4)");
 
-        addKnob(*mainPage, vxPitch, "VxPITCH", 30, 152, 108, 104, Knob::FlutedSilver,
+        addKnob(*mainPage, vxPitch, "PITCH", 30, 152, 108, 104, Knob::FlutedSilver,
                 [this](float) { return formatVxPitch(proc.pVxPitch->get()); },
-                "Dual-grain pitch shifter (-24 to +24 st, 1000h = unity, never mutes)");
+                "Dual-grain pitch shifter (-24 to +24 st, 1000h = 0.0 st unity; VxPitch)");
         addKnob(*mainPage, pmonAmt, "PMON", 150, 160, 92, 92, Knob::PointerBlue,
                 [this](float) { return juce::String(juce::roundToInt(proc.pPmonAmt->get() * 100.0f)) + "%"; },
-                "Cross-channel envelope-normalized pitch modulation (vibrato / FM)");
+                "Envelope-normalized cross-channel pitch modulation (L/R vibrato & FM)");
 
         // --- Module 2: NOISE GEN (x=14..262, y=310..596) ---
         addKnob(*mainPage, noiseShift, "SHIFT", 32, 344, 96, 100, Knob::SilverRed,
-                [this](float) { return juce::String(proc.pNoiseShift->get()); },
-                "SPUCNT bits 13-10: Noise LFSR clock shift (0..15)");
+                [this](float) { return "S" + juce::String(proc.pNoiseShift->get()); },
+                "LFSR noise clock divider shift (0..15; higher = lower frequency, SPUCNT bits 13-10)");
         addKnob(*mainPage, noiseStep, "STEP", 144, 344, 96, 100, Knob::SilverRed,
                 [this](float)
                 {
                     const int s = proc.pNoiseExt->get()
                         ? proc.pNoiseStep->get()
                         : juce::jlimit(4, 7, proc.pNoiseStep->get());
-                    return juce::String(s);
+                    return juce::String(s) + "x";
                 },
-                "SPUCNT bits 9-8: Noise LFSR step (4..7 authentic, 4..15 extended)");
+                "LFSR noise step multiplier (4x..7x PS1 hardware, 4x..15x extended; SPUCNT bits 9-8)");
 
         addKnob(*mainPage, noiseMix, "MIX", 38, 456, 84, 90, Knob::PointerBlack,
                 [this](float) { return juce::String(juce::roundToInt(proc.pNoiseMix->get() * 100.0f)) + "%"; },
@@ -2872,20 +3048,28 @@ private:
         // Row 5: vAPF1/2, dAPF1/2, SKEW
         addKnob(*mainPage, reg_vAPF1, "vAPF1", 548, 404, 76, 86, Knob::PointerBlack,
                 [this](float) { return formatSignedPct(proc.pRegs[11]->get()); },
-                "1F801DD0h: Late reverb APF1 feedback (safe ±82% cap; WRAP GLT unlocks raw)");
+                "Late allpass 1 feedback/density (safe +/-84%; best on drums/transients & high Mix; 1F801DD0h)");
         addKnob(*mainPage, reg_vAPF2, "vAPF2", 626, 404, 76, 86, Knob::PointerBlack,
                 [this](float) { return formatSignedPct(proc.pRegs[12]->get()); },
-                "1F801DD2h: Late reverb APF2 feedback (safe ±82% cap; WRAP GLT unlocks raw)");
+                "Late allpass 2 feedback/density (safe +/-84%; best on drums/transients & high Mix; 1F801DD2h)");
         addKnob(*mainPage, reg_dAPF1, "dAPF1", 704, 404, 76, 86, Knob::PointerBlue,
-                [this](float) { return formatHex16(proc.pRegs[3]->get()); },
-                "1F801DC0h: APF1 delay (isolated lane — safe at all values; WRAP GLT collides)");
+                [this](float)
+                {
+                    const int ms = juce::roundToInt(static_cast<double>(proc.pRegs[3]->get()) * 4000.0 / 22050.0);
+                    return juce::String(ms) + " ms";
+                },
+                "Late allpass 1 echo spacing (0..743 ms; isolated lane unless WRAP GLT; 1F801DC0h)");
         addKnob(*mainPage, reg_dAPF2, "dAPF2", 782, 404, 76, 86, Knob::PointerBlue,
-                [this](float) { return formatHex16(proc.pRegs[4]->get()); },
-                "1F801DC2h: APF2 delay (isolated lane — safe at all values; WRAP GLT collides)");
+                [this](float)
+                {
+                    const int ms = juce::roundToInt(static_cast<double>(proc.pRegs[4]->get()) * 4000.0 / 22050.0);
+                    return juce::String(ms) + " ms";
+                },
+                "Late allpass 2 echo spacing (0..743 ms; isolated lane unless WRAP GLT; 1F801DC2h)");
 
         addKnob(*mainPage, revSkew, "STEREO SKEW", 636, 498, 134, 76, Knob::PointerBrown,
                 [this](float) { return juce::String::formatted("%+.0f%%", proc.pRevSkew->get() * 100.0f); },
-                "Offset L vs R memory tap addresses asymmetrically");
+                "Asymmetric L/R reflection tap offset (+/-18%; gently damped in WRAP GLT)");
 
         // --- Module 5: I/O · OUTPUT (x=880..1066, y=4..596) ---
         vuMeter = std::make_unique<VuMeterWidget>(hardware(), proc);
@@ -2894,25 +3078,25 @@ private:
 
         addKnob(*mainPage, reg_vLIN, "vLIN", 894, 146, 76, 88, Knob::PointerBlue,
                 [this](float) { return formatSignedPct(proc.pRegs[33]->get()); },
-                "1F801DFCh: Reverb input volume L (8000h = -100% phase invert)");
+                "Reverb tank input gain L (-100%..+100%, neg. inverts polarity; 1F801DFCh)");
         addKnob(*mainPage, reg_vRIN, "vRIN", 976, 146, 76, 88, Knob::PointerBlue,
                 [this](float) { return formatSignedPct(proc.pRegs[34]->get()); },
-                "1F801DFEh: Reverb input volume R");
+                "Reverb tank input gain R (-100%..+100%, neg. inverts polarity; 1F801DFEh)");
 
         addKnob(*mainPage, reg_vLOUT, "vLOUT", 894, 248, 76, 88, Knob::SilverRed,
                 [this](float) { return formatSignedPct(proc.pRegs[0]->get()); },
-                "1F801D84h: Reverb wet output volume L");
+                "Reverb wet output gain L (-100%..+100%; 1F801D84h)");
         addKnob(*mainPage, reg_vROUT, "vROUT", 976, 248, 76, 88, Knob::SilverRed,
                 [this](float) { return formatSignedPct(proc.pRegs[1]->get()); },
-                "1F801D86h: Reverb wet output volume R");
+                "Reverb wet output gain R (-100%..+100%; 1F801D86h)");
 
         mixFader = std::make_unique<MixFader>(hardware(), *proc.allParams[mix], "MIX");
         mainPage->addAndMakeVisible(*mixFader);
         mixFader->setBounds(892, 358, 162, 62);
 
         addKnob(*mainPage, outGain, "OUT GAIN", 920, 434, 106, 98, Knob::FlutedSilver,
-                [this](float) { return juce::String(juce::roundToInt(proc.pOutGain->get() * 100.0f)) + "%"; },
-                "Master output level (100% = unity)");
+                [this](float) { return formatGainDb(proc.pOutGain->get()); },
+                "Master output level (-inf to +6.0 dB; 0.0 dB = unity, limiter ceiling -0.45 dBFS)");
 
         addLed(*mainPage, monoTv, "MONO TV", 930, 550, 96, 22, -1, 2, juce::Colour(0xFFD9953B));
     }
@@ -2934,30 +3118,32 @@ private:
         };
 
         placeShape(0, revPreDelay, "PRE-DELAY", Knob::PointerBlue,
-                   [this](float) { return juce::String(juce::roundToInt(proc.pRevPreDelay->get())) + " ms"; },
-                   "Pre-reverb stereo delay (0..250 ms) — dry path stays zero-latency");
+                   [this](float)
+                   {
+                       const float v = proc.pRevPreDelay->get();
+                       return v < 10.0f ? (juce::String(v, 1) + " ms") : (juce::String(juce::roundToInt(v)) + " ms");
+                   },
+                   "Pre-reverb stereo delay (0.0..250 ms; dry signal stays zero-latency)");
         placeShape(1, revSize, "SIZE", Knob::FlutedSilver,
                    [this](float) { return juce::String(proc.pRevSize->get(), 2) + "x"; },
-                   "Room / RAM size scaler (0.10x..8.00x — outer space beyond 512 KB!)");
+                   "Room / RAM size scaler (0.10x..8.00x; scales all delay lines & tank length)");
         placeShape(2, revDecay, "DECAY", Knob::SilverRed,
                    [this](float) { return juce::String(juce::roundToInt(proc.pRevDecay->get() * 100.0f)) + "%"; },
-                   "Tail time scaler (100% = preset vWALL, max 200% safe <=94% long tail)");
+                   "Wall feedback scaler (100% = preset vWALL; >100% extends tail safely to 94%)");
         placeShape(3, revLowCut, "LOW-CUT", Knob::PointerIvory,
                    [this](float)
                    {
                        const float v = proc.pRevLowCut->get();
                        return v <= 20.5f ? "OFF" : (juce::String(juce::roundToInt(v)) + " Hz");
                    },
-                   "Post-reverb Butterworth HPF (20..600 Hz) on wet tail");
+                   "Wet-path 12 dB/oct Butterworth high-pass filter (20..600 Hz)");
         placeShape(4, revDamping, "DAMPING", Knob::PointerIvory,
                    [this](float)
                    {
                        const float v = proc.pRevDamping->get();
-                       if (v >= 19950.0f) return juce::String("OFF");
-                       return v >= 1000.0f ? (juce::String(v * 0.001f, 1) + "k")
-                                           : (juce::String(juce::roundToInt(v)) + " Hz");
+                       return v >= 19950.0f ? juce::String("OFF") : formatFreqHz(v);
                    },
-                   "Post-reverb Butterworth LPF (800 Hz..20 kHz) on wet tail");
+                   "Wet-path 12 dB/oct Butterworth low-pass damping filter (800 Hz..20 kHz)");
         placeShape(5, revWidth, "WIDTH", Knob::PointerBrown,
                    [this](float) { return juce::String(juce::roundToInt(proc.pRevWidth->get() * 100.0f)) + "%"; },
                    "Post-reverb Mid/Side stereo spread (0% mono .. 100% PS1 .. 200% wide)");
@@ -2981,13 +3167,13 @@ private:
 
         addKnob(*rawPage, reg_vLOUT, "vLOUT 1D84h", 584, 2, 76, 82, Knob::PointerBrown,
                 [this](float) { return formatHex16(proc.pRegs[0]->get()); },
-                "1F801D84h: Reverb output volume L (-8000h..+7FFFh)");
+                "Reverb wet output gain L (-8000h..+7FFFh; 1F801D84h)");
         addKnob(*rawPage, reg_vROUT, "vROUT 1D86h", 666, 2, 76, 82, Knob::PointerBrown,
                 [this](float) { return formatHex16(proc.pRegs[1]->get()); },
-                "1F801D86h: Reverb output volume R (-8000h..+7FFFh)");
+                "Reverb wet output gain R (-8000h..+7FFFh; 1F801D86h)");
         addKnob(*rawPage, reg_mBASE, "mBASE 1DA2h", 748, 2, 82, 82, Knob::PointerIvory,
-                [this](float) { return formatHex16(proc.pRegs[2]->get()); },
-                "1F801DA2h: Reverb Work Area Start Address (/8). Safe >= 9000h (48000h)");
+                [this](float) { return formatMbase(proc.pRegs[2]->get()); },
+                "Work area start address (/8). Shows remaining KB in 512 KB SPU RAM (1F801DA2h)");
 
         addLed(*rawPage, revFreeze,     "FREEZE",   850, 12, 92, 20, -1, 2, juce::Colour(0xFF5FA8E8));
         addLed(*rawPage, revIirBug,     "vIIR BUG", 850, 34, 96, 20, -1, 2, juce::Colour(0xFFE44C35));
@@ -3022,10 +3208,12 @@ private:
 
             addKnob(*rawPage, meta.param, juce::String(meta.name),
                     cx + 12, cy + 20, 106, 94, kStyle,
-                    [this, slot, isSigned = meta.isSignedVol](float)
+                    [this, slot, isSigned = meta.isSignedVol, pIdx = meta.param](float)
                     {
                         const int v = proc.pRegs[static_cast<size_t>(slot)]->get();
-                        return isSigned ? (formatHex16(v) + " " + formatSignedPct(v)) : formatHex16(v);
+                        if (isSigned) return formatHex16(v) + " " + formatSignedPct(v);
+                        if (pIdx == reg_dAPF1 || pIdx == reg_dAPF2) return formatApfDelay(v);
+                        return formatHex16(v);
                     },
                     juce::String("1F80") + meta.port + " · " + meta.name + " — " + meta.desc);
         }
@@ -3071,8 +3259,11 @@ private:
                                      proc.gateLit.load(std::memory_order_relaxed),
                                      juce::Colour(0xFF4CC384));
 
-        // Output peak lamp next to VU meter
-        hardware().drawIndicatorLamp(g, { 1038.0f, 129.0f, 13.0f, 13.0f },
+        // Output peak/limiter lamp next to VU meter (fires at >= -0.9 dBFS pre-limiter or near ceiling)
+        g.setColour(juce::Colour(0xFFE8E3D9));
+        g.setFont(hardware().makeBoldFont(7.8f));
+        g.drawText("LIM", 1014, 129, 24, 13, juce::Justification::centredRight, false);
+        hardware().drawIndicatorLamp(g, { 1039.0f, 129.0f, 13.0f, 13.0f },
                                      proc.peakFlag.load(std::memory_order_relaxed) > 0.5f,
                                      juce::Colour(0xFFE44C35));
 
@@ -3123,7 +3314,8 @@ private:
 
     PluginProcessor& proc;
     bool showRawPage = false;
-    juce::String statusText { "PS1 SPU clean-room engine · Hall loaded · Hover any register for PSXSPX description" };
+    int clearFlashTicks = 0;
+    juce::String statusText { "PS1 SPU clean-room engine · Hall loaded · Hover any control for DSP description" };
 
     std::vector<std::unique_ptr<LedBtn>> topButtons;
     std::unique_ptr<PagePanel> mainPage;

@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 class PluginProcessor final : public juce::AudioProcessor
@@ -29,7 +30,12 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 12.0; }
+    double getTailLengthSeconds() const override
+    {
+        return (pRevFreeze != nullptr && pRevFreeze->get())
+            ? std::numeric_limits<double>::infinity()
+            : 12.0;
+    }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -43,7 +49,13 @@ public:
     // Editor helpers for hardware preset loading & buffer clearing.
     void loadHardwarePreset(int index);
     int detectHardwarePreset() const noexcept;
-    void requestClearReverbBuffer() noexcept { clearRevRequest.store(true, std::memory_order_release); }
+    void requestClearReverbBuffer(bool manualFlush = false) noexcept
+    {
+        clearManualHold.store(manualFlush, std::memory_order_relaxed);
+        clearRevRequest.store(true, std::memory_order_release);
+    }
+    float getVuLevel() const noexcept { return vuLevel.load(std::memory_order_relaxed); }
+    float getPeakFlag() const noexcept { return peakFlag.load(std::memory_order_relaxed); }
 
     enum Param
     {
@@ -265,8 +277,14 @@ private:
     double revPrevOutL = 0.0, revPrevOutR = 0.0;
     double revCurOutL = 0.0, revCurOutR = 0.0;
     double aaLpL = 0.0, aaLpR = 0.0;
+    double wrapLpL = 0.0, wrapLpR = 0.0;
     double dcX1L = 0.0, dcY1L = 0.0;
     double dcX1R = 0.0, dcY1R = 0.0;
+    double lenDipGain = 1.0;
+    double lenDipPhase = 1.0;
+    bool lenDipActive = false;
+    std::array<size_t, 4> lastWrIdx { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
+    std::array<double, 4> lastWrVal { 0.0, 0.0, 0.0, 0.0 };
     int32_t lastMbaseReg = -1;
 
     // 44.1 kHz SPU sub-clock state (noise, ADSR, pitch/Gaussian)
@@ -328,10 +346,12 @@ private:
     // Order: vLOUT, vROUT, vIIR, vCOMB1..4, vWALL, vAPF1, vAPF2, vLIN, vRIN
     std::array<double, 12> smRegsVol {};
 
-    // Click-free preset / CLR RAM cosine S-curve fade state (0=idle, 1=fading out, 2=fading in)
+    // Click-free preset / CLR RAM cosine S-curve fade state (0=idle, 1=fading out, 2=holding zero, 3=fading in)
     int clearState = 0;
     double clearPhase = 1.0;
     double clearGain = 1.0;
+    double clearHoldRemaining = 0.0;
+    double clearHoldTarget = 0.0;
     double lastWetEnv = 0.0;
 
     // Click-free discrete mode-switch & integer register cosine S-curve crossfade
@@ -364,6 +384,7 @@ private:
 
     // UI telemetry atomics
     std::atomic<bool> clearRevRequest { false };
+    std::atomic<bool> clearManualHold { false };
     std::atomic<float> vuLevel { 0.0f };
     std::atomic<float> peakFlag { 0.0f };
     std::atomic<float> envPlayhead { -1.0f };
@@ -372,7 +393,7 @@ private:
     std::atomic<uint32_t> revBytesUi { 0xADE0u };
     std::atomic<bool> revOverflowUi { false };
     std::atomic<uint16_t> mbaseUi { 0xEA44u };
-    int uiPeakHold = 0;
+    double uiPeakHoldSec = 0.0;
     double vuBallistic = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)

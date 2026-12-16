@@ -1319,6 +1319,268 @@ void suite8_hearingSafetyAndControls()
         fail("env_rel has insufficient effect");
 }
 
+void suite9_round3BugFixes()
+{
+    std::printf("[Suite 9] WRAP+SKEW spikes, vIIR BUG, rev_size/rev_bits, dAPF/vAPF, VU/LIM, tail, CLR RAM, DSP units\n");
+    juce::MidiBuffer midi;
+
+    // 1) Hall WRAP GLT + skew=+0.10 single impulse must NOT explode into pink-noise spikes
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.proc.loadHardwarePreset(4);
+        h.setNorm("mix", 1.0f);
+        h.setBool("rev_wrap_glitch", true);
+        h.setNorm("rev_skew", 0.55f); // +0.10
+        double maxPk = 0.0, maxJ = 0.0, prev = 0.0;
+        int jumps = 0;
+        for (int b = 0; b < 400; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            buf.clear();
+            if (b == 0) { buf.setSample(0, 0, 0.5f); buf.setSample(1, 0, 0.5f); }
+            h.proc.processBlock(buf, midi);
+            for (int i = 0; i < 256; ++i)
+            {
+                const double y = buf.getSample(0, i);
+                maxPk = std::max(maxPk, std::abs(y));
+                const double j = std::abs(y - prev);
+                maxJ = std::max(maxJ, j);
+                if (j > 0.1) ++jumps;
+                prev = y;
+            }
+        }
+        if (maxPk <= 0.55 && maxJ <= 0.10 && jumps == 0)
+            pass("Hall WRAP+skew=+0.10 impulse spike eliminated (pk=" + std::to_string(maxPk) + ", maxJ=" + std::to_string(maxJ) + ")");
+        else
+            fail("Hall WRAP+skew=+0.10 impulse still spikes (pk=" + std::to_string(maxPk) + ", maxJ=" + std::to_string(maxJ) + ", jumps=" + std::to_string(jumps) + ")");
+    }
+
+    // 2) Sweep STEREO SKEW -1..+1 with WRAP GLT ON across all 9 active presets
+    {
+        double worstPk = 0.0, worstJ = 0.0;
+        int worstP = -1;
+        for (int p = 0; p < 9; ++p)
+        {
+            Host h; h.configure(48000.0, 256, 2);
+            h.proc.loadHardwarePreset(p);
+            h.setNorm("mix", 1.0f);
+            h.setBool("rev_wrap_glitch", true);
+            double prev = 0.0;
+            for (int b = 0; b < 220; ++b)
+            {
+                const float sk = -1.0f + 2.0f * (static_cast<float>(b) / 219.0f);
+                h.setNorm("rev_skew", (sk + 1.0f) * 0.5f);
+                juce::AudioBuffer<float> buf(2, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float s = (b < 80) ? 0.35f * std::sin(2.0f * 3.14159265f * 330.0f * static_cast<float>(b * 256 + i) / 48000.0f) : 0.0f;
+                    buf.setSample(0, i, s); buf.setSample(1, i, s);
+                }
+                h.proc.processBlock(buf, midi);
+                for (int i = 0; i < 256; ++i)
+                {
+                    const double y = buf.getSample(0, i);
+                    const double j = std::abs(y - prev);
+                    prev = y;
+                    if (std::abs(y) > worstPk) { worstPk = std::abs(y); worstP = p; }
+                    if (j > worstJ) { worstJ = j; worstP = p; }
+                }
+            }
+        }
+        if (worstPk <= 0.65 && worstJ <= 0.14)
+            pass("All 9 presets WRAP+SKEW sweep safe (worstPk=" + std::to_string(worstPk) + ", worstJ=" + std::to_string(worstJ) + ")");
+        else
+            fail("WRAP+SKEW sweep spike preset=" + std::to_string(worstP) + " pk=" + std::to_string(worstPk) + " maxJ=" + std::to_string(worstJ));
+    }
+
+    // 3) vIIR BUG + vIIR=-8000h tamed (no 0.32 Nyquist scream)
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.proc.loadHardwarePreset(4);
+        h.setNorm("mix", 1.0f);
+        h.setBool("rev_iir_bug", true);
+        h.setInt("vIIR", -32768);
+        double maxPk = 0.0, maxJ = 0.0, prev = 0.0;
+        for (int b = 0; b < 160; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = (b < 80) ? 0.35f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f) : 0.0f;
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+            for (int i = 0; i < 256; ++i)
+            {
+                const double y = buf.getSample(0, i);
+                maxPk = std::max(maxPk, std::abs(y));
+                maxJ = std::max(maxJ, std::abs(y - prev));
+                prev = y;
+            }
+        }
+        if (maxPk <= 0.35 && maxJ <= 0.08)
+            pass("vIIR BUG + -8000h tamed safely (pk=" + std::to_string(maxPk) + ", maxJ=" + std::to_string(maxJ) + ")");
+        else
+            fail("vIIR BUG still harsh (pk=" + std::to_string(maxPk) + ", maxJ=" + std::to_string(maxJ) + ")");
+    }
+
+    // 4) Delay rev_size abrupt shrink de-clicked & rev_bits rapid automation stays alive
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.proc.loadHardwarePreset(8);
+        h.setNorm("mix", 1.0f);
+        double prev = 0.0, maxJ = 0.0;
+        for (int b = 0; b < 120; ++b)
+        {
+            if (b == 40) h.setNorm("rev_size", 0.15f);
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.25f * std::sin(2.0f * 3.14159265f * 330.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+            if (b >= 35)
+                for (int i = 0; i < 256; ++i) { const double y = buf.getSample(0, i); maxJ = std::max(maxJ, std::abs(y - prev)); prev = y; }
+            else prev = buf.getSample(0, 255);
+        }
+        if (maxJ <= 0.06)
+            pass("Delay rev_size abrupt shrink de-clicked (maxJ=" + std::to_string(maxJ) + ")");
+        else
+            fail("Delay rev_size shrink crackled (maxJ=" + std::to_string(maxJ) + ")");
+
+        Host h2; h2.configure(48000.0, 256, 2);
+        h2.proc.loadHardwarePreset(4);
+        h2.setNorm("mix", 1.0f);
+        double sumSq = 0.0; int cnt = 0;
+        for (int b = 0; b < 120; ++b)
+        {
+            h2.setChoice("rev_bits", b % 3, 3);
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.25f * std::sin(2.0f * 3.14159265f * 330.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            h2.proc.processBlock(buf, midi);
+            if (b >= 40)
+                for (int i = 0; i < 256; ++i) { const double y = buf.getSample(0, i); sumSq += y * y; ++cnt; }
+        }
+        const double rms = std::sqrt(sumSq / cnt);
+        if (rms > 0.02)
+            pass("Rapid rev_bits automation produces uninterrupted tail (rms=" + std::to_string(rms) + ")");
+        else
+            fail("Rapid rev_bits automation muted tank (rms=" + std::to_string(rms) + ")");
+    }
+
+    // 5) Peak/LIM LED lights when limiter clamps & VU reaches >0.90 near ceiling
+    {
+        Host h; h.configure(48000.0, 512, 2);
+        h.setDefaults();
+        h.setNorm("mix", 0.0f);
+        h.setNorm("out_gain", 1.0f); // 2.0 (+6 dB)
+        for (int b = 0; b < 80; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 512);
+            for (int i = 0; i < 512; ++i)
+            {
+                const float s = 0.90f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 512 + i) / 48000.0f);
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+        }
+        const float vu = h.proc.getVuLevel();
+        const float pk = h.proc.getPeakFlag();
+        if (vu > 0.85f && pk > 0.5f)
+            pass("VU meter & LIM LED calibrated (vu=" + std::to_string(vu) + ", lim=" + std::to_string(pk) + ")");
+        else
+            fail("VU meter or LIM LED dead (vu=" + std::to_string(vu) + ", lim=" + std::to_string(pk) + ")");
+    }
+
+    // 6) getTailLengthSeconds() reports infinity while FREEZE is ON
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.setBool("rev_freeze", false);
+        const double normalTail = h.proc.getTailLengthSeconds();
+        h.setBool("rev_freeze", true);
+        const double freezeTail = h.proc.getTailLengthSeconds();
+        if (normalTail == 12.0 && std::isinf(freezeTail) && freezeTail > 0.0)
+            pass("getTailLengthSeconds() returns 12.0s normally and +inf on FREEZE");
+        else
+            fail("getTailLengthSeconds() wrong (normal=" + std::to_string(normalTail) + ", freeze=" + std::to_string(freezeTail) + ")");
+    }
+
+    // 7) CLR RAM manual hold wipes active reverb cleanly even on live signal
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.proc.loadHardwarePreset(4);
+        h.setNorm("mix", 1.0f);
+        auto pushTone = [&]() -> double
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.25f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f);
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+            return h.rmsOf(buf, 0, 256);
+        };
+        for (int b = 0; b < 60; ++b) pushTone();
+        h.proc.requestClearReverbBuffer(true);
+        double minMidRms = 1.0;
+        for (int b = 0; b < 14; ++b) minMidRms = std::min(minMidRms, pushTone());
+        if (minMidRms < 1e-4)
+            pass("CLR RAM manual flush produces audible silence gap (minRms=" + std::to_string(minMidRms) + ")");
+        else
+            fail("CLR RAM failed to flush live signal (minRms=" + std::to_string(minMidRms) + ")");
+    }
+
+    // 8) dAPF1/2 & vAPF1/2 headroom above Hall 0.75 (0.88 cap!) & DSP unit formatting
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.proc.loadHardwarePreset(4);
+        h.setNorm("mix", 1.0f);
+        auto runVapf = [&](int v) -> double
+        {
+            h.setInt("vAPF1", v); h.setInt("vAPF2", v);
+            double s = 0.0; int n = 0;
+            for (int b = 0; b < 240; ++b)
+            {
+                juce::AudioBuffer<float> buf(2, 256); buf.clear();
+                if (b == 0) { buf.setSample(0, 0, 0.5f); buf.setSample(1, 0, 0.5f); }
+                h.proc.processBlock(buf, midi);
+                if (b >= 60 && b < 180)
+                    for (int i = 0; i < 256; ++i) { const double y = buf.getSample(0, i); s += y * y; ++n; }
+            }
+            return std::sqrt(s / n);
+        };
+        const double r75 = runVapf(0x6000);
+        Host hMax; hMax.configure(48000.0, 256, 2); hMax.proc.loadHardwarePreset(4); hMax.setNorm("mix", 1.0f);
+        hMax.setInt("vAPF1", 0x7FFF); hMax.setInt("vAPF2", 0x7FFF);
+        double sM = 0.0; int nM = 0;
+        for (int b = 0; b < 240; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256); buf.clear();
+            if (b == 0) { buf.setSample(0, 0, 0.5f); buf.setSample(1, 0, 0.5f); }
+            hMax.proc.processBlock(buf, midi);
+            if (b >= 60 && b < 180)
+                for (int i = 0; i < 256; ++i) { const double y = buf.getSample(0, i); sM += y * y; ++nM; }
+        }
+        const double rMax = std::sqrt(sM / nM);
+        const auto gainStr = h.byId.at("out_gain")->getCurrentValueAsText();
+        const auto apfStr = h.byId.at("dAPF1")->getCurrentValueAsText();
+        const auto dampStr = h.byId.at("rev_damping")->getCurrentValueAsText();
+        const auto clockStr = h.byId.at("rev_clock")->getCurrentValueAsText();
+        const bool unitsOk = gainStr.contains("dB") && apfStr.contains("ms") && clockStr.contains("Hz") && dampStr == "OFF";
+        const double relDiff = std::abs(rMax - r75) / std::max(1e-9, r75);
+        if (relDiff > 0.03 && unitsOk)
+            pass("vAPF headroom active (75%=" + std::to_string(r75) + ", 100%=" + std::to_string(rMax) + ", diff=" + std::to_string(relDiff * 100.0) + "%) & DSP units OK (" + gainStr.toStdString() + ", " + apfStr.toStdString() + ")");
+        else
+            fail("vAPF headroom or DSP units failed (75%=" + std::to_string(r75) + ", 100%=" + std::to_string(rMax) + ", units=" + gainStr.toStdString() + "|" + apfStr.toStdString() + "|" + clockStr.toStdString() + ")");
+    }
+}
+
 } // namespace
 
 int main()
@@ -1332,6 +1594,7 @@ int main()
     suite6_flStudioFixes();
     suite7_apfSafetyAndSmoothSwitching();
     suite8_hearingSafetyAndControls();
+    suite9_round3BugFixes();
     std::printf("=== Result: %d failure(s) ===\n", failures);
     return failures == 0 ? 0 : 1;
 }
