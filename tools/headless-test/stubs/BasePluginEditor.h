@@ -81,6 +81,8 @@ protected:
 
     void placeControl(juce::AudioProcessorParameter&, const juce::String&, juce::Rectangle<int>,
                       Knob = Knob::Standard, const SwitchSpec* = nullptr, bool = false) {}
+    void setControlEnabled(juce::AudioProcessorParameter&, bool, float = 0.32f) {}
+    void setControlDragSensitivity(juce::AudioProcessorParameter&, int) {}
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return theme; }
     void showContextMenuForParameter(juce::AudioProcessorParameter&, juce::Component&) {}

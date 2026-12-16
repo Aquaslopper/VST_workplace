@@ -52,6 +52,13 @@ public:
     {
         return pRevPreset != nullptr ? pRevPreset->getIndex() : psxspu::kDefaultPresetIndex;
     }
+    bool isCombTapActive(size_t k) const noexcept
+    {
+        if (k >= 4) return false;
+        if (pRevWrapGlitch != nullptr && pRevWrapGlitch->get()) return false;
+        const int idx = juce::jlimit(0, static_cast<int>(psxspu::kReverbPresets.size()) - 1, getActivePreset());
+        return psxspu::kReverbPresets[static_cast<size_t>(idx)].regs[psxspu::R_vCOMB1 + static_cast<int>(k)] != 0u;
+    }
     void requestClearReverbBuffer(bool manualFlush = false) noexcept
     {
         clearManualHold.store(manualFlush, std::memory_order_relaxed);
@@ -202,6 +209,22 @@ private:
         double process(double x, double g) noexcept;
     };
 
+    struct PeakLimiter
+    {
+        double grDb = 0.0;
+        int holdCounter = 0;
+
+        void reset() noexcept
+        {
+            grDb = 0.0;
+            holdCounter = 0;
+        }
+        double process(double& l, double& r, double threshDb, double kneeDb,
+                       double threshLin, double kneeStartLin, double kneeEndLin,
+                       int holdSamples, double relCoef) noexcept;
+        void releaseOnly(double& l, double& r, double relCoef) noexcept;
+    };
+
     template <typename T>
     void render(juce::AudioBuffer<T>& buffer);
 
@@ -298,6 +321,9 @@ private:
     double fadeDownStep = 0.0;
     double fadeUpStep = 0.0;
     double apfXfadeStep = 0.0;
+    double combXfadeStep = 0.0;
+    int limHoldSamples = 1;
+    double limRelCoef = 0.999;
     double dcR = 0.998;
     double wetEnvRel = 0.9995;
     double followAtk = 0.0;
@@ -398,6 +424,8 @@ private:
     double clampThreshLin = 1.0;
     double clampKneeStartLin = 1.0;
     double clampKneeEndLin = 1.0;
+    PeakLimiter adpcmLimiter;
+    PeakLimiter masterLimiter;
 
     int clearState = 0; // 0=idle, 1=fade out, 2=hold zero, 3=fade in
     double clearPhase = 1.0;

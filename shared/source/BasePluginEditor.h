@@ -44,6 +44,8 @@ protected:
     BasePluginEditor(juce::AudioProcessor&, CustomPanel);
     void placeControl(juce::AudioProcessorParameter&, const juce::String& label, juce::Rectangle<int>,
                       Knob = Knob::Standard, const SwitchSpec* = nullptr, bool verticalFader = false);
+    void setControlEnabled(juce::AudioProcessorParameter&, bool enabled, float disabledAlpha = 0.32f);
+    void setControlDragSensitivity(juce::AudioProcessorParameter&, int pixels);
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return lookAndFeel; }
     void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);

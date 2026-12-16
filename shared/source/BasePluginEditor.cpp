@@ -226,6 +226,16 @@ public:
             syncFromParam();
     }
 
+    bool matchesParameter(const juce::AudioProcessorParameter& other) const noexcept { return &param == &other; }
+
+    void setDragSensitivity(int pixels)
+    {
+        if (!isLamp && !button && !slider.isVertical())
+            slider.setMouseDragSensitivity(juce::jmax(1, pixels));
+    }
+
+    void refreshDisplay() { syncFromParam(); }
+
 private:
     void configureSlider()
     {
@@ -790,6 +800,24 @@ void BasePluginEditor::placeControl(juce::AudioProcessorParameter& param, const 
     addAndMakeVisible(*ctrl);
     ctrl->setBounds(bounds);
     panelControls.push_back(std::move(ctrl));
+}
+
+void BasePluginEditor::setControlEnabled(juce::AudioProcessorParameter& param, bool enabled, float disabledAlpha)
+{
+    for (auto& ctrl : panelControls)
+    {
+        if (!ctrl->matchesParameter(param)) continue;
+        ctrl->setEnabled(enabled);
+        ctrl->setAlpha(enabled ? 1.0f : disabledAlpha);
+        ctrl->refreshDisplay();
+    }
+}
+
+void BasePluginEditor::setControlDragSensitivity(juce::AudioProcessorParameter& param, int pixels)
+{
+    for (auto& ctrl : panelControls)
+        if (ctrl->matchesParameter(param))
+            ctrl->setDragSensitivity(pixels);
 }
 
 BasePluginEditor::~BasePluginEditor()

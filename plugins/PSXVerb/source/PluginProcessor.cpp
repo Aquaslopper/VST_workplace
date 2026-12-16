@@ -16,8 +16,16 @@ namespace
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 6.28318530717958647692;
 constexpr double kLn10 = 2.30258509299404568402;
+constexpr double kDbToLn = kLn10 / 20.0;
 constexpr uint32_t kSpuRamBytes = 0x80000u; // 512 KB
 constexpr double kWrapCeiling = 0.30;       // ~-10.5 dBFS hard brickwall ceiling on WRAP GLT
+constexpr double kClampMinDb = -36.0;       // CLAMP 100% ceiling (0% = OFF)
+constexpr double kClampMaxKneeDb = 12.0;    // Soft-to-hard knee width (always strictly <= ceiling)
+constexpr double kMasterCeilingDb = -1.0;   // -1.0 dBFS always-on output safety ceiling
+constexpr double kMasterKneeDb = 1.5;       // Transparent below -1.75 dBFS
+constexpr double kMasterCeilingLin = 0.8912509381337456;
+constexpr double kMasterKneeStartLin = 0.8175230379436498;
+constexpr double kMasterKneeEndLin = 0.9716279515771061;
 
 inline bool finiteValue(double x) noexcept
 {
@@ -134,7 +142,8 @@ inline float presetCombMs(const psxspu::ReverbPreset& p, size_t k) noexcept
 {
     if (p.regs[psxspu::R_vCOMB1 + static_cast<int>(k)] == 0u)
         return 0.5f;
-    return juce::jlimit(0.5f, 800.0f, static_cast<float>(presetCombDiffRegs(p, k, false)) * 4000.0f / 22050.0f);
+    const float maxMs = (k == 0) ? 800.0f : 250.0f;
+    return juce::jlimit(0.5f, maxMs, static_cast<float>(presetCombDiffRegs(p, k, false)) * 4000.0f / 22050.0f);
 }
 
 inline double envAtkMs(int idx) noexcept
@@ -239,6 +248,71 @@ double PluginProcessor::AllpassLine::process(double x, double g) noexcept
     buf[pos] = sanitize(s + g * y);
     if (++pos >= buf.size()) pos = 0;
     return y;
+}
+
+double PluginProcessor::PeakLimiter::process(double& l, double& r, double threshDb, double kneeDb,
+                                             double threshLin, double kneeStartLin, double kneeEndLin,
+                                             int holdSamples, double relCoef) noexcept
+{
+    const double pk = std::max(std::abs(l), std::abs(r));
+    double targetGrDb = 0.0;
+    if (pk > kneeStartLin)
+    {
+        const double inDb = 20.0 * std::log10(pk);
+        if (pk >= kneeEndLin || kneeDb <= 1e-6)
+        {
+            targetGrDb = std::max(0.0, inDb - threshDb);
+        }
+        else
+        {
+            const double over = inDb - (threshDb - 0.5 * kneeDb);
+            targetGrDb = (over * over) / (2.0 * kneeDb);
+        }
+    }
+
+    if (targetGrDb > grDb)
+    {
+        grDb = targetGrDb;
+        holdCounter = holdSamples;
+    }
+    else if (targetGrDb > 0.0 && targetGrDb == grDb)
+    {
+        holdCounter = holdSamples;
+    }
+    else if (holdCounter > 0)
+    {
+        --holdCounter;
+    }
+    else
+    {
+        grDb *= relCoef;
+        if (grDb < 1e-6) grDb = 0.0;
+    }
+
+    if (grDb > 0.0)
+    {
+        const double g = std::exp(-grDb * kDbToLn);
+        l *= g;
+        r *= g;
+    }
+    l = juce::jlimit(-threshLin, threshLin, l);
+    r = juce::jlimit(-threshLin, threshLin, r);
+    return grDb;
+}
+
+void PluginProcessor::PeakLimiter::releaseOnly(double& l, double& r, double relCoef) noexcept
+{
+    holdCounter = 0;
+    if (grDb <= 0.0) return;
+    grDb *= relCoef;
+    if (grDb < 1e-6)
+    {
+        grDb = 0.0;
+        return;
+    }
+    const double g = std::exp(-grDb * kDbToLn);
+    l *= g;
+    r *= g;
 }
 
 // =============================================================================
@@ -352,7 +426,7 @@ double PluginProcessor::SpuEnv::step44k(bool trigger, bool retrigger, bool expMo
 }
 
 // =============================================================================
-// Constructor & Grouped Parameter Registration (56 parameters, Hall default)
+// Constructor & Grouped Parameter Registration (55 parameters, Hall default)
 // =============================================================================
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties()
@@ -397,7 +471,12 @@ PluginProcessor::PluginProcessor()
                 [](int v, int) { return v == 0 ? juce::String("AUTO") : ("Shift " + juce::String(v - 1)); })));
         pAdpcmClamp = addTo(*group, adpcmClamp, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("adpcm_clamp", 1), "ADPCM Clamp", pctRange, 0.0f,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+                [](float v, int)
+                {
+                    if (v <= 1e-4f) return juce::String("OFF");
+                    return juce::String::formatted("%.1f dB", kClampMinDb * static_cast<double>(v));
+                })));
         pVxPitch = addTo(*group, vxPitch, std::make_unique<juce::AudioParameterInt>(
             juce::ParameterID("vx_pitch", 1), "Pitch Shift", 0, 0x4000, 0x1000,
             juce::AudioParameterIntAttributes().withStringFromValueFunction(
@@ -495,19 +574,26 @@ PluginProcessor::PluginProcessor()
         pRevXfeed = addTo(*group, revXfeed, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_xfeed", 1), "Stereo Crossfeed", pctRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
-        const juce::NormalisableRange<float> combRange(0.5f, 800.0f, 0.1f, 0.42f);
-        pCombTime[0] = addTo(*group, combTime1, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("comb_time1", 1), "Comb 1 Time", combRange, presetCombMs(hall, 0),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
-        pCombTime[1] = addTo(*group, combTime2, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("comb_time2", 1), "Comb 2 Time", combRange, presetCombMs(hall, 1),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
-        pCombTime[2] = addTo(*group, combTime3, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("comb_time3", 1), "Comb 3 Time", combRange, presetCombMs(hall, 2),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
-        pCombTime[3] = addTo(*group, combTime4, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("comb_time4", 1), "Comb 4 Time", combRange, presetCombMs(hall, 3),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
+        const juce::NormalisableRange<float> comb1Range(0.5f, 800.0f, 0.1f, 0.32f);
+        const juce::NormalisableRange<float> combSubRange(0.5f, 250.0f, 0.1f, 0.50f);
+        const char* combIds[4]   { "comb_time1", "comb_time2", "comb_time3", "comb_time4" };
+        const char* combNames[4] { "Comb 1 Time", "Comb 2 Time", "Comb 3 Time", "Comb 4 Time" };
+        for (size_t k = 0; k < 4; ++k)
+        {
+            pCombTime[k] = addTo(*group, static_cast<Param>(combTime1 + static_cast<int>(k)),
+                std::make_unique<juce::AudioParameterFloat>(
+                    juce::ParameterID(combIds[k], 1), combNames[k],
+                    (k == 0) ? comb1Range : combSubRange, presetCombMs(hall, k),
+                    juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+                        [this, k](float v, int)
+                        {
+                            if (pRevWrapGlitch != nullptr && pRevWrapGlitch->get())
+                                return juce::String("RAM");
+                            if (!isCombTapActive(k))
+                                return juce::String("OFF");
+                            return formatMs(v);
+                        })));
+        }
         const juce::NormalisableRange<float> apfGainRange(-0.84f, 0.84f, 0.001f);
         pVApf1 = addTo(*group, reg_vAPF1, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vAPF1", 1), "APF 1 Feedback", apfGainRange, presetApfGain(hall, psxspu::R_vAPF1),
@@ -657,6 +743,9 @@ void PluginProcessor::updateSampleRateCoeffs() noexcept
     fadeDownStep = 1.0 / std::max(1.0, 0.018 * sr);
     fadeUpStep = 1.0 / std::max(1.0, 0.025 * sr);
     apfXfadeStep = 1.0 / std::max(1.0, 0.022 * sr);
+    combXfadeStep = 1.0 / std::max(1.0, 0.045 * sr);
+    limHoldSamples = std::max(1, static_cast<int>(std::llround(0.003 * sr)));
+    limRelCoef = std::exp(-1.0 / std::max(1.0, 0.065 * sr));
     dcR = juce::jlimit(0.95, 0.9998, 1.0 - (kTwoPi * 8.0 / sr));
     wetEnvRel = std::exp(-1.0 / (0.045 * sr));
     followAtk = 1.0 - std::exp(-1.0 / (0.004 * sr));
@@ -734,6 +823,8 @@ void PluginProcessor::resetDspState() noexcept
     smInL = smInR = smOutL = smOutR = 1.0;
     smAdpcmClamp = 0.0;
     cachedClampAmt = -1.0;
+    adpcmLimiter.reset();
+    masterLimiter.reset();
     smSizeScale = 1.0;
     smDecayMacro = 1.0;
     smXfeed = 0.0;
@@ -868,7 +959,13 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
     }
 
     const int32_t nibble = juce::jlimit(-8, 7, static_cast<int32_t>(std::llround(static_cast<double>(res) / scale)));
-    const int32_t recon = clamp16(static_cast<int32_t>(std::llround(static_cast<double>(nibble) * scale)) + pred);
+    int32_t recon = clamp16(static_cast<int32_t>(std::llround(static_cast<double>(nibble) * scale)) + pred);
+    if (shiftSel > 0)
+    {
+        // Prevent coarse manual quantization rounding from boosting peaks above the input envelope.
+        const int32_t envCap = clamp16(static_cast<int32_t>(std::llround(std::max(absX, ch.peakAmp))));
+        recon = juce::jlimit(-envCap, envCap, recon);
+    }
     ch.s2 = ch.s1;
     ch.s1 = recon;
 
@@ -1001,9 +1098,7 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         if (revPos >= revActiveLen) revPos = 0;
     }
 
-    const bool apfIsExact = !apfXfadeActive[0] && !apfXfadeActive[1]
-                         && !combXfadeActive[0] && !combXfadeActive[1]
-                         && !combXfadeActive[2] && !combXfadeActive[3];
+    const bool apfIsExact = !apfXfadeActive[0] && !apfXfadeActive[1];
     const bool exactHwMode = (clockMode == 0 && std::abs(sizeScale - 1.0) < 1e-6 && std::abs(skew) < 1e-6 && apfIsExact);
     const double effSkew = wrapGlitch ? (skew * 0.25) : skew;
 
@@ -1236,8 +1331,9 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         const auto& buf = combBuf[lane];
         const size_t cap = buf.size();
         const double d = juce::jlimit(0.0, static_cast<double>(cap - 2), delaySamples);
-        if (exactHwMode)
-            return buf[(combPos + cap - static_cast<size_t>(std::llround(d))) % cap];
+        const double nearest = std::round(d);
+        if (exactHwMode && std::abs(d - nearest) < 1e-6)
+            return buf[(combPos + cap - static_cast<size_t>(nearest)) % cap];
         const size_t i0 = static_cast<size_t>(std::floor(d));
         const double frac = d - static_cast<double>(i0);
         const size_t r0 = (combPos + cap - i0) % cap;
@@ -1658,6 +1754,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     double blockPeak = 0.0;
     double preLimitPeak = 0.0;
+    double blockMaxGrDb = 0.0;
+    double blockCeilLin = kMasterCeilingLin;
     double blockSumSq = 0.0;
 
     for (int n = 0; n < numSamples; ++n)
@@ -1828,7 +1926,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 }
                 else
                 {
-                    combXfadePos[k] += apfXfadeStep;
+                    combXfadePos[k] += combXfadeStep;
                     if (combXfadePos[k] >= 1.0)
                     {
                         curComb[k] = tgtComb[k];
@@ -1878,38 +1976,28 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             inR = stepAdpcm(adpcm[1], inR, smAdpcmAmt, adpcmShiftSel);
         }
 
-        if (smAdpcmClamp > 1e-4)
+        const bool clampActive = (smAdpcmClamp > 1e-4);
+        if (clampActive)
         {
             const double c = juce::jlimit(0.0, 1.0, smAdpcmClamp);
             if (std::abs(c - cachedClampAmt) > 1e-6)
             {
                 const double fade = std::min(1.0, c * 8.0);
-                clampThreshDb = -12.0 * c;
-                clampKneeDb = 18.0 * (1.0 - c) * fade;
-                constexpr double kDbToLn = kLn10 / 20.0;
+                clampThreshDb = kClampMinDb * c;
+                clampKneeDb = kClampMaxKneeDb * (1.0 - c) * fade;
                 clampThreshLin = std::exp(clampThreshDb * kDbToLn);
                 clampKneeStartLin = std::exp((clampThreshDb - 0.5 * clampKneeDb) * kDbToLn);
                 clampKneeEndLin = std::exp((clampThreshDb + 0.5 * clampKneeDb) * kDbToLn);
                 cachedClampAmt = c;
             }
-            const double pkIn = std::max(std::abs(inL), std::abs(inR));
-            if (pkIn > clampKneeStartLin)
-            {
-                double g = 1.0;
-                if (pkIn >= clampKneeEndLin || clampKneeDb <= 1e-6)
-                {
-                    g = clampThreshLin / pkIn;
-                }
-                else
-                {
-                    const double inDb = 20.0 * std::log10(pkIn);
-                    const double over = inDb - (clampThreshDb - 0.5 * clampKneeDb);
-                    const double gainDb = -(over * over) / (2.0 * clampKneeDb);
-                    g = std::exp(gainDb * (kLn10 / 20.0));
-                }
-                inL *= g;
-                inR *= g;
-            }
+            const double aGr = adpcmLimiter.process(inL, inR, clampThreshDb, clampKneeDb,
+                                                    clampThreshLin, clampKneeStartLin, clampKneeEndLin,
+                                                    limHoldSamples, limRelCoef);
+            if (aGr > blockMaxGrDb) blockMaxGrDb = aGr;
+        }
+        else
+        {
+            adpcmLimiter.releaseOnly(inL, inR, limRelCoef);
         }
 
         spuPhase += spuInc;
@@ -2198,20 +2286,26 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         outL = sanitize(outL);
         outR = sanitize(outR);
 
-        constexpr double kKnee = 0.70;
-        constexpr double kCeiling = 0.944;
-        constexpr double kSpan = kCeiling - kKnee;
+        // Stereo-linked envelope brickwall output limiter (-1.0 dBFS safety ceiling, or hard-knee
+        // at the user's CLAMP ceiling when lower so no downstream stage can leak a peak past it
+        // without double-applying the soft knee already shaped at the ADPCM stage).
+        const bool useClampCeil = clampActive && (clampThreshDb < kMasterCeilingDb);
+        const double outThreshDb = useClampCeil ? clampThreshDb : kMasterCeilingDb;
+        const double outKneeDb = useClampCeil ? 0.0 : kMasterKneeDb;
+        const double outThreshLin = useClampCeil ? clampThreshLin : kMasterCeilingLin;
+        const double outKneeStartLin = useClampCeil ? clampThreshLin : kMasterKneeStartLin;
+        const double outKneeEndLin = useClampCeil ? clampThreshLin : kMasterKneeEndLin;
+
         const double linkPk = std::max(std::abs(outL), std::abs(outR));
         if (linkPk > preLimitPeak) preLimitPeak = linkPk;
-        if (linkPk > kKnee)
-        {
-            const double atten = (kKnee + kSpan * std::tanh((linkPk - kKnee) / kSpan)) / linkPk;
-            outL *= atten;
-            outR *= atten;
-        }
+        const double grDb = masterLimiter.process(outL, outR, outThreshDb, outKneeDb,
+                                                  outThreshLin, outKneeStartLin, outKneeEndLin,
+                                                  limHoldSamples, limRelCoef);
+        if (grDb > blockMaxGrDb) blockMaxGrDb = grDb;
+        blockCeilLin = std::min(blockCeilLin, outThreshLin);
 
-        outL = juce::jlimit(-0.95, 0.95, outL + ditherOffset<T>(fpdL));
-        outR = juce::jlimit(-0.95, 0.95, outR + ditherOffset<T>(fpdR));
+        outL = juce::jlimit(-outThreshLin, outThreshLin, outL + ditherOffset<T>(fpdL));
+        outR = juce::jlimit(-outThreshLin, outThreshLin, outR + ditherOffset<T>(fpdR));
 
         const double pk = std::max(std::abs(outL), std::abs(outR));
         if (pk > blockPeak) blockPeak = pk;
@@ -2230,13 +2324,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     const double blockDt = static_cast<double>(numSamples) * invSr;
     const double blockRms = std::sqrt(blockSumSq * invN);
-    const double targetVu = juce::jlimit(0.0, 1.0, (0.65 * blockPeak + 0.35 * blockRms) / 0.95);
+    const double targetVu = juce::jlimit(0.0, 1.0, (0.65 * blockPeak + 0.35 * blockRms) / kMasterCeilingLin);
     const double vuAtk = 1.0 - std::exp(-blockDt / 0.040);
     const double vuRel = 1.0 - std::exp(-blockDt / 0.280);
     vuBallistic += (targetVu - vuBallistic) * (targetVu > vuBallistic ? vuAtk : vuRel);
     vuLevel.store(static_cast<float>(vuBallistic), std::memory_order_relaxed);
 
-    if (preLimitPeak >= 0.90 || blockPeak >= 0.93)
+    if (blockMaxGrDb > 0.05 || preLimitPeak >= blockCeilLin * 0.98)
         uiPeakHoldSec = 0.45;
     else if (uiPeakHoldSec > 0.0)
         uiPeakHoldSec = std::max(0.0, uiPeakHoldSec - blockDt);
@@ -2348,7 +2442,7 @@ public:
         knob(vxPitch,     "PITCH",  28,  214, 102, 92, Knob::FlutedSilver);
         knob(pmonAmt,     "PMON",   142, 218, 92,  84, Knob::PointerBlue);
 
-        // Column 1 (bottom): NOISE GEN
+        // Column 1 (bottom): SPU 16-bit LFSR NOISE
         knob(noiseShift,  "SHIFT",  30,  342, 96, 76, Knob::SilverRed);
         knob(noiseStep,   "STEP",   140, 342, 96, 76, Knob::SilverRed);
         knob(noiseMix,    "MIX",    30,  420, 96, 74, Knob::PointerBlack);
@@ -2391,6 +2485,10 @@ public:
         knob(combTime2, "C2 TIME",     597, 262, 78, 78, Knob::PointerIvory);
         knob(combTime3, "C3 TIME",     678, 262, 78, 78, Knob::PointerIvory);
         knob(combTime4, "C4 TIME",     759, 262, 78, 78, Knob::PointerIvory);
+        setControlDragSensitivity(*proc.allParams[combTime1], 320);
+        setControlDragSensitivity(*proc.allParams[combTime2], 260);
+        setControlDragSensitivity(*proc.allParams[combTime3], 260);
+        setControlDragSensitivity(*proc.allParams[combTime4], 260);
         knob(reg_vAPF1, "APF1 FB",     516, 350, 78, 78, Knob::PointerBlack);
         knob(reg_vAPF2, "APF2 FB",     597, 350, 78, 78, Knob::PointerBlack);
         knob(reg_dAPF1, "APF1 TIME",   678, 350, 78, 78, Knob::PointerBlue);
@@ -2421,6 +2519,8 @@ public:
         };
         for (int i = 0; i < 9; ++i)
             knob(shaping[i].p, shaping[i].label, 26 + i * 112, 560, 106, 94, shaping[i].style);
+
+        syncCombEnabled();
     }
 
     void paint(juce::Graphics& g) override
@@ -2696,8 +2796,22 @@ private:
         float shownPlayhead = -1.0f;
     };
 
+    void syncCombEnabled()
+    {
+        uint8_t mask = (proc.pRevWrapGlitch != nullptr && proc.pRevWrapGlitch->get()) ? 0x10u : 0x00u;
+        for (size_t k = 0; k < 4; ++k)
+            if (proc.isCombTapActive(k))
+                mask = static_cast<uint8_t>(mask | (1u << k));
+        if (mask == lastCombMask)
+            return;
+        lastCombMask = mask;
+        for (size_t k = 0; k < 4; ++k)
+            setControlEnabled(*proc.allParams[combTime1 + static_cast<int>(k)], (mask & (1u << k)) != 0u);
+    }
+
     void refreshMeters() override
     {
+        syncCombEnabled();
         for (auto& led : leds) led->syncIfDirty();
         if (adsrWidget) adsrWidget->syncIfDirty();
 
@@ -2733,6 +2847,7 @@ private:
     float shownVu = 0.0f;
     bool shownPeak = false;
     bool shownGate = false;
+    uint8_t lastCombMask = 0xFFu;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Editor)
 };

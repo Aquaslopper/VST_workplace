@@ -1672,7 +1672,7 @@ void suite11_redesignFixes()
     std::printf("[Suite 11] ADPCM CLAMP, WRAP GLT limiter, C1-C4 TIME onset & real DAW stereo I/O\n");
     juce::MidiBuffer midi;
 
-    // 1) ADPCM CLAMP: 0% bypassed, 50% soft knee, 100% hard brickwall at -12 dBFS (0.2512)
+    // 1) ADPCM CLAMP: OFF (0%) -> -18 dBFS (50%) -> -36 dBFS (100%) envelope brickwall limiter
     {
         auto measurePeak = [&](float clampAmt, float inAmp) -> double
         {
@@ -1701,20 +1701,136 @@ void suite11_redesignFixes()
         const double pk0 = measurePeak(0.0f, 0.5f);
         const double pk50 = measurePeak(0.5f, 0.9f);
         const double pk100a = measurePeak(1.0f, 0.9f);
-        const double pk100b = measurePeak(1.0f, 0.5f);
-        const double pk100low = measurePeak(1.0f, 0.1f);
-        const double expected12 = std::pow(10.0, -12.0 / 20.0);
+        const double pk100b = measurePeak(1.0f, 0.25f);
+        const double pk100low = measurePeak(1.0f, 0.008f); // -42 dBFS, below -36 dBFS
+        const double expected18 = std::pow(10.0, -18.0 / 20.0);
+        const double expected36 = std::pow(10.0, -36.0 / 20.0);
+        Host hTxt; hTxt.setDefaults();
+        const bool txtOff = (hTxt.byId.at("adpcm_clamp")->getCurrentValueAsText() == "OFF");
+        hTxt.setNorm("adpcm_clamp", 0.5f);
+        const bool txtMid = hTxt.byId.at("adpcm_clamp")->getCurrentValueAsText().contains("-18.0 dB");
+        hTxt.setNorm("adpcm_clamp", 1.0f);
+        const bool txtMax = hTxt.byId.at("adpcm_clamp")->getCurrentValueAsText().contains("-36.0 dB");
         if (std::abs(pk0 - 0.5) < 1e-4
-            && pk50 < 0.52 && pk50 > expected12 + 0.05
-            && std::abs(pk100a - expected12) < 0.002
-            && std::abs(pk100b - expected12) < 0.002
-            && std::abs(pk100low - 0.1) < 1e-3)
-            pass("ADPCM CLAMP 0% bypass -> 50% soft knee -> 100% brickwall -12 dBFS (pk0="
+            && std::abs(pk50 - expected18) < 0.002
+            && std::abs(pk100a - expected36) < 0.001
+            && std::abs(pk100b - expected36) < 0.001
+            && std::abs(pk100low - 0.008) < 2e-4
+            && txtOff && txtMid && txtMax)
+            pass("ADPCM CLAMP OFF -> -18 dBFS -> -36 dBFS envelope brickwall & dB readout OK (pk0="
                  + std::to_string(pk0) + ", pk50=" + std::to_string(pk50) + ", pk100=" + std::to_string(pk100a) + ")");
         else
-            fail("ADPCM CLAMP curve mismatch (pk0=" + std::to_string(pk0)
+            fail("ADPCM CLAMP curve/text mismatch (pk0=" + std::to_string(pk0)
                  + ", pk50=" + std::to_string(pk50) + ", pk100a=" + std::to_string(pk100a)
                  + ", pk100b=" + std::to_string(pk100b) + ", low=" + std::to_string(pk100low) + ")");
+    }
+
+    // 1b) Pink & brown noise: CLAMP catches peaks + attenuates >6 kHz HF, no downstream peak leak, no ADPCM overshoot
+    {
+        struct Stats { double inPk = 0, outPk = 0, hiRms = 0, hiPk = 0; float lim = 0; };
+        auto runNoise = [&](bool brown, double amp, float clampNorm, bool hotDownstream, int shiftIdx) -> Stats
+        {
+            Host h; h.configure(48000.0, 256, 2);
+            h.setDefaults();
+            h.proc.loadHardwarePreset(0); // Room
+            h.setBool("adpcm_on", true);
+            h.setNorm("adpcm_amt", 1.0f);
+            h.setInt("adpcm_shift", shiftIdx);
+            h.setNorm("adpcm_clamp", clampNorm);
+            h.setBool("gauss_on", false);
+            if (hotDownstream)
+            {
+                h.setNorm("mix", 0.65f);
+                h.setNorm("rev_decay", 1.0f);
+                h.setNorm("rev_width", 1.0f);
+                h.setNorm("noise_mix", 1.0f);
+                h.setBool("noise_to_rev", false);
+                h.setNorm("sweep_amt", 1.0f);
+                h.setNorm("out_gain", 1.0f);
+                h.setFloat("out_l", 4.0f);
+                h.setFloat("out_r", 4.0f);
+            }
+            else
+            {
+                h.setNorm("mix", 0.0f);
+            }
+            uint32_t sL = 0x12345678u, sR = 0xDEADBEEFu;
+            double bL[7]{}, bR[7]{}, vL = 0.0, vR = 0.0;
+            auto next = [&](uint32_t& st, double* b, double& v) -> double
+            {
+                st ^= st << 13; st ^= st >> 17; st ^= st << 5;
+                const double w = static_cast<double>(static_cast<int32_t>(st)) / 2147483648.0;
+                if (brown) { v = juce::jlimit(-1.0, 1.0, v * 0.995 + w * 0.06); return v; }
+                b[0] = 0.99886 * b[0] + w * 0.0555179;
+                b[1] = 0.99332 * b[1] + w * 0.0750759;
+                b[2] = 0.96900 * b[2] + w * 0.1538520;
+                b[3] = 0.86650 * b[3] + w * 0.3104856;
+                b[4] = 0.55000 * b[4] + w * 0.5329522;
+                b[5] = -0.7616 * b[5] - w * 0.0168980;
+                const double p = (b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + w * 0.5362) * 0.25;
+                b[6] = w * 0.115926;
+                return p;
+            };
+            Stats st;
+            const double rH = std::exp(-2.0 * 3.14159265358979 * 6000.0 / 48000.0);
+            double hpX = 0.0, hpY = 0.0, hiSq = 0.0; int cnt = 0;
+            for (int blk = 0; blk < 100; ++blk)
+            {
+                juce::AudioBuffer<float> buf(2, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float xL = static_cast<float>(juce::jlimit(-1.0, 1.0, next(sL, bL, vL) * amp));
+                    const float xR = static_cast<float>(juce::jlimit(-1.0, 1.0, next(sR, bR, vR) * amp));
+                    buf.setSample(0, i, xL); buf.setSample(1, i, xR);
+                    if (blk >= 30) st.inPk = std::max(st.inPk, static_cast<double>(std::max(std::abs(xL), std::abs(xR))));
+                }
+                h.proc.processBlock(buf, midi);
+                if (blk >= 30)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < 256; ++i)
+                            st.outPk = std::max(st.outPk, static_cast<double>(std::abs(buf.getSample(ch, i))));
+                    for (int i = 0; i < 256; ++i)
+                    {
+                        const double y = buf.getSample(0, i);
+                        hpY = rH * (hpY + y - hpX); hpX = y;
+                        hiSq += hpY * hpY;
+                        st.hiPk = std::max(st.hiPk, std::abs(hpY));
+                        ++cnt;
+                    }
+                    st.lim = std::max(st.lim, h.proc.getPeakFlag());
+                }
+            }
+            st.hiRms = std::sqrt(hiSq / std::max(1, cnt));
+            return st;
+        };
+
+        const double ceil18 = std::pow(10.0, -18.0 / 20.0);
+        const double ceil36 = std::pow(10.0, -36.0 / 20.0);
+        const auto pOpen  = runNoise(false, 0.28, 0.0f, false, 13); // ~-18 dBFS RMS pink, SHIFT 12
+        const auto p50    = runNoise(false, 0.28, 0.5f, false, 13);
+        const auto p100   = runNoise(false, 0.28, 1.0f, false, 13);
+        const auto pHot50 = runNoise(false, 1.00, 0.5f, true,  13); // worst-case downstream path!
+        const auto pSafe  = runNoise(false, 1.00, 0.0f, true,  13); // always-on -1.0 dBFS ceiling
+        const auto bOpen  = runNoise(true,  0.25, 0.0f, false, 13); // -12 dBFS peak brown, SHIFT 12
+        const auto b100   = runNoise(true,  0.25, 1.0f, false, 13);
+        const bool ok = pOpen.outPk <= pOpen.inPk * 1.02
+                     && bOpen.outPk <= bOpen.inPk * 1.02
+                     && p50.outPk <= ceil18 + 1e-4 && p50.hiRms < pOpen.hiRms * 0.70
+                     && p100.outPk <= ceil36 + 1e-4 && p100.hiRms < pOpen.hiRms * 0.15 && p100.hiPk < pOpen.hiPk * 0.15
+                     && b100.outPk <= ceil36 + 1e-4 && b100.hiRms < bOpen.hiRms * 0.15
+                     && pHot50.outPk <= ceil18 + 1e-4 && pHot50.lim > 0.5f
+                     && pSafe.outPk <= 0.892 && pSafe.lim > 0.5f;
+        if (ok)
+            pass("Pink/brown noise clamped cleanly across full chain & >6 kHz HF (pHot50="
+                 + std::to_string(pHot50.outPk) + ", pSafe=" + std::to_string(pSafe.outPk)
+                 + ", p100Hi=" + std::to_string(p100.hiRms) + "/" + std::to_string(pOpen.hiRms) + ")");
+        else
+            fail("Pink/brown noise clamp check failed (pOpen=" + std::to_string(pOpen.outPk) + "/" + std::to_string(pOpen.inPk)
+                 + ", p50=" + std::to_string(p50.outPk) + ", p50Hi=" + std::to_string(p50.hiRms) + "/" + std::to_string(pOpen.hiRms)
+                 + ", p100=" + std::to_string(p100.outPk) + ", pHot50=" + std::to_string(pHot50.outPk)
+                 + ", pSafe=" + std::to_string(pSafe.outPk) + ", bOpen=" + std::to_string(bOpen.outPk) + "/" + std::to_string(bOpen.inPk)
+                 + ", b100Hi=" + std::to_string(b100.hiRms) + "/" + std::to_string(bOpen.hiRms) + ")");
     }
 
     // 2) WRAP GLT hard brickwall limiter holds <= 0.30 (-10.5 dBFS) at unity OUT even with WIDTH=200% & DECAY=200%
@@ -1774,7 +1890,7 @@ void suite11_redesignFixes()
             fail("C1 TIME onset mismatch (tDef=" + std::to_string(tDef) + ", t100=" + std::to_string(t100) + ")");
     }
 
-    // 3b) C1 TIME 45 -> 180 ms jump in FLOAT mode stays click-free across the 22 ms dual-tap crossfade
+    // 3b) C1 TIME 45 -> 180 ms jump in FLOAT mode stays click-free across the 45 ms dual-tap crossfade
     {
         Host h; h.configure(48000.0, 256, 2);
         h.setDefaults();
@@ -1802,6 +1918,35 @@ void suite11_redesignFixes()
             pass("C1 TIME 45 -> 180 ms crossfade click-free in FLOAT (max|d2y|=" + std::to_string(maxD2) + ")");
         else
             fail("C1 TIME 45 -> 180 ms crossfade click in FLOAT (max|d2y|=" + std::to_string(maxD2) + ")");
+    }
+
+    // 3c) Inactive C1..C4 TIME taps report OFF (or RAM under WRAP GLT) & C2..C4 cap at 250 ms
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.proc.loadHardwarePreset(0); // Room: C1/C2 active, C3/C4 off
+        const bool roomOk = h.proc.isCombTapActive(0) && h.proc.isCombTapActive(1)
+                         && !h.proc.isCombTapActive(2) && !h.proc.isCombTapActive(3)
+                         && h.byId.at("comb_time1")->getCurrentValueAsText().contains("ms")
+                         && h.byId.at("comb_time3")->getCurrentValueAsText() == "OFF"
+                         && h.byId.at("comb_time4")->getCurrentValueAsText() == "OFF";
+        h.proc.loadHardwarePreset(8); // Delay: C1 active only
+        const bool delayOk = h.proc.isCombTapActive(0) && !h.proc.isCombTapActive(1)
+                          && !h.proc.isCombTapActive(2) && !h.proc.isCombTapActive(3)
+                          && h.byId.at("comb_time2")->getCurrentValueAsText() == "OFF";
+        h.proc.loadHardwarePreset(4); // Hall: all 4 active
+        const bool hallOk = h.proc.isCombTapActive(0) && h.proc.isCombTapActive(1)
+                         && h.proc.isCombTapActive(2) && h.proc.isCombTapActive(3)
+                         && h.byId.at("comb_time3")->getCurrentValueAsText().contains("ms");
+        h.setBool("rev_wrap_glitch", true);
+        const bool wrapOk = !h.proc.isCombTapActive(0) && !h.proc.isCombTapActive(3)
+                         && h.byId.at("comb_time1")->getCurrentValueAsText() == "RAM";
+        const auto* pf1 = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("comb_time1"));
+        const auto* pf2 = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("comb_time2"));
+        const bool rangeOk = pf1 && pf2 && pf1->range.end == 800.0f && pf2->range.end == 250.0f;
+        if (roomOk && delayOk && hallOk && wrapOk && rangeOk)
+            pass("C1..C4 active/OFF/RAM states & 800/250 ms ranges verified across presets");
+        else
+            fail("C1..C4 active/OFF/RAM or range check failed");
     }
 
     // 4) Real DAW stereo I/O (IN L/R pre-chain, OUT L/R post-chain, never overwritten by presets)
