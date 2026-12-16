@@ -32,7 +32,6 @@ public:
     juce::Font makeRegularFont(float) const { return {}; }
     juce::Font makeMediumFont(float) const { return {}; }
     juce::Font makeBoldFont(float) const { return {}; }
-    static void setKnobStyle(juce::Slider&, Knob) {}
     void drawSectionDivider(juce::Graphics&, int, int, int) const {}
     void drawVUMeter(juce::Graphics&, juce::Rectangle<float>, float) const {}
     void drawIndicatorLamp(juce::Graphics&, juce::Rectangle<float>, bool,
