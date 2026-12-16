@@ -53,6 +53,13 @@ public:
         return pRevPreset != nullptr ? pRevPreset->getIndex() : psxspu::kDefaultPresetIndex;
     }
 
+    bool isCombTapActive(size_t k) const noexcept
+    {
+        if (k >= 4) return false;
+        const int idx = juce::jlimit(0, static_cast<int>(psxspu::kReverbPresets.size()) - 1, getActivePreset());
+        return psxspu::kReverbPresets[static_cast<size_t>(idx)].regs[psxspu::R_vCOMB1 + static_cast<int>(k)] != 0u;
+    }
+
     void requestClearReverbBuffer(bool manualFlush = false) noexcept
     {
         clearManualHold.store(manualFlush, std::memory_order_relaxed);
