@@ -167,6 +167,59 @@ inline float envPlayheadPos(int atkShift, int decShift, int relShift, int stage,
 } // namespace
 
 // =============================================================================
+// Post-SPU Shaping Helpers (Butterworth RBJ Biquads + Schroeder Allpass)
+// =============================================================================
+void PluginProcessor::Biquad::setLowPass(double fc, double sr) noexcept
+{
+    const double safeSr = sr > 100.0 ? sr : 44100.0;
+    const double f = juce::jlimit(20.0, 0.44 * safeSr, fc);
+    const double w0 = kTwoPi * f / safeSr;
+    const double c = std::cos(w0);
+    const double alpha = std::sin(w0) * 0.7071067811865475; // Q = 1/sqrt(2)
+    const double invA0 = 1.0 / (1.0 + alpha);
+    b0 = ((1.0 - c) * 0.5) * invA0;
+    b1 = (1.0 - c) * invA0;
+    b2 = b0;
+    a1 = (-2.0 * c) * invA0;
+    a2 = (1.0 - alpha) * invA0;
+}
+
+void PluginProcessor::Biquad::setHighPass(double fc, double sr) noexcept
+{
+    const double safeSr = sr > 100.0 ? sr : 44100.0;
+    const double f = juce::jlimit(10.0, 0.44 * safeSr, fc);
+    const double w0 = kTwoPi * f / safeSr;
+    const double c = std::cos(w0);
+    const double alpha = std::sin(w0) * 0.7071067811865475;
+    const double invA0 = 1.0 / (1.0 + alpha);
+    b0 = ((1.0 + c) * 0.5) * invA0;
+    b1 = -(1.0 + c) * invA0;
+    b2 = b0;
+    a1 = (-2.0 * c) * invA0;
+    a2 = (1.0 - alpha) * invA0;
+}
+
+double PluginProcessor::Biquad::process(double x) noexcept
+{
+    const double s = sanitize(x);
+    const double y = b0 * s + z1;
+    z1 = sanitize(b1 * s - a1 * y + z2);
+    z2 = sanitize(b2 * s - a2 * y);
+    return sanitize(y);
+}
+
+double PluginProcessor::AllpassLine::process(double x, double g) noexcept
+{
+    if (buf.empty()) return x;
+    const double delayed = buf[pos];
+    const double s = sanitize(x);
+    const double y = sanitize(-g * s + delayed);
+    buf[pos] = sanitize(s + g * y);
+    if (++pos >= buf.size()) pos = 0;
+    return y;
+}
+
+// =============================================================================
 // PS1 SPU ADSR Envelope Follower (44.1 kHz shift/step hardware formula)
 // =============================================================================
 double PluginProcessor::SpuEnv::step44k(bool trigger, bool expMode,
@@ -378,7 +431,7 @@ PluginProcessor::PluginProcessor()
         juce::StringArray{ "16-BIT", "8-BIT", "FLOAT" }, 0));
     pRevSize = reg(revSize, new juce::AudioParameterFloat(
         juce::ParameterID("rev_size", 1), "Reverb Size",
-        juce::NormalisableRange<float>(0.10f, 3.00f, 0.01f, 0.72f), 1.00f,
+        juce::NormalisableRange<float>(0.10f, 8.00f, 0.01f, 0.50f), 1.00f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(v, 2) + "x"; })));
     pRevXfeed = reg(revXfeed, new juce::AudioParameterFloat(
@@ -404,6 +457,51 @@ PluginProcessor::PluginProcessor()
     pOutGain = reg(outGain, new juce::AudioParameterFloat(
         juce::ParameterID("out_gain", 1), "Output Gain",
         juce::NormalisableRange<float>(0.0f, 2.0f, 0.01f), 1.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
+
+    // General / Post-SPU Reverb Shaping Controls (neutral defaults preserve pure PS1 sound!)
+    pRevPreDelay = reg(revPreDelay, new juce::AudioParameterFloat(
+        juce::ParameterID("rev_pre_delay", 1), "Pre-Delay",
+        juce::NormalisableRange<float>(0.0f, 250.0f, 0.1f, 0.65f), 0.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int) { return juce::String(juce::roundToInt(v)) + " ms"; })));
+    pRevDecay = reg(revDecay, new juce::AudioParameterFloat(
+        juce::ParameterID("rev_decay", 1), "Decay",
+        juce::NormalisableRange<float>(0.0f, 2.0f, 0.005f), 1.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
+    pRevLowCut = reg(revLowCut, new juce::AudioParameterFloat(
+        juce::ParameterID("rev_lowcut", 1), "Low-Cut",
+        juce::NormalisableRange<float>(20.0f, 600.0f, 1.0f, 0.50f), 20.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int) { return v <= 20.5f ? "OFF" : (juce::String(juce::roundToInt(v)) + " Hz"); })));
+    pRevDamping = reg(revDamping, new juce::AudioParameterFloat(
+        juce::ParameterID("rev_damping", 1), "Damping",
+        juce::NormalisableRange<float>(800.0f, 20000.0f, 1.0f, 0.45f), 20000.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int)
+            {
+                if (v >= 19950.0f) return juce::String("OFF");
+                return v >= 1000.0f ? (juce::String(v * 0.001f, 1) + "k")
+                                    : (juce::String(juce::roundToInt(v)) + " Hz");
+            })));
+    pRevWidth = reg(revWidth, new juce::AudioParameterFloat(
+        juce::ParameterID("rev_width", 1), "Width",
+        juce::NormalisableRange<float>(0.0f, 2.0f, 0.01f), 1.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
+    pRevDiffusion = reg(revDiffusion, new juce::AudioParameterFloat(
+        juce::ParameterID("rev_diffusion", 1), "Diffusion", pctRange, 0.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
+    pRevModRate = reg(revModRate, new juce::AudioParameterFloat(
+        juce::ParameterID("rev_mod_rate", 1), "Mod Rate",
+        juce::NormalisableRange<float>(0.05f, 5.0f, 0.01f, 0.55f), 0.45f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float v, int) { return juce::String(v, 2) + " Hz"; })));
+    pRevModDepth = reg(revModDepth, new juce::AudioParameterFloat(
+        juce::ParameterID("rev_mod_depth", 1), "Mod Depth", pctRange, 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
 
@@ -526,6 +624,18 @@ void PluginProcessor::resetDspState() noexcept
     for (auto& p : pitchCh) p.reset();
     spuEnv.reset();
 
+    std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
+    std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
+    preDelayPos = 0;
+    for (auto& a : diffL) a.reset();
+    for (auto& a : diffR) a.reset();
+    std::fill(modBufL.begin(), modBufL.end(), 0.0);
+    std::fill(modBufR.begin(), modBufR.end(), 0.0);
+    modPos = 0;
+    modPhase = 0.0;
+    lowCutL.reset(); lowCutR.reset();
+    dampL.reset(); dampR.reset();
+
     smoothInit = false;
     fpdL = 1;
     fpdR = 1;
@@ -543,6 +653,24 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     revBuf.assign(kMaxReverbBufLen, 0.0);
+
+    const size_t maxPd = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.260 * currentSampleRate)));
+    preDelayBufL.assign(maxPd, 0.0);
+    preDelayBufR.assign(maxPd, 0.0);
+
+    const double srScale = currentSampleRate / 44100.0;
+    constexpr std::array<int, 4> kDiffBaseL { 223, 349, 521, 787 };
+    constexpr std::array<int, 4> kDiffBaseR { 251, 383, 563, 829 };
+    for (size_t i = 0; i < 4; ++i)
+    {
+        diffL[i].allocate(static_cast<size_t>(std::llround(kDiffBaseL[i] * srScale)));
+        diffR[i].allocate(static_cast<size_t>(std::llround(kDiffBaseR[i] * srScale)));
+    }
+
+    const size_t maxMod = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.025 * currentSampleRate)));
+    modBufL.assign(maxMod, 0.0);
+    modBufR.assign(maxMod, 0.0);
+
     resetDspState();
 }
 
@@ -689,7 +817,7 @@ double PluginProcessor::quantizeBufSample(double v, int bitMode) const noexcept
 // =============================================================================
 void PluginProcessor::stepReverbTick(double inL, double inR,
                                      int clockMode, int bitMode,
-                                     double sizeScale, double xfeed, double skew,
+                                     double sizeScale, double decayMacro, double xfeed, double skew,
                                      bool freeze, bool iirBug, bool wrapGlitch,
                                      double revRate,
                                      const std::array<int32_t, 35>& regs,
@@ -757,7 +885,23 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const double vCOMB2 = static_cast<double>(regs[7])  * kInv32k;
     const double vCOMB3 = static_cast<double>(regs[8])  * kInv32k;
     const double vCOMB4 = static_cast<double>(regs[9])  * kInv32k;
-    const double vWALL  = static_cast<double>(regs[10]) * kInv32k;
+    double vWALL        = static_cast<double>(regs[10]) * kInv32k;
+    if (std::abs(decayMacro - 1.0) > 1e-4)
+    {
+        if (decayMacro < 1.0)
+        {
+            vWALL *= juce::jlimit(0.0, 1.0, decayMacro);
+        }
+        else
+        {
+            // Push past hardware limits toward infinite outer-space feedback (|vWALL| <= 0.996).
+            // On Delay (vWALL == 0), introduces negative feedback just like Chaos Echo (8100h).
+            const double push = juce::jlimit(0.0, 1.0, decayMacro - 1.0);
+            const double baseSign = (regs[10] > 0) ? 1.0 : -1.0;
+            const double targetAbs = std::abs(vWALL) + (0.996 - std::abs(vWALL)) * push;
+            vWALL = baseSign * std::min(0.996, targetAbs);
+        }
+    }
     const double vAPF1  = static_cast<double>(regs[11]) * kInv32k;
     const double vAPF2  = static_cast<double>(regs[12]) * kInv32k;
     const double vLIN   = static_cast<double>(regs[33]) * kInv32k;
@@ -913,6 +1057,16 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         std::fill(revBuf.begin(), revBuf.end(), 0.0);
         revPos = 0;
         revPrevOutL = revPrevOutR = revCurOutL = revCurOutR = 0.0;
+        std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
+        std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
+        preDelayPos = 0;
+        for (auto& a : diffL) a.reset();
+        for (auto& a : diffR) a.reset();
+        std::fill(modBufL.begin(), modBufL.end(), 0.0);
+        std::fill(modBufR.begin(), modBufR.end(), 0.0);
+        modPos = 0;
+        lowCutL.reset(); lowCutR.reset();
+        dampL.reset(); dampR.reset();
     }
 
     const double sr = currentSampleRate > 0.0 ? currentSampleRate : 44100.0;
@@ -949,6 +1103,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const int clockMode = pRevClock->getIndex(); // 0=22.05k, 1=11.0k, 2=FULL
     const int bitMode = pRevBits->getIndex();    // 0=16-BIT, 1=8-BIT, 2=FLOAT
     const double sizeScale = static_cast<double>(pRevSize->get());
+    const double decayMacro = static_cast<double>(pRevDecay->get());
     const double xfeed = static_cast<double>(pRevXfeed->get());
     const double skew = static_cast<double>(pRevSkew->get());
     const bool freezeOn = pRevFreeze->get();
@@ -957,6 +1112,37 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const bool monoOn = pMonoTv->get();
     const double tMix = static_cast<double>(pMix->get());
     const double tOutGain = static_cast<double>(pOutGain->get());
+
+    const double tPreDelayMs = static_cast<double>(pRevPreDelay->get());
+    const double lowCutHz = static_cast<double>(pRevLowCut->get());
+    const double dampingHz = static_cast<double>(pRevDamping->get());
+    const double tWidth = static_cast<double>(pRevWidth->get());
+    const double tDiffusion = static_cast<double>(pRevDiffusion->get());
+    const double modRateHz = static_cast<double>(pRevModRate->get());
+    const double tModDepth = static_cast<double>(pRevModDepth->get());
+
+    const bool lowCutOn = lowCutHz > 20.5;
+    const bool dampOn = dampingHz < 19950.0;
+    if (lowCutOn)
+    {
+        lowCutL.setHighPass(lowCutHz, sr);
+        lowCutR.setHighPass(lowCutHz, sr);
+    }
+    else
+    {
+        lowCutL.reset();
+        lowCutR.reset();
+    }
+    if (dampOn)
+    {
+        dampL.setLowPass(dampingHz, sr);
+        dampR.setLowPass(dampingHz, sr);
+    }
+    else
+    {
+        dampL.reset();
+        dampR.reset();
+    }
 
     std::array<int32_t, 35> regs {};
     for (size_t i = 0; i < 35; ++i)
@@ -988,6 +1174,10 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smAdpcmAmt = tAdpcmAmt;
         smNoiseMix = tNoiseMix;
         smPmonAmt = tPmonAmt;
+        smPreDelayMs = tPreDelayMs;
+        smWidth = tWidth;
+        smDiffusion = tDiffusion;
+        smModDepth = tModDepth;
         smoothInit = true;
     }
 
@@ -996,6 +1186,10 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double dAdpcm = (tAdpcmAmt - smAdpcmAmt) * invN;
     const double dNoise = (tNoiseMix - smNoiseMix) * invN;
     const double dPmon = (tPmonAmt - smPmonAmt) * invN;
+    const double dPd = (tPreDelayMs - smPreDelayMs) * invN;
+    const double dWidth = (tWidth - smWidth) * invN;
+    const double dDiff = (tDiffusion - smDiffusion) * invN;
+    const double dMod = (tModDepth - smModDepth) * invN;
 
     const bool stereo = numOut >= 2;
     T* outDataL = buffer.getWritePointer(0);
@@ -1019,6 +1213,10 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smAdpcmAmt += dAdpcm;
         smNoiseMix += dNoise;
         smPmonAmt += dPmon;
+        smPreDelayMs += dPd;
+        smWidth += dWidth;
+        smDiffusion += dDiff;
+        smModDepth += dMod;
 
         double inL = inDataL ? sanitize(static_cast<double>(inDataL[n])) : 0.0;
         double inR = inDataR ? sanitize(static_cast<double>(inDataR[n])) : inL;
@@ -1170,16 +1368,36 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         dryL *= swL;
         dryR *= swR;
 
-        // 6) Reverb feed (with anti-alias filter when downsampling to 22.05k / 11.0k)
-        const double revFeedL = dryL + (nToRev ? noiseSig : 0.0);
-        const double revFeedR = dryR + (nToRev ? noiseSig : 0.0);
+        // 6) Pre-Delay (0..250 ms) + Reverb feed (with anti-alias filter when downsampling)
+        double revFeedL = dryL + (nToRev ? noiseSig : 0.0);
+        double revFeedR = dryR + (nToRev ? noiseSig : 0.0);
+
+        if (!preDelayBufL.empty())
+        {
+            const size_t pdLen = preDelayBufL.size();
+            preDelayBufL[preDelayPos] = revFeedL;
+            preDelayBufR[preDelayPos] = revFeedR;
+
+            if (smPreDelayMs > 0.01)
+            {
+                const double dSamp = juce::jlimit(0.0, static_cast<double>(pdLen - 2), smPreDelayMs * 0.001 * sr);
+                const size_t i0 = static_cast<size_t>(dSamp);
+                const double frac = dSamp - static_cast<double>(i0);
+                const size_t r0 = (preDelayPos + pdLen - i0) % pdLen;
+                const size_t r1 = (r0 + pdLen - 1) % pdLen;
+                revFeedL = preDelayBufL[r0] + (preDelayBufL[r1] - preDelayBufL[r0]) * frac;
+                revFeedR = preDelayBufR[r0] + (preDelayBufR[r1] - preDelayBufR[r0]) * frac;
+            }
+
+            if (++preDelayPos >= pdLen) preDelayPos = 0;
+        }
 
         double wetL = 0.0;
         double wetR = 0.0;
         if (clockMode == 2) // Full host rate (bright mode)
         {
             stepReverbTick(revFeedL, revFeedR, clockMode, bitMode,
-                           sizeScale, xfeed, skew,
+                           sizeScale, decayMacro, xfeed, skew,
                            freezeOn, iirBugOn, wrapGlitchOn,
                            revRate, regs, wetL, wetR);
         }
@@ -1203,7 +1421,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 revPrevOutL = revCurOutL;
                 revPrevOutR = revCurOutR;
                 stepReverbTick(avgL, avgR, clockMode, bitMode,
-                               sizeScale, xfeed, skew,
+                               sizeScale, decayMacro, xfeed, skew,
                                freezeOn, iirBugOn, wrapGlitchOn,
                                revRate, regs, revCurOutL, revCurOutR);
             }
@@ -1211,6 +1429,76 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             // Smooth linear interpolation between 22.05k / 11.0k reverb ticks
             wetL = revPrevOutL + (revCurOutL - revPrevOutL) * revPhase;
             wetR = revPrevOutR + (revCurOutR - revPrevOutR) * revPhase;
+        }
+
+        // 6b) Post-SPU Wet Reverb Shaping (strictly outside pure PS1 hardware loop)
+        //   (1) 4-stage stereo Schroeder Allpass Diffuser
+        if (smDiffusion > 1e-4)
+        {
+            const double diffAmt = juce::jlimit(0.0, 1.0, smDiffusion);
+            const double apfG = 0.50 + 0.22 * diffAmt;
+            double dL = wetL;
+            double dR = wetR;
+            for (size_t i = 0; i < 4; ++i)
+            {
+                dL = diffL[i].process(dL, apfG);
+                dR = diffR[i].process(dR, apfG);
+            }
+            wetL += (dL - wetL) * diffAmt;
+            wetR += (dR - wetR) * diffAmt;
+        }
+
+        //   (2) Stereo quadrature-sine chorus modulation
+        if (!modBufL.empty() && smModDepth > 1e-4)
+        {
+            const size_t mLen = modBufL.size();
+            modBufL[modPos] = wetL;
+            modBufR[modPos] = wetR;
+
+            modPhase += modRateHz / sr;
+            if (modPhase >= 1.0) modPhase -= std::floor(modPhase);
+            const double ang = modPhase * kTwoPi;
+            const double center = 0.007 * sr;
+            const double swing = smModDepth * 0.004 * sr;
+
+            auto readMod = [&](const std::vector<double>& buf, double delaySamp) noexcept -> double
+            {
+                const double d = juce::jlimit(1.0, static_cast<double>(mLen - 2), delaySamp);
+                const size_t i0 = static_cast<size_t>(d);
+                const double frac = d - static_cast<double>(i0);
+                const size_t r0 = (modPos + mLen - i0) % mLen;
+                const size_t r1 = (r0 + mLen - 1) % mLen;
+                return buf[r0] + (buf[r1] - buf[r0]) * frac;
+            };
+
+            const double mL = readMod(modBufL, center + std::sin(ang) * swing);
+            const double mR = readMod(modBufR, center + std::cos(ang) * swing);
+            const double blend = std::min(1.0, smModDepth * 1.35);
+            wetL += (mL - wetL) * blend;
+            wetR += (mR - wetR) * blend;
+
+            if (++modPos >= mLen) modPos = 0;
+        }
+
+        //   (3) Post-reverb Low-Cut (Butterworth HPF) & Damping (Butterworth LPF)
+        if (lowCutOn)
+        {
+            wetL = lowCutL.process(wetL);
+            wetR = lowCutR.process(wetR);
+        }
+        if (dampOn)
+        {
+            wetL = dampL.process(wetL);
+            wetR = dampR.process(wetR);
+        }
+
+        //   (4) Post-reverb Mid/Side Stereo Width (0% mono .. 100% authentic .. 200% wide)
+        if (std::abs(smWidth - 1.0) > 1e-4)
+        {
+            const double mid = 0.5 * (wetL + wetR);
+            const double side = 0.5 * (wetL - wetR) * smWidth;
+            wetL = mid + side;
+            wetR = mid - side;
         }
 
         // 7) Mix + Output gain + Mono TV folddown + finite/dither safety
@@ -1816,7 +2104,7 @@ public:
     explicit Editor(PluginProcessor& owner)
         : BasePluginEditor(owner, CustomPanel{}), proc(owner)
     {
-        setSize(1080, 700);
+        setSize(1080, 804);
 
         // --- Top strip (y=48..76): 10 Hardware Preset LED buttons + MAIN/RAW/CLR ---
         for (int i = 0; i < 10; ++i)
@@ -1867,11 +2155,12 @@ public:
         rawPage  = std::make_unique<PagePanel>([this](juce::Graphics& g) { paintRawPage(g); });
         addAndMakeVisible(*mainPage);
         addChildComponent(*rawPage);
-        mainPage->setBounds(0, 80, 1080, 620);
-        rawPage->setBounds(0, 80, 1080, 620);
+        mainPage->setBounds(0, 80, 1080, 598);
+        rawPage->setBounds(0, 80, 1080, 598);
 
         buildMainPage();
         buildRawPage();
+        buildShapingBar();
         updatePageVisibility();
     }
 
@@ -1887,10 +2176,13 @@ public:
         g.drawRoundedRectangle(strip.reduced(0.5f), 3.0f, 1.0f);
         g.drawVerticalLine(796, 51.0f, 72.0f);
 
+        // Unified general / post-SPU Reverb Shaping module (always visible on MAIN + RAW REGS)
+        drawModuleBox(g, { 14, 678, 1052, 104 }, "REVERB SHAPING · CORE & SPACE (POST-SPU)");
+
         // Bottom tiny status hint strip
         g.setColour(juce::Colour(0xFF3E4147));
         g.setFont(hardware().makeMediumFont(9.0f));
-        g.drawText(statusText, 18, 682, 1044, 15, juce::Justification::centredLeft, false);
+        g.drawText(statusText, 18, 785, 1044, 15, juce::Justification::centredLeft, false);
     }
 
     void refreshMeters() override
@@ -1960,7 +2252,7 @@ private:
     {
         auto* p = proc.allParams[idx];
         auto cb = desc.isNotEmpty()
-            ? std::function<void()>([this, desc] { statusText = desc; repaint(12, 680, 1056, 18); })
+            ? std::function<void()>([this, desc] { statusText = desc; repaint(12, 784, 1056, 18); })
             : std::function<void()>{};
         auto k = std::make_unique<KnobWidget>(hardware(), *p, label, style, std::move(fmt), std::move(cb));
         parent.addAndMakeVisible(*k);
@@ -2074,17 +2366,14 @@ private:
         addLed(*mainPage, revIirBug,     "vIIR BUG", 646, 132, 98, 20, -1, 2, juce::Colour(0xFFE44C35));
         addLed(*mainPage, revWrapGlitch, "WRAP GLT", 756, 132, 102, 20, -1, 2, juce::Colour(0xFFD9953B));
 
-        // Row 3: SIZE, vIIR, vWALL, XFEED
-        addKnob(*mainPage, revSize, "SIZE / RAM", 548, 166, 78, 92, Knob::FlutedSilver,
-                [this](float) { return juce::String(proc.pRevSize->get(), 2) + "x"; },
-                "Scale all tap offsets (push past 512 KB SPU RAM limit!)");
-        addKnob(*mainPage, reg_vIIR, "vIIR", 628, 166, 76, 92, Knob::PointerBrown,
+        // Row 3: vIIR, vWALL, XFEED (SIZE / DECAY / shaping live together in bottom strip!)
+        addKnob(*mainPage, reg_vIIR, "vIIR", 564, 166, 86, 92, Knob::PointerBrown,
                 [this](float) { return formatSignedPct(proc.pRegs[5]->get()); },
                 "1F801DC4h: Reflection Volume 1 (IIR damping)");
-        addKnob(*mainPage, reg_vWALL, "vWALL", 706, 166, 76, 92, Knob::PointerBrown,
+        addKnob(*mainPage, reg_vWALL, "vWALL", 660, 166, 86, 92, Knob::PointerBrown,
                 [this](float) { return formatSignedPct(proc.pRegs[10]->get()); },
                 "1F801DCEh: Reflection Volume 2 (wall feedback)");
-        addKnob(*mainPage, revXfeed, "XFEED", 784, 166, 76, 92, Knob::PointerBlue,
+        addKnob(*mainPage, revXfeed, "XFEED", 756, 166, 86, 92, Knob::PointerBlue,
                 [this](float) { return juce::String(juce::roundToInt(proc.pRevXfeed->get() * 100.0f)) + "%"; },
                 "Crossfeed stereo L/R into reverb reflections");
 
@@ -2150,25 +2439,77 @@ private:
         addLed(*mainPage, monoTv, "MONO TV", 930, 550, 96, 22, -1, 2, juce::Colour(0xFFD9953B));
     }
 
+    void buildShapingBar()
+    {
+        // Always-visible unified bottom bar: all 9 general / outer-space reverb controls together.
+        // 1052 px wide (x=14..1066), 9 slots * 114 px = 1026 px centered cleanly!
+        constexpr int startX = 27;
+        constexpr int slotW = 114;
+        constexpr int knobY = 702;
+        constexpr int knobH = 76;
+
+        auto placeShape = [&](int slot, Param idx, const juce::String& label, Knob style,
+                              std::function<juce::String(float)> fmt, const juce::String& desc)
+        {
+            addKnob(*this, idx, label, startX + slot * slotW, knobY, slotW - 4, knobH,
+                    style, std::move(fmt), desc);
+        };
+
+        placeShape(0, revPreDelay, "PRE-DELAY", Knob::PointerBlue,
+                   [this](float) { return juce::String(juce::roundToInt(proc.pRevPreDelay->get())) + " ms"; },
+                   "Pre-reverb stereo delay (0..250 ms) — dry path stays zero-latency");
+        placeShape(1, revSize, "SIZE", Knob::FlutedSilver,
+                   [this](float) { return juce::String(proc.pRevSize->get(), 2) + "x"; },
+                   "Room / RAM size scaler (0.10x..8.00x — outer space beyond 512 KB!)");
+        placeShape(2, revDecay, "DECAY", Knob::SilverRed,
+                   [this](float) { return juce::String(juce::roundToInt(proc.pRevDecay->get() * 100.0f)) + "%"; },
+                   "Tail time scaler (100% = exact PS1 vWALL, up to 200% endless feedback)");
+        placeShape(3, revLowCut, "LOW-CUT", Knob::PointerIvory,
+                   [this](float)
+                   {
+                       const float v = proc.pRevLowCut->get();
+                       return v <= 20.5f ? "OFF" : (juce::String(juce::roundToInt(v)) + " Hz");
+                   },
+                   "Post-reverb Butterworth HPF (20..600 Hz) on wet tail");
+        placeShape(4, revDamping, "DAMPING", Knob::PointerIvory,
+                   [this](float)
+                   {
+                       const float v = proc.pRevDamping->get();
+                       if (v >= 19950.0f) return juce::String("OFF");
+                       return v >= 1000.0f ? (juce::String(v * 0.001f, 1) + "k")
+                                           : (juce::String(juce::roundToInt(v)) + " Hz");
+                   },
+                   "Post-reverb Butterworth LPF (800 Hz..20 kHz) on wet tail");
+        placeShape(5, revWidth, "WIDTH", Knob::PointerBrown,
+                   [this](float) { return juce::String(juce::roundToInt(proc.pRevWidth->get() * 100.0f)) + "%"; },
+                   "Post-reverb Mid/Side stereo spread (0% mono .. 100% PS1 .. 200% wide)");
+        placeShape(6, revDiffusion, "DIFFUSION", Knob::PointerBlack,
+                   [this](float) { return juce::String(juce::roundToInt(proc.pRevDiffusion->get() * 100.0f)) + "%"; },
+                   "Post-tank 4-stage stereo allpass diffuser for silky clouds");
+        placeShape(7, revModRate, "MOD RATE", Knob::PointerBlue,
+                   [this](float) { return juce::String(proc.pRevModRate->get(), 2) + " Hz"; },
+                   "Post-tank stereo chorus modulation LFO rate (0.05..5.00 Hz)");
+        placeShape(8, revModDepth, "MOD DEPTH", Knob::PointerBlue,
+                   [this](float) { return juce::String(juce::roundToInt(proc.pRevModDepth->get() * 100.0f)) + "%"; },
+                   "Post-tank stereo chorus modulation depth (breaks metallic ringing)");
+    }
+
     void buildRawPage()
     {
-        // Top strip inside rawPage: RAM map + global SPU reverb registers (vLOUT/vROUT/mBASE/SIZE/toggles)
+        // Top strip inside rawPage: RAM map + global SPU reverb registers (vLOUT/vROUT/mBASE/toggles)
         rawRamMap = std::make_unique<RamMapWidget>(hardware(), proc);
         rawPage->addAndMakeVisible(*rawRamMap);
-        rawRamMap->setBounds(22, 12, 466, 62);
+        rawRamMap->setBounds(22, 12, 548, 62);
 
-        addKnob(*rawPage, reg_vLOUT, "vLOUT 1D84h", 502, 2, 76, 82, Knob::PointerBrown,
+        addKnob(*rawPage, reg_vLOUT, "vLOUT 1D84h", 584, 2, 76, 82, Knob::PointerBrown,
                 [this](float) { return formatHex16(proc.pRegs[0]->get()); },
                 "1F801D84h: Reverb output volume L (-8000h..+7FFFh)");
-        addKnob(*rawPage, reg_vROUT, "vROUT 1D86h", 584, 2, 76, 82, Knob::PointerBrown,
+        addKnob(*rawPage, reg_vROUT, "vROUT 1D86h", 666, 2, 76, 82, Knob::PointerBrown,
                 [this](float) { return formatHex16(proc.pRegs[1]->get()); },
                 "1F801D86h: Reverb output volume R (-8000h..+7FFFh)");
-        addKnob(*rawPage, reg_mBASE, "mBASE 1DA2h", 666, 2, 82, 82, Knob::PointerIvory,
+        addKnob(*rawPage, reg_mBASE, "mBASE 1DA2h", 748, 2, 82, 82, Knob::PointerIvory,
                 [this](float) { return formatHex16(proc.pRegs[2]->get()); },
                 "1F801DA2h: Reverb Work Area Start Address (/8). Safe >= 9000h (48000h)");
-        addKnob(*rawPage, revSize, "RAM SCALE", 754, 2, 78, 82, Knob::FlutedSilver,
-                [this](float) { return juce::String(proc.pRevSize->get(), 2) + "x"; },
-                "Scale all register offsets beyond hardware limits");
 
         addLed(*rawPage, revFreeze,     "FREEZE",   850, 12, 92, 20, -1, 2, juce::Colour(0xFF5FA8E8));
         addLed(*rawPage, revIirBug,     "vIIR BUG", 850, 34, 96, 20, -1, 2, juce::Colour(0xFFE44C35));

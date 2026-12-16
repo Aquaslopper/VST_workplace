@@ -450,6 +450,137 @@ void suite4_blocksAndFuzz()
     pass("Extreme raw register fuzz (mBASE=0/FFFF, max offsets, 3.0x RAM, float) clean under ASan+UBSan");
 }
 
+void suite5_postSpuShapingAndSpace()
+{
+    std::printf("[Suite 5] Post-SPU shaping (Pre-Delay, Decay 200%%, Size 8x, LP/HP, Width, Diff, Mod)\n");
+    Host h;
+    juce::MidiBuffer midi;
+
+    // 1) Pre-Delay = 250 ms shifts wet onset cleanly past 200 ms
+    h.configure(44100.0, 256, 2);
+    h.setDefaults();
+    h.setNorm("mix", 1.0f);
+    h.setNorm("rev_pre_delay", 1.0f); // 250 ms
+    juce::AudioBuffer<float> pdBuf;
+    h.processImpulse(pdBuf, 44100, 0.8f);
+    const double earlyRms = h.rmsOf(pdBuf, 0, static_cast<int>(0.22 * 44100.0));
+    const double lateRms = h.rmsOf(pdBuf, static_cast<int>(0.26 * 44100.0), static_cast<int>(0.45 * 44100.0));
+    if (earlyRms < 1e-5 && lateRms > 1e-4)
+        pass("Pre-Delay 250 ms cleanly delays wet onset (early=" + std::to_string(earlyRms) + ", late=" + std::to_string(lateRms) + ")");
+    else
+        fail("Pre-Delay onset check failed (early=" + std::to_string(earlyRms) + ", late=" + std::to_string(lateRms) + ")");
+
+    // 2) Decay 200% turns one-shot Delay (vWALL=0) into looping outer-space echo
+    h.configure(44100.0, 256, 2);
+    h.setDefaults();
+    h.proc.loadHardwarePreset(8); // Delay (one-shot!)
+    h.setNorm("mix", 1.0f);
+    h.setNorm("rev_decay", 0.5f); // 100% (exact one-shot)
+    juce::AudioBuffer<float> d100;
+    h.processImpulse(d100, 44100 * 3, 0.8f);
+    const double oneShotLate = h.rmsOf(d100, static_cast<int>(1.6 * 44100), 44100);
+
+    h.configure(44100.0, 256, 2);
+    h.setDefaults();
+    h.proc.loadHardwarePreset(8);
+    h.setNorm("mix", 1.0f);
+    h.setNorm("rev_decay", 1.0f); // 200% (beyond HW!)
+    juce::AudioBuffer<float> d200;
+    h.processImpulse(d200, 44100 * 3, 0.8f);
+    const double loopLate = h.rmsOf(d200, static_cast<int>(1.6 * 44100), 44100);
+    if (oneShotLate < 1e-5 && loopLate > 1e-4)
+        pass("DECAY 200% turns one-shot Delay into endless echo (100%=" + std::to_string(oneShotLate) + ", 200%=" + std::to_string(loopLate) + ")");
+    else
+        fail("DECAY 200% on Delay failed (100%=" + std::to_string(oneShotLate) + ", 200%=" + std::to_string(loopLate) + ")");
+
+    // 3) Low-Cut & Damping post-reverb EQ
+    auto measureWetSine = [&](double freqHz, float lcNorm, float dampNorm) -> double
+    {
+        h.configure(44100.0, 256, 2);
+        h.setDefaults();
+        h.setNorm("mix", 1.0f);
+        h.setNorm("rev_lowcut", lcNorm);
+        h.setNorm("rev_damping", dampNorm);
+        double rms = 0.0;
+        for (int b = 0; b < 60; ++b)
+        {
+            juce::AudioBuffer<float> tmp(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.5f * std::sin(2.0f * 3.14159265f * static_cast<float>(freqHz) * static_cast<float>(b * 256 + i) / 44100.0f);
+                tmp.setSample(0, i, s);
+                tmp.setSample(1, i, s);
+            }
+            h.proc.processBlock(tmp, midi);
+            if (b >= 40) rms += h.rmsOf(tmp, 0, 256);
+        }
+        return rms / 20.0;
+    };
+    const double lowOff = measureWetSine(60.0, 0.0f, 1.0f);
+    const double lowCut = measureWetSine(60.0, 1.0f, 1.0f); // 600 Hz HPF
+    const double hiOff  = measureWetSine(8000.0, 0.0f, 1.0f);
+    const double hiCut  = measureWetSine(8000.0, 0.0f, 0.0f); // 800 Hz LPF
+    if (lowCut < lowOff * 0.15 && hiCut < hiOff * 0.15)
+        pass("Post-reverb Low-Cut & Damping strongly attenuate target bands");
+    else
+        fail("Post-reverb EQ weak (low " + std::to_string(lowCut) + "/" + std::to_string(lowOff)
+             + ", hi " + std::to_string(hiCut) + "/" + std::to_string(hiOff) + ")");
+
+    // 4) Width 0% collapses stereo wet tail to mono; Width 200% widens it
+    auto measureStereoDiff = [&](float widthNorm) -> double
+    {
+        h.configure(44100.0, 256, 2);
+        h.setDefaults();
+        h.setNorm("mix", 1.0f);
+        h.setNorm("rev_width", widthNorm);
+        h.setNorm("rev_skew", 0.7f);
+        double diff = 0.0;
+        for (int b = 0; b < 50; ++b)
+        {
+            juce::AudioBuffer<float> tmp(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                tmp.setSample(0, i, b == 0 && i == 0 ? 0.8f : 0.0f);
+                tmp.setSample(1, i, 0.0f);
+            }
+            h.proc.processBlock(tmp, midi);
+            for (int i = 0; i < 256; ++i)
+                diff += std::abs(tmp.getSample(0, i) - tmp.getSample(1, i));
+        }
+        return diff;
+    };
+    const double w0 = measureStereoDiff(0.0f);
+    const double w1 = measureStereoDiff(0.5f);
+    const double w2 = measureStereoDiff(1.0f);
+    if (w0 < 1e-4 && w1 > 0.1 && w2 > w1 * 1.95)
+        pass("Post-reverb M/S Width collapses to mono at 0% and widens cleanly at 200%");
+    else
+        fail("Width check failed (w0=" + std::to_string(w0) + ", w1=" + std::to_string(w1) + ", w2=" + std::to_string(w2) + ")");
+
+    // 5) Outer-space stress: SIZE=8.0x + DECAY=200% + DIFFUSION=100% + MOD=100% across 44.1..192 kHz
+    bool spaceOk = true;
+    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        h.configure(sr, 256, 2);
+        h.setDefaults();
+        h.proc.loadHardwarePreset(6); // Space Echo
+        h.setNorm("rev_size", 1.0f);      // 8.00x!
+        h.setNorm("rev_decay", 1.0f);     // 200%!
+        h.setNorm("rev_diffusion", 1.0f);
+        h.setNorm("rev_mod_rate", 1.0f);  // 5 Hz
+        h.setNorm("rev_mod_depth", 1.0f);
+        h.setNorm("rev_lowcut", 0.35f);
+        h.setNorm("rev_damping", 0.65f);
+        h.setNorm("rev_width", 0.9f);
+        h.setNorm("mix", 1.0f);
+        juce::AudioBuffer<float> buf;
+        h.processImpulse(buf, 8192, 0.8f);
+        if (!h.checkFinite(buf, "outer-space 8x")) spaceOk = false;
+    }
+    if (spaceOk)
+        pass("Outer-space stress (8.0x RAM, 200% Decay, 100% Diff/Mod, 44.1..192 kHz) clean under ASan+UBSan");
+}
+
 } // namespace
 
 int main()
@@ -459,6 +590,7 @@ int main()
     suite2_paramsAndState();
     suite3_presetsAndClocks();
     suite4_blocksAndFuzz();
+    suite5_postSpuShapingAndSpace();
     std::printf("=== Result: %d failure(s) ===\n", failures);
     return failures == 0 ? 0 : 1;
 }

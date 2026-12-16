@@ -61,6 +61,10 @@ public:
         revClock, revBits, revSize, revXfeed, revSkew,
         revFreeze, revIirBug, revWrapGlitch, monoTv, mix, outGain,
 
+        // General / Post-SPU Reverb Shaping (Core & Space)
+        revPreDelay, revDecay, revLowCut, revDamping,
+        revWidth, revDiffusion, revModRate, revModDepth,
+
         // All 35 Exact PS1 SPU Reverb Hardware Registers
         reg_vLOUT, reg_vROUT, reg_mBASE,
         reg_dAPF1, reg_dAPF2, reg_vIIR,
@@ -83,7 +87,7 @@ private:
 
     static constexpr double kSpuRate = 44100.0;
     static constexpr double kRevRateBase = 22050.0;
-    static constexpr size_t kMaxReverbBufLen = 524288; // 524k doubles (~4 MB)
+    static constexpr size_t kMaxReverbBufLen = 1048576; // 1M doubles (~8 MB, ~47.5 s @ 22.05 kHz!)
 
     enum class EnvStage { Idle, Attack, Decay, Sustain, Release };
 
@@ -146,6 +150,36 @@ private:
         double step44k(bool trigger, bool expMode, int atkShift, int decShift, int susLevelIdx, int relShift) noexcept;
     };
 
+    struct Biquad
+    {
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0;
+        double a1 = 0.0, a2 = 0.0;
+        double z1 = 0.0, z2 = 0.0;
+
+        void reset() noexcept { z1 = z2 = 0.0; }
+        void setLowPass(double fc, double sr) noexcept;
+        void setHighPass(double fc, double sr) noexcept;
+        double process(double x) noexcept;
+    };
+
+    struct AllpassLine
+    {
+        std::vector<double> buf;
+        size_t pos = 0;
+
+        void allocate(size_t len)
+        {
+            buf.assign(std::max<size_t>(4, len), 0.0);
+            pos = 0;
+        }
+        void reset() noexcept
+        {
+            std::fill(buf.begin(), buf.end(), 0.0);
+            pos = 0;
+        }
+        double process(double x, double g) noexcept;
+    };
+
     template <typename T>
     void render(juce::AudioBuffer<T>& buffer);
 
@@ -153,7 +187,7 @@ private:
     double stepNoise44k(int shift, int stepVal) noexcept;
     void stepReverbTick(double inL, double inR,
                         int clockMode, int bitMode,
-                        double sizeScale, double xfeed, double skew,
+                        double sizeScale, double decayMacro, double xfeed, double skew,
                         bool freeze, bool iirBug, bool wrapGlitch,
                         double revRate,
                         const std::array<int32_t, 35>& regs,
@@ -200,6 +234,15 @@ private:
     juce::AudioParameterFloat* pMix = nullptr;
     juce::AudioParameterFloat* pOutGain = nullptr;
 
+    juce::AudioParameterFloat* pRevPreDelay = nullptr;  // 0..250 ms
+    juce::AudioParameterFloat* pRevDecay = nullptr;     // 0..2.0 (1.0 = exact PS1 vWALL, 2.0 = outer space!)
+    juce::AudioParameterFloat* pRevLowCut = nullptr;    // 20..600 Hz post-reverb HPF
+    juce::AudioParameterFloat* pRevDamping = nullptr;   // 800..20000 Hz post-reverb LPF
+    juce::AudioParameterFloat* pRevWidth = nullptr;     // 0..2.0 post-reverb M/S width
+    juce::AudioParameterFloat* pRevDiffusion = nullptr; // 0..1.0 post-reverb 4-stage APF diffuser
+    juce::AudioParameterFloat* pRevModRate = nullptr;   // 0.05..5.0 Hz post-reverb chorus rate
+    juce::AudioParameterFloat* pRevModDepth = nullptr;  // 0..1.0 post-reverb chorus depth
+
     std::array<juce::AudioParameterInt*, 35> pRegs {};
 
     // Runtime state
@@ -228,6 +271,15 @@ private:
     std::array<PitchChannel, 2> pitchCh {};
     SpuEnv spuEnv;
 
+    // Post-SPU shaping state (pre-delay, 4-stage stereo diffuser, chorus mod, HPF/LPF)
+    std::vector<double> preDelayBufL, preDelayBufR;
+    size_t preDelayPos = 0;
+    std::array<AllpassLine, 4> diffL {}, diffR {};
+    std::vector<double> modBufL, modBufR;
+    size_t modPos = 0;
+    double modPhase = 0.0;
+    Biquad lowCutL, lowCutR, dampL, dampR;
+
     // Smoothing
     bool smoothInit = false;
     double smMix = 0.38;
@@ -235,6 +287,10 @@ private:
     double smAdpcmAmt = 0.0;
     double smNoiseMix = 0.0;
     double smPmonAmt = 0.0;
+    double smPreDelayMs = 0.0;
+    double smWidth = 1.0;
+    double smDiffusion = 0.0;
+    double smModDepth = 0.0;
 
     // Airwindows-style xorshift32 denormal/dither state
     uint32_t fpdL = 1;
