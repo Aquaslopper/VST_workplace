@@ -35,3 +35,27 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - After any DSP or `processBlock()` change, build and run the manual harness: `./tools/headless-test/build.sh plugins/<Name>` then `tools/headless-test/build/harness 1`. It is ASan+UBSan, needs no CMake/X11/CMake, auto-clones the pinned JUCE tag, and is deliberately not part of the CMake build or CI.
 - It catches heap OOB, UB, and silent/non-finite output deaths (it found the XenoKoi delay-tap OOB). A green run does NOT cover the GUI or VST3 validation — pluginval in CI still owns those.
 - Before trusting results on a different plugin, read `tools/headless-test/README.md` (honest limits): GUI stubbed, JUCE-version-coupled to 8.0.18-security, auto-stubs are only safe for symbols never called headless, and test suites are per-plugin (`plugins/XenoKoi/tests.cpp` is the template).
+
+## 6. Audio Engineering & Industry-Standard Parameter Conventions
+- Strictly follow music production, mixing, and mastering industry standards for all parameter labels, units, value ranges, and tapers/scaling.
+- **Units & Labels**: Use clean, standard hardware/DAW unit labels in `AudioParameterFloat` / UI readouts:
+  - Level / Gain / Threshold / Ceiling: Display as `dB` (never `dBFS`, `decibels`, or raw linear gain values like `0.0–1.0` unless explicitly requested as a percentage/ratio).
+  - Frequency: Display as `Hz` (switching cleanly to `kHz` above 1,000 Hz where appropriate, or keeping consistent `Hz` with proper formatting).
+  - Time (Attack, Release, Delay, Pre-Delay): Display as `ms` (or `s` for longer times > 1,000 ms).
+  - Ratio: Format as `X:1` (e.g., `4.0:1`, `Inf:1` for limiting).
+  - Dry/Wet Mix & Depth: Display as `%` (`0%` to `100%`).
+  - Q / Bandwidth / Resonance: Display as `Q` (dimensionless, e.g., `0.71` to `10.0`).
+  - Stereo Width / Pan: Display Width as `%` (`0%` mono, `100%` normal, `200%` wide) and Pan as `L` / `C` / `R` (e.g., `50L`, `C`, `50R`).
+- **Parameter Naming**: Keep parameter display names short, clear, and recognizable from classic studio hardware and professional DAWs (e.g., `Threshold`, `Ratio`, `Attack`, `Release`, `Makeup`, `Drive`, `Mix`, `Ceiling`, `HPF`, `LPF`). Avoid overly technical DSP jargon in user-facing labels.
+- **Perceptual Scaling (Skew/Taper)**: Apply musically appropriate parameter curves (`NormalisableRange` skew factors or logarithmic mapping) so knobs feel natural—e.g., logarithmic scaling for frequency (`20 Hz–20 kHz`) and time constants, and fine resolution around `0 dB` for gain/trim controls.
+- **Sensible Defaults**: Set default parameter values to transparent, musically useful starting points (e.g., `0.0 dB` for Gain/Trim, `100%` for Mix on insert effects unless parallel by design, `0.71` for Q).
+
+## 7. User Hearing & Equipment Safety (CRITICAL — Anti-Blowup Protection)
+- **Risk Awareness**: Unbounded DSP math (unstable filters, runaway feedback loops, NaN/Inf propagation, or extreme gain staging) can generate full-scale digital blasts (`+100 dBFS` bursts) that cause **permanent hearing damage** to end users wearing headphones and destroy studio monitors. Treat DSP safety with the same strictness as real-time thread safety.
+- **Filter Stability**: Always clamp filter cutoff frequencies strictly below the Nyquist limit (e.g., `<= sampleRate * 0.45`) and cap resonance/`Q` values to safe, non-self-oscillating bounds unless self-oscillation is explicitly requested and gain-compensated.
+- **Feedback Loop Protection**: Every feedback path (delays, reverbs, flangers, comb filters, resonant loops) MUST include a soft-clipper/saturator (e.g., `std::tanh` or hard-knee safety limit) inside the feedback loop and cap maximum feedback gain strictly below `1.0` (e.g., `<= 0.98`) unless infinite freeze is explicitly requested with internal limiting.
+- **NaN / Inf & Blowup Sanitization**: Remember that `/fp:fast` is enabled in Release builds—never rely on `std::isnan()` or `std::isinf()` to catch blowups. Instead, sanitize state variables (biquad states, delay taps, envelopes) using bitwise checks or explicit magnitude clamping (e.g., resetting state to `0.0` if `!(val >= -100.0 && val <= 100.0)`).
+- **Mandatory Output Safety Guard**: Every non-transparent DSP plugin MUST include a final per-sample output safety clamp/soft-clip at the very end of `processBlock()` (e.g., hard-clamping output samples to `[-2.0, 2.0]` / `+6 dBFS` after soft saturation) so a math bug can never blast the DAW master bus.
+- **Gain Staging & Initial States**: Ensure default parameter values never produce excessive gain jumps on plugin load, and zero-initialize all DSP history/delay buffers so uninitialized memory never outputs loud static bursts.
+
+
