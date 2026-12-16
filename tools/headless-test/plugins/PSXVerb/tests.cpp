@@ -963,6 +963,56 @@ void suite7_apfSafetyAndSmoothSwitching()
     if (apfOk)
         pass("All 9 extreme dAPF1/2 & vAPF1/2 cases (incl. Hall dAPF1=0x0350/0x034C FLOAT & 0x0FFF echoes) stay bounded & decay cleanly");
 
+    // 1b) Industry-standard extremes: vAPF1/2 = +-98%, dAPF1/2 = 250 ms across 16b, 8b & FLT
+    {
+        bool maxOk = true;
+        for (int bits : { 0, 1, 2 })
+        {
+            h.configure(48000.0, 256, 2);
+            h.setDefaults();
+            h.proc.loadHardwarePreset(4);
+            h.setNorm("mix", 1.0f);
+            h.setChoice("rev_bits", bits, 3);
+            h.setFloat("dAPF1", 250.0f);
+            h.setFloat("dAPF2", 250.0f);
+            h.setFloat("vAPF1", bits == 1 ? -0.98f : 0.98f);
+            h.setFloat("vAPF2", bits == 2 ? -0.98f : 0.98f);
+            double maxPk = 0.0, early = 0.0, late = 0.0;
+            for (int b = 0; b < 48000 * 12 / 256; ++b)
+            {
+                juce::AudioBuffer<float> buf(2, 256);
+                buf.clear();
+                if (b < 20)
+                {
+                    for (int i = 0; i < 256; ++i)
+                    {
+                        const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                        buf.setSample(0, i, s);
+                        buf.setSample(1, i, s);
+                    }
+                }
+                h.proc.processBlock(buf, midi);
+                if (!h.checkFinite(buf, "APF +-98% 250ms")) maxOk = false;
+                double bp = 0.0;
+                for (int i = 0; i < 256; ++i)
+                    bp = std::max(bp, static_cast<double>(std::abs(buf.getSample(0, i))));
+                maxPk = std::max(maxPk, bp);
+                const double t = static_cast<double>(b * 256) / 48000.0;
+                if (t >= 0.5 && t < 3.0) early = std::max(early, bp);
+                if (t >= 9.0) late = std::max(late, bp);
+            }
+            if (maxPk > 0.95 || !(late < early))
+            {
+                fail("APF +-98% 250ms bits=" + std::to_string(bits)
+                     + " maxPk=" + std::to_string(maxPk)
+                     + " early=" + std::to_string(early) + " late=" + std::to_string(late));
+                maxOk = false;
+            }
+        }
+        if (maxOk)
+            pass("DIFF1/2 FB +-98% & TIME 250 ms stay bounded <= 0.95 & decay across 16b/8b/FLT");
+    }
+
     // Verify WRAP GLT intentionally restores shared-RAM glitch behavior (stays finite & nonzero)
     {
         h.configure(48000.0, 256, 2);
@@ -2257,12 +2307,35 @@ void suite12_all55ParamsAndCalibration()
         checkTrueLog("comb_time1", 0.5f, 800.0f);
         checkTrueLog("comb_time2", 0.5f, 250.0f);
 
-        // Zero-anchored shifted log (PRE-DELAY 0..500 ms, APF TIME 0..200 ms)
+        // Zero-anchored shifted log (PRE-DELAY 0..500 ms, DIFF TIME 0..250 ms; both 2-decade hi/knee=100)
         checkAt("rev_pre_delay", 0.0f, 0.0f, 0.05f);
         checkAt("rev_pre_delay", 0.5f, 45.25f, 0.6f);
         checkAt("rev_pre_delay", 1.0f, 500.0f, 0.2f);
-        checkAt("dAPF1", 0.5f, 18.1f, 0.5f);
-        checkAt("dAPF2", 0.5f, 18.1f, 0.5f);
+        checkAt("dAPF1", 0.0f, 0.0f, 0.05f);
+        checkAt("dAPF1", 0.5f, 22.6f, 0.5f);
+        checkAt("dAPF1", 0.75f, 77.1f, 0.8f);
+        checkAt("dAPF1", 1.0f, 250.0f, 0.2f);
+        checkAt("dAPF2", 0.5f, 22.6f, 0.5f);
+        checkAt("dAPF2", 1.0f, 250.0f, 0.2f);
+        checkAt("vAPF1", 0.0f, -0.98f, 0.002f);
+        checkAt("vAPF1", 1.0f, +0.98f, 0.002f);
+        checkAt("vAPF2", 0.0f, -0.98f, 0.002f);
+        checkAt("vAPF2", 1.0f, +0.98f, 0.002f);
+        h.setNorm("vAPF1", 0.5f);
+        const auto vfZero = h.byId.at("vAPF1")->getCurrentValueAsText();
+        const float vfParsed = h.byId.at("vAPF1")->getValueForText("-50%");
+        const float dtParsed = h.byId.at("dAPF1")->getValueForText("0.1 s");
+        auto* pfVf = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("vAPF1"));
+        auto* pfDt = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("dAPF1"));
+        if (vfZero != "0%"
+            || std::abs(pfVf->convertFrom0to1(vfParsed) - (-0.50f)) > 0.01f
+            || std::abs(pfDt->convertFrom0to1(dtParsed) - 100.0f) > 0.5f)
+        {
+            fail("DIFF format/parse mismatch: zero=" + vfZero.toStdString()
+                 + " vf=" + std::to_string(pfVf->convertFrom0to1(vfParsed))
+                 + " dt=" + std::to_string(pfDt->convertFrom0to1(dtParsed)));
+            calOk = false;
+        }
 
         // TANK TONE (vIIR): 2-decade log Hz (180 Hz..18 kHz), Hall default ~4.87 kHz, u=1.0 = OFF
         h.setNorm("vIIR", 0.0f);

@@ -38,6 +38,11 @@ inline double sanitize(double x) noexcept
     return finiteValue(x) ? x : 0.0;
 }
 
+inline double sanitizeApfState(double x) noexcept
+{
+    return (finiteValue(x) && x >= -65536.0 && x <= 65536.0) ? x : 0.0;
+}
+
 inline int32_t clamp16(int32_t v) noexcept
 {
     return v < -32768 ? -32768 : (v > 32767 ? 32767 : v);
@@ -236,6 +241,28 @@ inline juce::String formatMs(float ms)
     return ms < 10.0f ? (juce::String(ms, 1) + " ms") : (juce::String(juce::roundToInt(ms)) + " ms");
 }
 
+inline juce::String formatDiffuserMs(float ms)
+{
+    return ms < 100.0f ? (juce::String(ms, 1) + " ms") : (juce::String(juce::roundToInt(ms)) + " ms");
+}
+
+inline float parseDiffuserMs(const juce::String& s)
+{
+    const auto trimmed = s.trim();
+    if (trimmed.equalsIgnoreCase("off"))
+        return 0.0f;
+    float val = trimmed.getFloatValue();
+    if (trimmed.endsWithIgnoreCase("s") && !trimmed.endsWithIgnoreCase("ms"))
+        val *= 1000.0f;
+    return juce::jlimit(0.0f, 250.0f, val);
+}
+
+inline float parseDiffuserFeedback(const juce::String& s)
+{
+    const float pct = s.trim().removeCharacters("%").getFloatValue();
+    return juce::jlimit(-0.98f, 0.98f, pct * 0.01f);
+}
+
 inline float presetTankTone(const psxspu::ReverbPreset& p) noexcept
 {
     return juce::jlimit(0.05f, 1.0f, static_cast<float>(psxspu::regSigned(p.regs[psxspu::R_vIIR])) / 32768.0f);
@@ -248,12 +275,12 @@ inline float presetWallFb(const psxspu::ReverbPreset& p) noexcept
 
 inline float presetApfGain(const psxspu::ReverbPreset& p, psxspu::RevRegIdx idx) noexcept
 {
-    return juce::jlimit(-0.84f, 0.84f, static_cast<float>(psxspu::regSigned(p.regs[idx])) / 32768.0f);
+    return juce::jlimit(-0.98f, 0.98f, static_cast<float>(psxspu::regSigned(p.regs[idx])) / 32768.0f);
 }
 
 inline float presetApfMs(const psxspu::ReverbPreset& p, psxspu::RevRegIdx idx) noexcept
 {
-    return juce::jlimit(0.0f, 200.0f, static_cast<float>(p.regs[idx]) * 4000.0f / 22050.0f);
+    return juce::jlimit(0.0f, 250.0f, static_cast<float>(p.regs[idx]) * 4000.0f / 22050.0f);
 }
 
 inline uint32_t presetCombDiffRegs(const psxspu::ReverbPreset& p, size_t k, bool right) noexcept
@@ -576,7 +603,11 @@ PluginProcessor::PluginProcessor()
     const auto pctRange = juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f);
     const auto biRange = juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f);
     const auto fmtPct = [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; };
-    const auto fmtSignedFloatPct = [](float v, int) { return juce::String::formatted("%+.0f%%", v * 100.0f); };
+    const auto fmtSignedFloatPct = [](float v, int)
+    {
+        const int pct = juce::roundToInt(v * 100.0f);
+        return pct == 0 ? juce::String("0%") : juce::String::formatted("%+d%%", pct);
+    };
 
     // Preset (selects the 21 internal RAM-offset registers; clicking an LED also loads the 14 reverb knobs)
     {
@@ -741,20 +772,26 @@ PluginProcessor::PluginProcessor()
                             return formatMs(v);
                         })));
         }
-        const juce::NormalisableRange<float> apfGainRange(-0.84f, 0.84f, 0.001f);
+        const juce::NormalisableRange<float> apfGainRange(-0.98f, 0.98f, 0.001f);
+        const auto apfGainAttrs = juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(fmtSignedFloatPct)
+            .withValueFromStringFunction(parseDiffuserFeedback);
         pVApf1 = addTo(*group, reg_vAPF1, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("vAPF1", 1), "APF 1 Feedback", apfGainRange, presetApfGain(hall, psxspu::R_vAPF1),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtSignedFloatPct)));
+            juce::ParameterID("vAPF1", 1), "Diffuser 1 Feedback", apfGainRange, presetApfGain(hall, psxspu::R_vAPF1),
+            apfGainAttrs));
         pVApf2 = addTo(*group, reg_vAPF2, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("vAPF2", 1), "APF 2 Feedback", apfGainRange, presetApfGain(hall, psxspu::R_vAPF2),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtSignedFloatPct)));
-        const auto apfTimeRange = makeShiftedLogRange(200.0f, 2.0f, 0.1f);
+            juce::ParameterID("vAPF2", 1), "Diffuser 2 Feedback", apfGainRange, presetApfGain(hall, psxspu::R_vAPF2),
+            apfGainAttrs));
+        const auto apfTimeRange = makeShiftedLogRange(250.0f, 2.5f, 0.1f);
+        const auto apfTimeAttrs = juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction([](float v, int) { return formatDiffuserMs(v); })
+            .withValueFromStringFunction(parseDiffuserMs);
         pDApf1 = addTo(*group, reg_dAPF1, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("dAPF1", 1), "APF 1 Time", apfTimeRange, presetApfMs(hall, psxspu::R_dAPF1),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
+            juce::ParameterID("dAPF1", 1), "Diffuser 1 Time", apfTimeRange, presetApfMs(hall, psxspu::R_dAPF1),
+            apfTimeAttrs));
         pDApf2 = addTo(*group, reg_dAPF2, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("dAPF2", 1), "APF 2 Time", apfTimeRange, presetApfMs(hall, psxspu::R_dAPF2),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
+            juce::ParameterID("dAPF2", 1), "Diffuser 2 Time", apfTimeRange, presetApfMs(hall, psxspu::R_dAPF2),
+            apfTimeAttrs));
         pRevSkew = addTo(*group, revSkew, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_skew", 1), "Stereo Tap Skew", biRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtSignedFloatPct)));
@@ -1333,7 +1370,7 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     }
     const double wallLimit = wrapGlitch ? 0.72 : ((decayMacro > 1.01) ? 0.94 : 0.88);
     vWALL = juce::jlimit(-wallLimit, wallLimit, vWALL);
-    const double apfLimit = wrapGlitch ? 0.68 : 0.84;
+    const double apfLimit = wrapGlitch ? 0.68 : 0.98;
     const double vAPF1 = juce::jlimit(-apfLimit, apfLimit, vols[8]);
     const double vAPF2 = juce::jlimit(-apfLimit, apfLimit, vols[9]);
     const double vLIN  = vols[10];
@@ -1455,16 +1492,18 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
 
     auto runPrivateApf = [&](size_t lane, double x, double g, double dA, double dB, double xmix) noexcept -> double
     {
+        const double s = sanitize(x);
         if ((dA < 1.0 && dB < 1.0) || std::abs(g) < 1e-6)
         {
-            apfBuf[lane][apfPos] = quantizeBufSample(x, bitMode);
-            return x;
+            apfBuf[lane][apfPos] = quantizeBufSample(s, bitMode);
+            return s;
         }
         const double a = (dA < 1.0) ? 0.0 : readPrivateApf(lane, dA);
-        const double delayed = (xmix <= 1e-6) ? a : (a + (((dB < 1.0) ? 0.0 : readPrivateApf(lane, dB)) - a) * xmix);
-        const double q = quantizeBufSample(x - g * delayed, bitMode);
+        const double rawDel = (xmix <= 1e-6) ? a : (a + (((dB < 1.0) ? 0.0 : readPrivateApf(lane, dB)) - a) * xmix);
+        const double delayed = sanitizeApfState(rawDel);
+        const double q = quantizeBufSample(s - g * delayed, bitMode);
         apfBuf[lane][apfPos] = q;
-        return q * g + delayed;
+        return sanitize(q * g + delayed);
     };
 
     auto readComb = [&](size_t lane, double delaySamples) noexcept -> double
@@ -1541,23 +1580,23 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     }
     else
     {
-        const double lApf1Del = rd(mLAPF1 - dAPF1);
-        const double rApf1Del = rd(mRAPF1 - dAPF1);
+        const double lApf1Del = sanitizeApfState(rd(mLAPF1 - dAPF1));
+        const double rApf1Del = sanitizeApfState(rd(mRAPF1 - dAPF1));
         const double lApf1New = softWrap16(lOut - vAPF1 * lApf1Del);
         const double rApf1New = softWrap16(rOut - vAPF1 * rApf1Del);
         wr(mLAPF1, lApf1New);
         wr(mRAPF1, rApf1New);
-        lOut = (writeGain <= 1e-6 ? rd(mLAPF1) : quantizeBufSample(lApf1New, bitMode)) * vAPF1 + lApf1Del;
-        rOut = (writeGain <= 1e-6 ? rd(mRAPF1) : quantizeBufSample(rApf1New, bitMode)) * vAPF1 + rApf1Del;
+        lOut = (writeGain <= 1e-6 ? sanitizeApfState(rd(mLAPF1)) : quantizeBufSample(lApf1New, bitMode)) * vAPF1 + lApf1Del;
+        rOut = (writeGain <= 1e-6 ? sanitizeApfState(rd(mRAPF1)) : quantizeBufSample(rApf1New, bitMode)) * vAPF1 + rApf1Del;
 
-        const double lApf2Del = rd(mLAPF2 - dAPF2);
-        const double rApf2Del = rd(mRAPF2 - dAPF2);
+        const double lApf2Del = sanitizeApfState(rd(mLAPF2 - dAPF2));
+        const double rApf2Del = sanitizeApfState(rd(mRAPF2 - dAPF2));
         const double lApf2New = softWrap16(lOut - vAPF2 * lApf2Del);
         const double rApf2New = softWrap16(rOut - vAPF2 * rApf2Del);
         wr(mLAPF2, lApf2New);
         wr(mRAPF2, rApf2New);
-        lOut = (writeGain <= 1e-6 ? rd(mLAPF2) : quantizeBufSample(lApf2New, bitMode)) * vAPF2 + lApf2Del;
-        rOut = (writeGain <= 1e-6 ? rd(mRAPF2) : quantizeBufSample(rApf2New, bitMode)) * vAPF2 + rApf2Del;
+        lOut = (writeGain <= 1e-6 ? sanitizeApfState(rd(mLAPF2)) : quantizeBufSample(lApf2New, bitMode)) * vAPF2 + lApf2Del;
+        rOut = (writeGain <= 1e-6 ? sanitizeApfState(rd(mRAPF2)) : quantizeBufSample(rApf2New, bitMode)) * vAPF2 + rApf2Del;
     }
 
     double rawOutL = sanitize(lOut * vLOUT * kInv32k);
@@ -2636,10 +2675,10 @@ public:
         knob(combTime2, "C2 TIME",     597, 262, 78, 78, Knob::PointerIvory);
         knob(combTime3, "C3 TIME",     678, 262, 78, 78, Knob::PointerIvory);
         knob(combTime4, "C4 TIME",     759, 262, 78, 78, Knob::PointerIvory);
-        knob(reg_vAPF1, "APF1 FB",     516, 350, 78, 78, Knob::PointerBlack);
-        knob(reg_vAPF2, "APF2 FB",     597, 350, 78, 78, Knob::PointerBlack);
-        knob(reg_dAPF1, "APF1 TIME",   678, 350, 78, 78, Knob::PointerBlue);
-        knob(reg_dAPF2, "APF2 TIME",   759, 350, 78, 78, Knob::PointerBlue);
+        knob(reg_vAPF1, "DIFF1 FB",    516, 350, 78, 78, Knob::PointerBlack);
+        knob(reg_vAPF2, "DIFF2 FB",    597, 350, 78, 78, Knob::PointerBlack);
+        knob(reg_dAPF1, "DIFF1 TIME",  678, 350, 78, 78, Knob::PointerBlue);
+        knob(reg_dAPF2, "DIFF2 TIME",  759, 350, 78, 78, Knob::PointerBlue);
         knob(revSkew,   "STEREO SKEW", 616, 438, 120, 80, Knob::PointerBrown);
 
         // Column 4: I/O & OUTPUT
