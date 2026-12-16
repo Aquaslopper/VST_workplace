@@ -83,6 +83,7 @@ protected:
                       Knob = Knob::Standard, const SwitchSpec* = nullptr, bool = false) {}
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return theme; }
+    void showContextMenuForParameter(juce::AudioProcessorParameter&, juce::Component&) {}
 
 private:
     HardwareLookAndFeel theme;

@@ -46,6 +46,7 @@ protected:
                       Knob = Knob::Standard, const SwitchSpec* = nullptr, bool verticalFader = false);
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return lookAndFeel; }
+    void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);
 
 private:
     class ParameterControl;
@@ -71,7 +72,6 @@ private:
     void initPresetBar();
     void layoutPresetBar();
     void timerCallback() override;
-    void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);
 
     HardwareLookAndFeel lookAndFeel;
     std::unique_ptr<PresetBar> presetBar;
