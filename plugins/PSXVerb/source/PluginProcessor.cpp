@@ -377,7 +377,16 @@ double PluginProcessor::AllpassLine::process(double x, double g) noexcept
     const double delayed = buf[pos];
     const double s = sanitize(x);
     const double y = sanitize(-g * s + delayed);
-    buf[pos] = sanitize(s + g * y);
+    // AGENTS.md 7.2: saturator INSIDE the feedback loop. Flat (transparent) at
+    // the +/-1 wet scale, tanh knee above bounds the loop state to +/-1.5.
+    double fb = sanitize(s + g * y);
+    constexpr double kKnee = 1.0;
+    constexpr double kSpan = 0.5;
+    if (fb > kKnee)
+        fb = kKnee + kSpan * std::tanh((fb - kKnee) / kSpan);
+    else if (fb < -kKnee)
+        fb = -kKnee - kSpan * std::tanh((-fb - kKnee) / kSpan);
+    buf[pos] = fb;
     if (++pos >= buf.size()) pos = 0;
     return y;
 }
@@ -1379,12 +1388,6 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const double lin = vLIN * (dryL16 * (1.0 - 0.5 * xf) + dryR16 * (0.5 * xf));
     const double rin = vRIN * (dryR16 * (1.0 - 0.5 * xf) + dryL16 * (0.5 * xf));
 
-    auto softWrap16 = [](double x) noexcept -> double
-    {
-        constexpr double kKnee16 = 14000.0;
-        return kKnee16 * std::tanh(sanitize(x) / kKnee16);
-    };
-
     double lSameOut = 0.0, rSameOut = 0.0, lDiffOut = 0.0, rDiffOut = 0.0;
     if (writeGain > 1e-6)
     {
@@ -1392,7 +1395,6 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         const double rSamePrev = rd(mRSAME - 1.0);
         double lSameVal = (lin + rd(dLSAME) * vWALL - lSamePrev) * vIIR + lSamePrev;
         double rSameVal = (rin + rd(dRSAME) * vWALL - rSamePrev) * vIIR + rSamePrev;
-        if (wrapGlitch) { lSameVal = softWrap16(lSameVal); rSameVal = softWrap16(rSameVal); }
         wrLane(0, mLSAME, lSameVal);
         wrLane(1, mRSAME, rSameVal);
         lSameOut = lSameVal;
@@ -1402,7 +1404,6 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         const double rDiffPrev = rd(mRDIFF - 1.0);
         double lDiffVal = (lin + rd(dRDIFF) * vWALL - lDiffPrev) * vIIR + lDiffPrev;
         double rDiffVal = (rin + rd(dLDIFF) * vWALL - rDiffPrev) * vIIR + rDiffPrev;
-        if (wrapGlitch) { lDiffVal = softWrap16(lDiffVal); rDiffVal = softWrap16(rDiffVal); }
         wrLane(2, mLDIFF, lDiffVal);
         wrLane(3, mRDIFF, rDiffVal);
         lDiffOut = lDiffVal;
@@ -1543,8 +1544,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     {
         const double lApf1Del = rd(mLAPF1 - dAPF1);
         const double rApf1Del = rd(mRAPF1 - dAPF1);
-        const double lApf1New = softWrap16(lOut - vAPF1 * lApf1Del);
-        const double rApf1New = softWrap16(rOut - vAPF1 * rApf1Del);
+        const double lApf1New = lOut - vAPF1 * lApf1Del;
+        const double rApf1New = rOut - vAPF1 * rApf1Del;
         wr(mLAPF1, lApf1New);
         wr(mRAPF1, rApf1New);
         lOut = (writeGain <= 1e-6 ? rd(mLAPF1) : quantizeBufSample(lApf1New, bitMode)) * vAPF1 + lApf1Del;
@@ -1552,8 +1553,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
 
         const double lApf2Del = rd(mLAPF2 - dAPF2);
         const double rApf2Del = rd(mRAPF2 - dAPF2);
-        const double lApf2New = softWrap16(lOut - vAPF2 * lApf2Del);
-        const double rApf2New = softWrap16(rOut - vAPF2 * rApf2Del);
+        const double lApf2New = lOut - vAPF2 * lApf2Del;
+        const double rApf2New = rOut - vAPF2 * rApf2Del;
         wr(mLAPF2, lApf2New);
         wr(mRAPF2, rApf2New);
         lOut = (writeGain <= 1e-6 ? rd(mLAPF2) : quantizeBufSample(lApf2New, bitMode)) * vAPF2 + lApf2Del;
