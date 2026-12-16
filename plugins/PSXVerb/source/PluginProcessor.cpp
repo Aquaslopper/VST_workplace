@@ -273,7 +273,7 @@ inline uint32_t presetCombDiffRegs(const psxspu::ReverbPreset& p, size_t k, bool
 inline float presetCombMs(const psxspu::ReverbPreset& p, size_t k) noexcept
 {
     if (p.regs[psxspu::R_vCOMB1 + static_cast<int>(k)] == 0u)
-        return 0.5f;
+        return 0.0f;
     const float maxMs = (k == 0) ? 800.0f : 250.0f;
     return juce::jlimit(0.5f, maxMs, static_cast<float>(presetCombDiffRegs(p, k, false)) * 4000.0f / 22050.0f);
 }
@@ -722,8 +722,8 @@ PluginProcessor::PluginProcessor()
         pRevXfeed = addTo(*group, revXfeed, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_xfeed", 1), "Stereo Crossfeed", pctRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
-        const auto comb1Range = makeLogRange(0.5f, 800.0f, 0.1f);
-        const auto combSubRange = makeLogRange(0.5f, 250.0f, 0.1f);
+        const auto comb1Range = makeShiftedLogRange(800.0f, 0.5f, 0.1f);
+        const auto combSubRange = makeShiftedLogRange(250.0f, 0.5f, 0.1f);
         const char* combIds[4]   { "comb_time1", "comb_time2", "comb_time3", "comb_time4" };
         const char* combNames[4] { "Comb 1 Time", "Comb 2 Time", "Comb 3 Time", "Comb 4 Time" };
         for (size_t k = 0; k < 4; ++k)
@@ -733,12 +733,10 @@ PluginProcessor::PluginProcessor()
                     juce::ParameterID(combIds[k], 1), combNames[k],
                     (k == 0) ? comb1Range : combSubRange, presetCombMs(hall, k),
                     juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-                        [this, k](float v, int)
+                        [this](float v, int)
                         {
                             if (pRevWrapGlitch != nullptr && pRevWrapGlitch->get())
                                 return juce::String("RAM");
-                            if (!isCombTapActive(k))
-                                return juce::String("OFF");
                             return formatMs(v);
                         })));
         }
@@ -1513,15 +1511,17 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
             const size_t laneR = (k < 2) ? 1u : 3u;
             double dLA = 0.0, dRA = 0.0;
             combDelaySamples(k, combMs[k], dLA, dRA);
-            double tapL = readComb(laneL, dLA);
-            double tapR = readComb(laneR, dRA);
+            // Comb time = 0 ms means this comb is OFF: send no signal at all.
+            // (A zero-delay read would return the current input = dry leak.)
+            double tapL = dLA > 0.0 ? readComb(laneL, dLA) : 0.0;
+            double tapR = dRA > 0.0 ? readComb(laneR, dRA) : 0.0;
             if (combXfadeActive[k])
             {
                 double dLB = 0.0, dRB = 0.0;
                 combDelaySamples(k, tgtComb[k], dLB, dRB);
                 const double xm = smoothstep(combXfadePos[k]);
-                tapL += (readComb(laneL, dLB) - tapL) * xm;
-                tapR += (readComb(laneR, dRB) - tapR) * xm;
+                tapL += ((dLB > 0.0 ? readComb(laneL, dLB) : 0.0) - tapL) * xm;
+                tapR += ((dRB > 0.0 ? readComb(laneR, dRB) : 0.0) - tapR) * xm;
             }
             lOut += vCombs[k] * tapL;
             rOut += vCombs[k] * tapR;
@@ -2675,8 +2675,6 @@ public:
         // Visual knob sizes on screen are unchanged.
         for (int i = 0; i < PluginProcessor::numParams; ++i)
             setControlDragSensitivity(*proc.allParams[i], kStandardKnobDragPx);
-
-        syncCombEnabled();
     }
 
     void paint(juce::Graphics& g) override
@@ -2952,27 +2950,8 @@ private:
         float shownPlayhead = -1.0f;
     };
 
-    void syncCombEnabled()
-    {
-        uint8_t mask = (proc.pRevWrapGlitch != nullptr && proc.pRevWrapGlitch->get()) ? 0x10u : 0x00u;
-        if (proc.pNoiseExt != nullptr && proc.pNoiseExt->get())
-            mask = static_cast<uint8_t>(mask | 0x20u);
-        for (size_t k = 0; k < 4; ++k)
-            if (proc.isCombTapActive(k))
-                mask = static_cast<uint8_t>(mask | (1u << k));
-        if (mask == lastCombMask)
-            return;
-        const bool noiseExtChanged = ((mask ^ lastCombMask) & 0x20u) != 0u || lastCombMask == 0xFFu;
-        lastCombMask = mask;
-        for (size_t k = 0; k < 4; ++k)
-            setControlEnabled(*proc.allParams[combTime1 + static_cast<int>(k)], (mask & (1u << k)) != 0u);
-        if (noiseExtChanged)
-            setControlEnabled(*proc.allParams[noiseStep], true);
-    }
-
     void refreshMeters() override
     {
-        syncCombEnabled();
         for (auto& led : leds) led->syncIfDirty();
         if (adsrWidget) adsrWidget->syncIfDirty();
 
@@ -3008,7 +2987,6 @@ private:
     float shownVu = 0.0f;
     bool shownPeak = false;
     bool shownGate = false;
-    uint8_t lastCombMask = 0xFFu;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Editor)
 };
