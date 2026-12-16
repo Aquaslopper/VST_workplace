@@ -83,12 +83,23 @@ inline juce::String formatVxPitch(float semitones)
     return buf;
 }
 
-inline juce::String formatGainDb(float gain)
+constexpr float kConsoleMuteDb = -60.0f;
+constexpr int kStandardKnobDragPx = 250; // JUCE Slider default (pixelsForFullDragExtent)
+
+inline double dbToLinearGain(float db) noexcept
 {
-    if (gain <= 1e-4f) return "-inf dB";
-    const float db = 20.0f * std::log10(gain);
+    if (db <= kConsoleMuteDb + 0.05f) return 0.0;
+    return std::exp(static_cast<double>(db) * kDbToLn);
+}
+
+inline juce::String formatDbLevel(float db)
+{
+    if (db <= kConsoleMuteDb + 0.05f) return "-inf dB";
     char buf[24] {};
-    std::snprintf(buf, sizeof(buf), "%+.1f dB", db);
+    if (std::abs(db) < 0.05f)
+        std::snprintf(buf, sizeof(buf), "0.0 dB");
+    else
+        std::snprintf(buf, sizeof(buf), "%+.1f dB", db);
     return buf;
 }
 
@@ -97,6 +108,127 @@ inline juce::String formatFreqHz(float hz)
     if (hz >= 1000.0f)
         return juce::String(hz * 0.001f, 2) + " kHz";
     return juce::String(juce::roundToInt(hz)) + " Hz";
+}
+
+inline juce::String formatTankToneHz(float alpha)
+{
+    if (alpha >= 0.9985f) return "OFF";
+    const double a = juce::jlimit(0.05, 0.9985, static_cast<double>(alpha));
+    const double fc = -std::log(1.0 - a) * (22050.0 / kTwoPi);
+    return formatFreqHz(static_cast<float>(fc));
+}
+
+// True logarithmic mapping: equal angular travel = equal ratio / octaves (ISO 266).
+inline juce::NormalisableRange<float> makeLogRange(float lo, float hi, float snapStep = 0.0f)
+{
+    const double lnRatio = std::log(static_cast<double>(hi) / static_cast<double>(lo));
+    return juce::NormalisableRange<float>(
+        lo, hi,
+        [lnRatio](float s, float e, float u) noexcept
+        {
+            if (u <= 0.0f) return s;
+            if (u >= 1.0f) return e;
+            return juce::jlimit(s, e, static_cast<float>(static_cast<double>(s) * std::exp(static_cast<double>(u) * lnRatio)));
+        },
+        [lnRatio](float s, float e, float v) noexcept
+        {
+            if (v <= s) return 0.0f;
+            if (v >= e) return 1.0f;
+            return juce::jlimit(0.0f, 1.0f, static_cast<float>(std::log(static_cast<double>(v) / static_cast<double>(s)) / lnRatio));
+        },
+        [snapStep](float s, float e, float v) noexcept
+        {
+            const float c = juce::jlimit(s, e, v);
+            return snapStep > 0.0f ? juce::jlimit(s, e, std::round(c / snapStep) * snapStep) : c;
+        });
+}
+
+// Zero-anchored logarithmic mapping: t(u) = knee * ((hi/knee + 1)^u - 1).
+inline juce::NormalisableRange<float> makeShiftedLogRange(float hi, float knee, float snapStep = 0.1f)
+{
+    const double lnBase = std::log(static_cast<double>(hi) / static_cast<double>(knee) + 1.0);
+    return juce::NormalisableRange<float>(
+        0.0f, hi,
+        [knee, lnBase](float s, float e, float u) noexcept
+        {
+            if (u <= 0.0f) return s;
+            if (u >= 1.0f) return e;
+            return juce::jlimit(s, e, static_cast<float>(static_cast<double>(knee) * std::expm1(static_cast<double>(u) * lnBase)));
+        },
+        [knee, lnBase](float s, float e, float v) noexcept
+        {
+            if (v <= s) return 0.0f;
+            if (v >= e) return 1.0f;
+            return juce::jlimit(0.0f, 1.0f, static_cast<float>(std::log1p(static_cast<double>(v) / static_cast<double>(knee)) / lnBase));
+        },
+        [snapStep](float s, float e, float v) noexcept
+        {
+            const float c = juce::jlimit(s, e, v);
+            return snapStep > 0.0f ? juce::jlimit(s, e, std::round(c / snapStep) * snapStep) : c;
+        });
+}
+
+// Piecewise-linear console dB taper: -inf (mute) at 0%, 0.0 dB unity at 75% (3/4 travel),
+// +12.0 dB at 100%, with ~0.2 dB/px uniform mixing resolution across -20..+12 dB at 250 px.
+inline juce::NormalisableRange<float> makeConsoleDbRange()
+{
+    static constexpr float kU[6]  {  0.00f,  0.15f,  0.35f,  0.55f, 0.75f,  1.00f };
+    static constexpr float kDb[6] { -60.0f, -40.0f, -20.0f, -10.0f, 0.0f,  +12.0f };
+    return juce::NormalisableRange<float>(
+        kConsoleMuteDb, 12.0f,
+        [](float s, float e, float u) noexcept
+        {
+            if (u <= 0.0f) return s;
+            if (u >= 1.0f) return e;
+            for (int i = 0; i < 5; ++i)
+                if (u <= kU[i + 1])
+                    return kDb[i] + (kDb[i + 1] - kDb[i]) * ((u - kU[i]) / (kU[i + 1] - kU[i]));
+            return e;
+        },
+        [](float s, float e, float db) noexcept
+        {
+            if (db <= s) return 0.0f;
+            if (db >= e) return 1.0f;
+            for (int i = 0; i < 5; ++i)
+                if (db <= kDb[i + 1])
+                    return kU[i] + (kU[i + 1] - kU[i]) * ((db - kDb[i]) / (kDb[i + 1] - kDb[i]));
+            return 1.0f;
+        },
+        [](float s, float e, float db) noexcept
+        {
+            return juce::jlimit(s, e, std::round(db * 10.0f) * 0.1f);
+        });
+}
+
+// PS1 SPU 1-pole vIIR coefficient [0.05..1.0] mapped logarithmically by nominal 22.05 kHz
+// cutoff frequency (180 Hz..18 kHz, 100:1 = 2 decades; u=1.0 bypasses LP at alpha=1.0).
+inline juce::NormalisableRange<float> makeTankToneRange()
+{
+    static constexpr double kFmin = 180.0;
+    static constexpr double kLnRatio = 4.605170185988091; // ln(18000 / 180)
+    static constexpr double kAlphaCeil = 0.99408365;      // 1 - exp(-2*pi*18000/22050)
+    return juce::NormalisableRange<float>(
+        0.05f, 1.0f,
+        [](float s, float e, float u) noexcept
+        {
+            if (u <= 0.0f) return s;
+            if (u >= 0.999f) return e;
+            const double fc = kFmin * std::exp(static_cast<double>(u) * kLnRatio);
+            const double a = 1.0 - std::exp(-kTwoPi * fc / 22050.0);
+            return juce::jlimit(s, e, static_cast<float>(a));
+        },
+        [](float s, float e, float a) noexcept
+        {
+            if (a <= s) return 0.0f;
+            if (a >= e || a >= 0.999f) return 1.0f;
+            if (a >= static_cast<float>(kAlphaCeil)) return 0.999f;
+            const double fc = -std::log(1.0 - static_cast<double>(a)) * (22050.0 / kTwoPi);
+            return juce::jlimit(0.0f, 0.999f, static_cast<float>(std::log(std::max(kFmin, fc) / kFmin) / kLnRatio));
+        },
+        [](float s, float e, float a) noexcept
+        {
+            return juce::jlimit(s, e, std::round(a * 10000.0f) * 0.0001f);
+        });
 }
 
 inline juce::String formatMs(float ms)
@@ -442,7 +574,7 @@ PluginProcessor::PluginProcessor()
     };
 
     const auto pctRange = juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f);
-    const auto biRange = juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f, 0.75f, true);
+    const auto biRange = juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f);
     const auto fmtPct = [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; };
     const auto fmtSignedFloatPct = [](float v, int) { return juce::String::formatted("%+.0f%%", v * 100.0f); };
 
@@ -485,8 +617,7 @@ PluginProcessor::PluginProcessor()
         pGaussOn = addTo(*group, gaussOn, std::make_unique<juce::AudioParameterBool>(
             juce::ParameterID("gauss_on", 1), "Gaussian Interp", true));
         pPmonAmt = addTo(*group, pmonAmt, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("pmon_amt", 1), "Pitch Mod Depth",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f, 0.60f), 0.0f,
+            juce::ParameterID("pmon_amt", 1), "Pitch Mod Depth", pctRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pPmonGlitch = addTo(*group, pmonGlitch, std::make_unique<juce::AudioParameterBool>(
             juce::ParameterID("pmon_glitch", 1), "PMON Sign Wrap", false));
@@ -510,8 +641,7 @@ PluginProcessor::PluginProcessor()
                     return juce::String(v) + "x";
                 })));
         pNoiseMix = addTo(*group, noiseMix, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("noise_mix", 1), "Noise Mix",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f, 0.65f), 0.0f,
+            juce::ParameterID("noise_mix", 1), "Noise Mix", pctRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pNoiseFollow = addTo(*group, noiseFollow, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("noise_follow", 1), "Noise Follow", pctRange, 0.5f,
@@ -556,7 +686,15 @@ PluginProcessor::PluginProcessor()
 
     const auto& hall = psxspu::kReverbPresets[psxspu::kDefaultPresetIndex];
     const auto fmtMs = [](float v, int) { return formatMs(v); };
-    const auto fmtDb = [](float v, int) { return formatGainDb(v); };
+    const auto fmtDb = [](float v, int) { return formatDbLevel(v); };
+    const auto parseDb = [](const juce::String& s)
+    {
+        if (s.containsIgnoreCase("inf")) return kConsoleMuteDb;
+        return juce::jlimit(kConsoleMuteDb, 12.0f, s.getFloatValue());
+    };
+    const auto dbAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction(fmtDb)
+        .withValueFromStringFunction(parseDb);
 
     // Reverb Core
     {
@@ -573,8 +711,9 @@ PluginProcessor::PluginProcessor()
             juce::ParameterID("rev_wrap_glitch", 1), "Shared-RAM Wrap Glitch", false));
         pVIir = addTo(*group, reg_vIIR, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vIIR", 1), "Tank Tone",
-            juce::NormalisableRange<float>(0.05f, 1.0f, 0.001f, 0.55f), presetTankTone(hall),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
+            makeTankToneRange(), presetTankTone(hall),
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+                [](float v, int) { return formatTankToneHz(v); })));
         pVWall = addTo(*group, reg_vWALL, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vWALL", 1), "Wall Feedback",
             juce::NormalisableRange<float>(-0.88f, 0.88f, 0.001f), presetWallFb(hall),
@@ -582,8 +721,8 @@ PluginProcessor::PluginProcessor()
         pRevXfeed = addTo(*group, revXfeed, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_xfeed", 1), "Stereo Crossfeed", pctRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
-        const juce::NormalisableRange<float> comb1Range(0.5f, 800.0f, 0.1f, 0.30f);
-        const juce::NormalisableRange<float> combSubRange(0.5f, 250.0f, 0.1f, 0.45f);
+        const auto comb1Range = makeLogRange(0.5f, 800.0f, 0.1f);
+        const auto combSubRange = makeLogRange(0.5f, 250.0f, 0.1f);
         const char* combIds[4]   { "comb_time1", "comb_time2", "comb_time3", "comb_time4" };
         const char* combNames[4] { "Comb 1 Time", "Comb 2 Time", "Comb 3 Time", "Comb 4 Time" };
         for (size_t k = 0; k < 4; ++k)
@@ -609,7 +748,7 @@ PluginProcessor::PluginProcessor()
         pVApf2 = addTo(*group, reg_vAPF2, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vAPF2", 1), "APF 2 Feedback", apfGainRange, presetApfGain(hall, psxspu::R_vAPF2),
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtSignedFloatPct)));
-        const juce::NormalisableRange<float> apfTimeRange(0.0f, 200.0f, 0.1f, 0.42f);
+        const auto apfTimeRange = makeShiftedLogRange(200.0f, 2.0f, 0.1f);
         pDApf1 = addTo(*group, reg_dAPF1, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("dAPF1", 1), "APF 1 Time", apfTimeRange, presetApfMs(hall, psxspu::R_dAPF1),
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
@@ -622,31 +761,31 @@ PluginProcessor::PluginProcessor()
         addParameterGroup(std::move(group));
     }
 
-    // Reverb Shaping
+    // Reverb Shaping (true log ISO-266 frequency/ratio/time ranges matching studio reverbs)
     {
         auto group = std::make_unique<juce::AudioProcessorParameterGroup>("reverb_shaping", "Reverb Shaping", " | ");
         pRevPreDelay = addTo(*group, revPreDelay, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_pre_delay", 1), "Pre-Delay",
-            juce::NormalisableRange<float>(0.0f, 250.0f, 0.1f, 0.45f), 0.0f,
+            makeShiftedLogRange(500.0f, 5.0f, 0.1f), 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(
                 [](float v, int) { return v < 10.0f ? (juce::String(v, 1) + " ms") : (juce::String(juce::roundToInt(v)) + " ms"); })));
         pRevSize = addTo(*group, revSize, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_size", 1), "Reverb Size",
-            juce::NormalisableRange<float>(0.10f, 8.00f, 0.01f, 0.319f), 1.00f,
+            makeLogRange(0.125f, 8.0f, 0.005f), 1.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-                [](float v, int) { return juce::String(v, 2) + "x"; })));
+                [](float v, int) { return (v < 0.2f ? juce::String(v, 3) : juce::String(v, 2)) + "x"; })));
         pRevDecay = addTo(*group, revDecay, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_decay", 1), "Decay Scale",
             juce::NormalisableRange<float>(0.0f, 2.0f, 0.005f), 1.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pRevLowCut = addTo(*group, revLowCut, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_lowcut", 1), "Low-Cut Frequency",
-            juce::NormalisableRange<float>(20.0f, 600.0f, 1.0f, 0.38f), 20.0f,
+            makeLogRange(20.0f, 2000.0f, 1.0f), 20.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-                [](float v, int) { return v <= 20.5f ? juce::String("OFF") : (juce::String(juce::roundToInt(v)) + " Hz"); })));
+                [](float v, int) { return v <= 20.5f ? juce::String("OFF") : formatFreqHz(v); })));
         pRevDamping = addTo(*group, revDamping, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_damping", 1), "Damping Frequency",
-            juce::NormalisableRange<float>(800.0f, 20000.0f, 1.0f, 0.38f), 20000.0f,
+            makeLogRange(500.0f, 20000.0f, 1.0f), 20000.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(
                 [](float v, int) { return v >= 19950.0f ? juce::String("OFF") : formatFreqHz(v); })));
         pRevWidth = addTo(*group, revWidth, std::make_unique<juce::AudioParameterFloat>(
@@ -658,39 +797,32 @@ PluginProcessor::PluginProcessor()
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pRevModRate = addTo(*group, revModRate, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_mod_rate", 1), "Mod Rate",
-            juce::NormalisableRange<float>(0.05f, 5.0f, 0.01f, 0.35f), 0.45f,
+            makeLogRange(0.05f, 5.0f, 0.01f), 0.45f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(
                 [](float v, int) { return juce::String(v, 2) + " Hz"; })));
         pRevModDepth = addTo(*group, revModDepth, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("rev_mod_depth", 1), "Mod Depth",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f, 0.65f), 0.0f,
+            juce::ParameterID("rev_mod_depth", 1), "Mod Depth", pctRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         addParameterGroup(std::move(group));
     }
 
-    // I/O & Output (true DAW stereo input/output, 0.0 dB unity at 12 o'clock)
+    // I/O & Output (console piecewise-linear dB taper: -inf mute, 0.0 dB at 75%, +12.0 dB max)
     {
         auto group = std::make_unique<juce::AudioProcessorParameterGroup>("io", "I/O", " | ");
-        const juce::NormalisableRange<float> ioGainRange(0.0f, 4.0f, 0.001f, 0.50f);
+        const auto consoleDbRange = makeConsoleDbRange();
         pInL = addTo(*group, inGainL, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("in_l", 1), "Input L", ioGainRange, 1.0f,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtDb)));
+            juce::ParameterID("in_l", 1), "Input L", consoleDbRange, 0.0f, dbAttrs));
         pInR = addTo(*group, inGainR, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("in_r", 1), "Input R", ioGainRange, 1.0f,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtDb)));
+            juce::ParameterID("in_r", 1), "Input R", consoleDbRange, 0.0f, dbAttrs));
         pOutL = addTo(*group, outGainL, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("out_l", 1), "Output L", ioGainRange, 1.0f,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtDb)));
+            juce::ParameterID("out_l", 1), "Output L", consoleDbRange, 0.0f, dbAttrs));
         pOutR = addTo(*group, outGainR, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("out_r", 1), "Output R", ioGainRange, 1.0f,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtDb)));
+            juce::ParameterID("out_r", 1), "Output R", consoleDbRange, 0.0f, dbAttrs));
         pMix = addTo(*group, mix, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("mix", 1), "Dry/Wet Mix", pctRange, 0.38f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pOutGain = addTo(*group, outGain, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("out_gain", 1), "Output Gain",
-            juce::NormalisableRange<float>(0.0f, 2.0f, 0.001f), 1.0f,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtDb)));
+            juce::ParameterID("out_gain", 1), "Output Gain", consoleDbRange, 0.0f, dbAttrs));
         pMonoTv = addTo(*group, monoTv, std::make_unique<juce::AudioParameterBool>(
             juce::ParameterID("mono_tv", 1), "Mono Folddown", false));
         addParameterGroup(std::move(group));
@@ -898,7 +1030,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
     for (auto& b : apfBuf) ensureZeroed(b, kMaxApfBufLen);
     for (auto& pb : pitchBuf) ensureZeroed(pb, kPitchBufLen);
 
-    const size_t maxPd = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.260 * currentSampleRate)));
+    const size_t maxPd = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.510 * currentSampleRate)));
     ensureZeroed(preDelayBufL, maxPd);
     ensureZeroed(preDelayBufR, maxPd);
 
@@ -1513,10 +1645,10 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double invN = 1.0 / static_cast<double>(numSamples);
 
     const int reqPreset = getActivePreset();
-    const double tInL = static_cast<double>(pInL->get());
-    const double tInR = static_cast<double>(pInR->get());
-    const double tOutL = static_cast<double>(pOutL->get());
-    const double tOutR = static_cast<double>(pOutR->get());
+    const double tInL = dbToLinearGain(pInL->get());
+    const double tInR = dbToLinearGain(pInR->get());
+    const double tOutL = dbToLinearGain(pOutL->get());
+    const double tOutR = dbToLinearGain(pOutR->get());
     const double tAdpcmAmt = pAdpcmOn->get() ? static_cast<double>(pAdpcmAmt->get()) : 0.0;
     const int adpcmShiftSel = pAdpcmShift->get();
     const double tAdpcmClamp = static_cast<double>(pAdpcmClamp->get());
@@ -1555,7 +1687,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const bool reqWrapGlitch = pRevWrapGlitch->get();
     const bool monoOn = pMonoTv->get();
     const double tMix = static_cast<double>(pMix->get());
-    const double tOutGain = static_cast<double>(pOutGain->get());
+    const double tOutGain = dbToLinearGain(pOutGain->get());
 
     const double tPreDelayMs = static_cast<double>(pRevPreDelay->get());
     const double lowCutHz = static_cast<double>(pRevLowCut->get());
@@ -2333,10 +2465,20 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     const double blockDt = static_cast<double>(numSamples) * invSr;
     const double blockRms = std::sqrt(blockSumSq * invN);
-    const double targetVu = juce::jlimit(0.0, 1.0, (0.65 * blockPeak + 0.35 * blockRms) / kMasterCeilingLin);
-    const double vuAtk = 1.0 - std::exp(-blockDt / 0.040);
-    const double vuRel = 1.0 - std::exp(-blockDt / 0.280);
-    vuBallistic += (targetVu - vuBallistic) * (targetVu > vuBallistic ? vuAtk : vuRel);
+    // IEC 60268-17 VU ballistics (99% step response in 300 ms -> tau = 0.3 / ln(100))
+    // calibrated to standard digital mixing reference 0 VU = -18 dBFS RMS.
+    // HardwareLookAndFeel::drawVUMeter puts 0 VU at needle = 10^(-3/20) = 0.707946,
+    // so 10^((18 - 3) / 20) = 5.623413 maps -18 dBFS RMS directly onto the 0 VU mark.
+    // Above 0 VU a soft exponential knee prevents hard pinning at +3 VU (matching XenoKoi).
+    constexpr double kVuZero = 0.7079457843841379;       // 10^(-3/20)
+    constexpr double kVuScale = 5.623413251903491;       // 10^((18 - 3)/20)
+    constexpr double kVuTauSec = 0.300 / 4.605170185988; // 99% in 300 ms
+    const double scaledVu = blockRms * kVuScale;
+    const double targetVu = (scaledVu <= kVuZero)
+        ? scaledVu
+        : kVuZero + (1.0 - kVuZero) * (1.0 - std::exp(-(scaledVu - kVuZero) / (1.0 - kVuZero)));
+    const double vuCoef = 1.0 - std::exp(-blockDt / kVuTauSec);
+    vuBallistic += (juce::jlimit(0.0, 1.0, targetVu) - vuBallistic) * vuCoef;
     vuLevel.store(static_cast<float>(vuBallistic), std::memory_order_relaxed);
 
     if (blockMaxGrDb > 0.05 || preLimitPeak >= blockCeilLin * 0.98)
@@ -2525,40 +2667,13 @@ public:
         for (int i = 0; i < 9; ++i)
             knob(shaping[i].p, shaping[i].label, 26 + i * 112, 560, 106, 94, shaping[i].style);
 
-        // Calibrate vertical drag throw (px per full sweep; BasePluginEditor default is 130 px)
-        // so high-impact pitch, delay-time, feedback, filter, and gain knobs have fine control.
-        struct DragSpec { Param p; int px; };
-        constexpr DragSpec dragSpecs[] {
-            { combTime1,    360 },
-            { vxPitch,      320 },
-            { revSize,      300 },
-            { combTime2,    280 }, { combTime3, 280 }, { combTime4, 280 },
-            { reg_vWALL,    280 },
-            { reg_vAPF1,    260 }, { reg_vAPF2, 260 },
-            { reg_dAPF1,    260 }, { reg_dAPF2, 260 },
-            { reg_vIIR,     240 },
-            { adpcmClamp,   240 },
-            { pmonAmt,      240 },
-            { revDecay,     240 },
-            { inGainL,      240 }, { inGainR,   240 },
-            { outGainL,     240 }, { outGainR,  240 },
-            { revPreDelay,  220 },
-            { sweepAmt,     220 },
-            { outGain,      220 },
-            { revSkew,      200 },
-            { noiseMix,     200 },
-            { revLowCut,    200 },
-            { revDamping,   200 },
-            { mix,          200 },
-            { revModRate,   180 }, { revModDepth, 180 },
-            { adpcmAmt,     180 },
-            { revWidth,     180 },
-            { revDiffusion, 180 },
-            { envAtk,       180 }, { envRel,    180 },
-            { revXfeed,     160 },
-        };
-        for (const auto& ds : dragSpecs)
-            setControlDragSensitivity(*proc.allParams[ds.p], ds.px);
+        // Use one uniform vertical mouse-drag throw across every rotary knob (250 px,
+        // matching JUCE's built-in Slider default; BasePluginEditor defaults to 130 px).
+        // Perceptual feel comes from each parameter's mathematical curve (true log Hz/ms/ratio,
+        // console dB taper, semitones), not inconsistent per-knob mouse friction.
+        // Visual knob sizes on screen are unchanged.
+        for (int i = 0; i < PluginProcessor::numParams; ++i)
+            setControlDragSensitivity(*proc.allParams[i], kStandardKnobDragPx);
 
         syncCombEnabled();
     }

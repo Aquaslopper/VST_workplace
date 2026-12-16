@@ -271,8 +271,8 @@ void suite2_paramsAndState()
     h.setFloat("vIIR", 0.32f);
     h.setFloat("comb_time1", 123.0f);
     h.setNorm("adpcm_clamp", 0.65f);
-    h.setFloat("in_l", 0.5f);
-    h.setFloat("out_r", 2.0f);
+    h.setFloat("in_l", -6.0f);
+    h.setFloat("out_r", 6.0f);
     h.setNorm("mix", 0.77f);
     h.setBool("rev_freeze", true);
     h.setInt("noise_step", 13);
@@ -498,17 +498,17 @@ void suite5_postSpuShapingAndSpace()
     Host h;
     juce::MidiBuffer midi;
 
-    // 1) Pre-Delay = 250 ms shifts wet onset cleanly past 200 ms
+    // 1) Pre-Delay = 500 ms shifts wet onset cleanly past 450 ms (studio 0..500 ms range)
     h.configure(44100.0, 256, 2);
     h.setDefaults();
     h.setNorm("mix", 1.0f);
-    h.setNorm("rev_pre_delay", 1.0f); // 250 ms
+    h.setFloat("rev_pre_delay", 500.0f);
     juce::AudioBuffer<float> pdBuf;
-    h.processImpulse(pdBuf, 44100, 0.8f);
-    const double earlyRms = h.rmsOf(pdBuf, 0, static_cast<int>(0.22 * 44100.0));
-    const double lateRms = h.rmsOf(pdBuf, static_cast<int>(0.26 * 44100.0), static_cast<int>(0.45 * 44100.0));
+    h.processImpulse(pdBuf, static_cast<int>(1.5 * 44100), 0.8f);
+    const double earlyRms = h.rmsOf(pdBuf, 0, static_cast<int>(0.47 * 44100.0));
+    const double lateRms = h.rmsOf(pdBuf, static_cast<int>(0.51 * 44100.0), static_cast<int>(0.50 * 44100.0));
     if (earlyRms < 1e-5 && lateRms > 1e-4)
-        pass("Pre-Delay 250 ms cleanly delays wet onset (early=" + std::to_string(earlyRms) + ", late=" + std::to_string(lateRms) + ")");
+        pass("Pre-Delay 500 ms cleanly delays wet onset (early=" + std::to_string(earlyRms) + ", late=" + std::to_string(lateRms) + ")");
     else
         fail("Pre-Delay onset check failed (early=" + std::to_string(earlyRms) + ", late=" + std::to_string(lateRms) + ")");
 
@@ -834,7 +834,7 @@ void suite6_flStudioFixes()
         }
     }
     if (sweepFinite && maxDelta < 0.35)
-        pass("Live rev_size sweep 0.1x->8.0x smooth & finite (maxDelta=" + std::to_string(maxDelta) + ")");
+        pass("Live rev_size sweep 0.125x->8.0x smooth & finite (maxDelta=" + std::to_string(maxDelta) + ")");
     else
         fail("Live rev_size sweep unstable or clicky (maxDelta=" + std::to_string(maxDelta) + ")");
 
@@ -1039,7 +1039,7 @@ void suite7_apfSafetyAndSmoothSwitching()
     const auto jDapf   = measureSwitchJump("dAPF1 76 -> 180 ms",      [&] { h.setFloat("dAPF1", 180.0f); });
     const auto jVapf   = measureSwitchJump("vAPF1 +75% -> -75%",      [&] { h.setFloat("vAPF1", -0.75f); });
     const auto jComb   = measureSwitchJump("comb_time1 45 -> 120 ms", [&] { h.setFloat("comb_time1", 120.0f); });
-    const auto jLout   = measureSwitchJump("out_l 0 dB -> -inf dB",   [&] { h.setFloat("out_l", 0.0f); });
+    const auto jLout   = measureSwitchJump("out_l 0 dB -> -inf dB",   [&] { h.setFloat("out_l", -60.0f); });
     const auto jPreset = measureSwitchJump("Preset Hall->Space Echo", [&] { h.proc.loadHardwarePreset(6); });
     const auto jRoom   = measureSwitchJump("Preset Hall->Room",       [&] { h.proc.loadHardwarePreset(0); });
     const auto jClock  = measureSwitchJump("rev_clock 22k -> FULL",   [&] { h.setChoice("rev_clock", 2, 3); });
@@ -1510,7 +1510,7 @@ void suite9_round3BugFixes()
         Host h; h.configure(48000.0, 512, 2);
         h.setDefaults();
         h.setNorm("mix", 0.0f);
-        h.setNorm("out_gain", 1.0f); // 2.0 (+6 dB)
+        h.setNorm("out_gain", 1.0f); // +12 dB
         for (int b = 0; b < 80; ++b)
         {
             juce::AudioBuffer<float> buf(2, 512);
@@ -1752,8 +1752,8 @@ void suite11_redesignFixes()
                 h.setBool("noise_to_rev", false);
                 h.setNorm("sweep_amt", 1.0f);
                 h.setNorm("out_gain", 1.0f);
-                h.setFloat("out_l", 4.0f);
-                h.setFloat("out_r", 4.0f);
+                h.setFloat("out_l", 12.0f);
+                h.setFloat("out_r", 12.0f);
             }
             else
             {
@@ -1958,13 +1958,13 @@ void suite11_redesignFixes()
     {
         Host h; h.configure(48000.0, 256, 2);
         h.setDefaults();
-        h.setFloat("in_l", 0.0f);
-        h.setFloat("in_r", 1.0f);
+        h.setFloat("in_l", -60.0f); // -inf dB mute
+        h.setFloat("in_r", 0.0f);   // 0.0 dB unity
         h.setNorm("mix", 0.0f);
         h.setBool("gauss_on", false);
         h.proc.loadHardwarePreset(1); // must NOT overwrite in_l/in_r/out_l/out_r
         const auto* pfInL = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("in_l"));
-        const bool preserved = pfInL && pfInL->get() == 0.0f;
+        const bool preserved = pfInL && pfInL->get() <= -59.9f;
         double pkInMutedL = 0.0, pkInLiveR = 0.0;
         for (int b = 0; b < 40; ++b)
         {
@@ -1987,8 +1987,8 @@ void suite11_redesignFixes()
         hOut.setDefaults();
         hOut.setNorm("mix", 0.5f);
         hOut.setNorm("rev_xfeed", 1.0f);
-        hOut.setFloat("out_l", 0.0f);
-        hOut.setFloat("out_r", 1.0f);
+        hOut.setFloat("out_l", -60.0f); // -inf dB mute
+        hOut.setFloat("out_r", 0.0f);   // 0.0 dB unity
         double pkOutMutedL = 0.0, pkOutLiveR = 0.0;
         for (int b = 0; b < 40; ++b)
         {
@@ -2204,19 +2204,19 @@ void suite12_all55ParamsAndCalibration()
             fail("Exhaustive 55-param sweep failed (swept=" + std::to_string(sweptParams) + ")");
     }
 
-    // 2) Knob calibration: 12-o'clock unity/neutral centering, no dead zone on vx_pitch, perceptual midpoints
+    // 2) Industry-standard calibration: true ISO-266 log curves, console dB taper, 12-o'clock bipolar, VU -18 dBFS
     {
         Host h;
         bool calOk = true;
-        auto checkMid = [&](const std::string& id, float expected, float tol)
+        auto checkAt = [&](const std::string& id, float u, float expected, float tol)
         {
             auto* pf = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at(id));
             if (!pf) { fail("Not float: " + id); calOk = false; return; }
-            const float mid = pf->convertFrom0to1(0.5f);
-            if (std::abs(mid - expected) > tol)
+            const float val = pf->convertFrom0to1(u);
+            if (std::abs(val - expected) > tol)
             {
-                fail("Midpoint mismatch on " + id + ": got " + std::to_string(mid)
-                     + " expected " + std::to_string(expected) + " +/- " + std::to_string(tol));
+                fail("Curve mismatch on " + id + "@" + std::to_string(u) + ": got "
+                     + std::to_string(val) + " expected " + std::to_string(expected) + " +/- " + std::to_string(tol));
                 calOk = false;
             }
         };
@@ -2229,32 +2229,77 @@ void suite12_all55ParamsAndCalibration()
                 calOk = false;
             }
         };
+        auto checkTrueLog = [&](const std::string& id, float lo, float hi)
+        {
+            const double r = static_cast<double>(hi) / static_cast<double>(lo);
+            for (float u : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f })
+            {
+                const float expV = static_cast<float>(static_cast<double>(lo) * std::pow(r, u));
+                checkAt(id, u, expV, std::max(0.05f, expV * 0.015f));
+            }
+        };
 
-        // Unity / neutral values dead-center at 12 o'clock (0.50)
-        checkMid("vx_pitch", 0.0f, 0.02f);
+        // Bipolar & ratio centers at 12 o'clock (0.50)
+        checkAt("vx_pitch", 0.5f, 0.0f, 0.02f);
         checkDefNorm("vx_pitch", 0.5f, 0.002f);
-        checkMid("rev_size", 1.0f, 0.02f);
-        checkDefNorm("rev_size", 0.5f, 0.005f);
-        for (const char* unityId : { "rev_decay", "rev_width", "in_l", "in_r", "out_l", "out_r", "out_gain" })
-            checkMid(unityId, 1.0f, 0.01f);
+        checkAt("rev_size", 0.5f, 1.0f, 0.01f);
+        checkDefNorm("rev_size", 0.5f, 0.002f);
+        for (const char* unityId : { "rev_decay", "rev_width" })
+            checkAt(unityId, 0.5f, 1.0f, 0.01f);
         for (const char* zeroId : { "vWALL", "vAPF1", "vAPF2", "sweep_amt", "rev_skew" })
-            checkMid(zeroId, 0.0f, 0.01f);
+            checkAt(zeroId, 0.5f, 0.0f, 0.01f);
 
-        // Perceptual skewed midpoints
-        checkMid("comb_time1", 79.0f, 2.0f);
-        checkMid("comb_time2", 53.5f, 1.5f);
-        checkMid("dAPF1", 38.4f, 1.5f);
-        checkMid("dAPF2", 38.4f, 1.5f);
-        checkMid("vIIR", 0.32f, 0.02f);
-        checkMid("rev_pre_delay", 53.6f, 1.5f);
-        checkMid("rev_lowcut", 114.0f, 4.0f);
-        checkMid("rev_damping", 3900.0f, 150.0f);
-        checkMid("rev_mod_rate", 0.73f, 0.04f);
-        checkMid("pmon_amt", 0.315f, 0.015f);
-        checkMid("noise_mix", 0.344f, 0.015f);
-        checkMid("rev_mod_depth", 0.344f, 0.015f);
+        // True logarithmic (equal octaves / ratios per degree) across frequency, time, and size
+        checkTrueLog("rev_lowcut", 20.0f, 2000.0f);
+        checkTrueLog("rev_damping", 500.0f, 20000.0f);
+        checkTrueLog("rev_mod_rate", 0.05f, 5.0f);
+        checkTrueLog("rev_size", 0.125f, 8.0f);
+        checkTrueLog("comb_time1", 0.5f, 800.0f);
+        checkTrueLog("comb_time2", 0.5f, 250.0f);
 
-        // vx_pitch extremes have zero dead zone (old 0..0x4000 had 0..1024 clamped at 0.25x)
+        // Zero-anchored shifted log (PRE-DELAY 0..500 ms, APF TIME 0..200 ms)
+        checkAt("rev_pre_delay", 0.0f, 0.0f, 0.05f);
+        checkAt("rev_pre_delay", 0.5f, 45.25f, 0.6f);
+        checkAt("rev_pre_delay", 1.0f, 500.0f, 0.2f);
+        checkAt("dAPF1", 0.5f, 18.1f, 0.5f);
+        checkAt("dAPF2", 0.5f, 18.1f, 0.5f);
+
+        // TANK TONE (vIIR): 2-decade log Hz (180 Hz..18 kHz), Hall default ~4.87 kHz, u=1.0 = OFF
+        h.setNorm("vIIR", 0.0f);
+        const auto vtMin = h.byId.at("vIIR")->getCurrentValueAsText();
+        h.setNorm("vIIR", 1.0f);
+        const auto vtMax = h.byId.at("vIIR")->getCurrentValueAsText();
+        h.setNorm("vIIR", 0.5f); // 1.80 kHz -> alpha = 1 - exp(-2*pi*1800/22050) = 0.4012
+        checkAt("vIIR", 0.5f, 0.4012f, 0.005f);
+        if (vtMin != "180 Hz" || vtMax != "OFF")
+        {
+            fail("vIIR Hz display mismatch: min=" + vtMin.toStdString() + " max=" + vtMax.toStdString());
+            calOk = false;
+        }
+
+        // Console piecewise-linear dB taper: -inf (0%), -40 (15%), -20 (35%), -10 (55%), 0 dB (75%), +12 (100%)
+        for (const char* gId : { "in_l", "in_r", "out_l", "out_r", "out_gain" })
+        {
+            checkDefNorm(gId, 0.75f, 0.002f);
+            checkAt(gId, 0.00f, -60.0f, 0.1f);
+            checkAt(gId, 0.15f, -40.0f, 0.2f);
+            checkAt(gId, 0.35f, -20.0f, 0.2f);
+            checkAt(gId, 0.55f, -10.0f, 0.2f);
+            checkAt(gId, 0.75f,   0.0f, 0.1f);
+            checkAt(gId, 1.00f, +12.0f, 0.1f);
+            h.setNorm(gId, 0.0f);
+            const auto tMute = h.byId.at(gId)->getCurrentValueAsText();
+            h.setNorm(gId, 0.75f);
+            const auto tUnity = h.byId.at(gId)->getCurrentValueAsText();
+            if (tMute != "-inf dB" || tUnity != "0.0 dB")
+            {
+                fail(std::string("Console dB text mismatch on ") + gId + ": "
+                     + tMute.toStdString() + " / " + tUnity.toStdString());
+                calOk = false;
+            }
+        }
+
+        // vx_pitch extremes have zero dead zone
         auto* pPitch = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("vx_pitch"));
         if (!pPitch || pPitch->getCurrentValueAsText() != "0.0 st"
             || std::abs(pPitch->convertFrom0to1(0.0f) - (-24.0f)) > 0.02f
@@ -2265,8 +2310,33 @@ void suite12_all55ParamsAndCalibration()
             calOk = false;
         }
 
+        // IEC 60268-17 VU calibration: -18 dBFS RMS sine lands on 0 VU (needle = 10^(-3/20) = 0.7079)
+        {
+            Host hv;
+            hv.configure(48000.0, 512, 2);
+            hv.setDefaults();
+            hv.setNorm("mix", 0.0f);
+            const float amp = static_cast<float>(std::pow(10.0, -18.0 / 20.0) * std::sqrt(2.0));
+            for (int b = 0; b < 60; ++b)
+            {
+                juce::AudioBuffer<float> buf(2, 512);
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float s = amp * std::sin(2.0f * 3.14159265f * 1000.0f * static_cast<float>(b * 512 + i) / 48000.0f);
+                    buf.setSample(0, i, s); buf.setSample(1, i, s);
+                }
+                hv.proc.processBlock(buf, midi);
+            }
+            const float vu0 = hv.proc.getVuLevel();
+            if (std::abs(vu0 - 0.7079f) > 0.025f)
+            {
+                fail("VU -18 dBFS = 0 VU calibration off: got " + std::to_string(vu0) + " expected ~0.708");
+                calOk = false;
+            }
+        }
+
         if (calOk)
-            pass("Knob calibration OK (unity/neutral at 12 o'clock, perceptual midpoints, vx_pitch dead-zone gone)");
+            pass("Industry-standard calibration OK (ISO-266 log Hz/ms/size, console dB 0@75%, vIIR Hz, 0 VU=-18 dBFS)");
     }
 
     // 3) All 10 hardware presets reachability across every preset-loaded reverb register
@@ -2435,12 +2505,12 @@ void suite12_all55ParamsAndCalibration()
             { "rev_diffusion", 0.0f, 1.0f, wetHall },
             { "rev_mod_rate",  0.0f, 1.0f, [](Host& h) { h.setNorm("mix", 1.0f); h.setNorm("rev_mod_depth", 1.0f); } },
             { "rev_mod_depth", 0.0f, 1.0f, [](Host& h) { h.setNorm("mix", 1.0f); h.setNorm("rev_mod_rate", 0.9f); } },
-            { "in_l",          0.0f, 0.5f, dryOnly },
-            { "in_r",          0.0f, 0.5f, dryOnly },
-            { "out_l",         0.0f, 0.5f, dryOnly },
-            { "out_r",         0.0f, 0.5f, dryOnly },
+            { "in_l",          0.0f, 0.75f, dryOnly },
+            { "in_r",          0.0f, 0.75f, dryOnly },
+            { "out_l",         0.0f, 0.75f, dryOnly },
+            { "out_r",         0.0f, 0.75f, dryOnly },
             { "mix",           0.0f, 1.0f, [](Host&) {} },
-            { "out_gain",      0.0f, 0.5f, dryOnly },
+            { "out_gain",      0.0f, 0.75f, dryOnly },
             { "mono_tv",       0.0f, 1.0f, dryOnly, false, false, true },
         };
 
@@ -2661,9 +2731,9 @@ void suite13_trapsHostileLifecycleAndDeepFuzz(int fuzzRounds)
             h.setBool("adpcm_on", true);
             h.setInt("adpcm_shift", 13);
             h.setNorm("adpcm_clamp", cn);
-            h.setFloat("in_l", 4.0f); h.setFloat("in_r", 4.0f);
-            h.setFloat("out_l", 4.0f); h.setFloat("out_r", 4.0f);
-            h.setFloat("out_gain", 2.0f);
+            h.setFloat("in_l", 12.0f); h.setFloat("in_r", 12.0f);
+            h.setFloat("out_l", 12.0f); h.setFloat("out_r", 12.0f);
+            h.setFloat("out_gain", 12.0f);
             h.setNorm("mix", 0.5f);
             h.setNorm("rev_decay", 1.0f);
             h.setNorm("rev_width", 1.0f);
@@ -2696,7 +2766,7 @@ void suite13_trapsHostileLifecycleAndDeepFuzz(int fuzzRounds)
             }
         }
         if (invOk)
-            pass("CLAMP invariant holds under worst-case +30 dB hot downstream (OFF..-36 dB)");
+            pass("CLAMP invariant holds under worst-case +36 dB hot downstream (OFF..-36 dB)");
     }
 
     // 3) Hostile audio inputs (NaN, +/-Inf, +/-1e6, subnormals) & clean recovery (float + double)
