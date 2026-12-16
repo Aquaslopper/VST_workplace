@@ -65,19 +65,19 @@ public:
         revPreset = 0,
 
         // ADPCM & Pitch
-        adpcmOn, adpcmAmt, adpcmShift, adpcmFilter,
+        adpcmOn, adpcmAmt, adpcmShift, adpcmClamp,
         vxPitch, gaussOn, pmonAmt, pmonGlitch,
 
-        // Noise Generator
+        // SPU 16-bit LFSR Noise
         noiseShift, noiseStep, noiseMix, noiseFollow, noiseToRev, noiseExt,
 
         // Envelope & Sweep
         envOn, envExp, envHold, envAtk, envDec, envSus, envRel, sweepAmt,
 
-        // Reverb Core (the 21 raw RAM-offset registers stay internal, selected by revPreset)
-        revClock, revBits, revFreeze, revIirBug, revWrapGlitch,
+        // Reverb Core (21 RAM-offset regs + 4 comb gains + 4 tank trims stay internal per preset)
+        revClock, revBits, revFreeze, revWrapGlitch,
         reg_vIIR, reg_vWALL, revXfeed,
-        reg_vCOMB1, reg_vCOMB2, reg_vCOMB3, reg_vCOMB4,
+        combTime1, combTime2, combTime3, combTime4,
         reg_vAPF1, reg_vAPF2, reg_dAPF1, reg_dAPF2,
         revSkew,
 
@@ -85,8 +85,8 @@ public:
         revPreDelay, revSize, revDecay, revLowCut, revDamping,
         revWidth, revDiffusion, revModRate, revModDepth,
 
-        // I/O & Output
-        reg_vLIN, reg_vRIN, reg_vLOUT, reg_vROUT,
+        // I/O & Output (true DAW stereo in/out, independent of presets)
+        inGainL, inGainR, outGainL, outGainR,
         mix, outGain, monoTv,
 
         numParams
@@ -98,6 +98,7 @@ private:
     static constexpr double kSpuRate = 44100.0;
     static constexpr double kRevRateBase = 22050.0;
     static constexpr size_t kMaxReverbBufLen = 1048576;
+    static constexpr size_t kMaxCombBufLen = 262144;
     static constexpr size_t kMaxApfBufLen = 131072;
     static constexpr size_t kPitchBufLen = 8192;
 
@@ -204,16 +205,15 @@ private:
     template <typename T>
     void render(juce::AudioBuffer<T>& buffer);
 
-    double stepAdpcm(AdpcmChannel& ch, double inSample, double amt, int shiftSel, int filterSel) noexcept;
+    double stepAdpcm(AdpcmChannel& ch, double inSample, double amt, int shiftSel) noexcept;
     double stepNoise44k(int shift, int stepVal) noexcept;
     void stepReverbTick(double inL, double inR,
                         int presetIdx, int clockMode, int bitMode,
                         double sizeScale, double decayMacro, double xfeed, double skew,
-                        bool iirBug, bool wrapGlitch,
+                        bool wrapGlitch,
                         double revRate,
                         double dApf1F, double dApf2F,
-                        int32_t dApf1Raw, int32_t dApf2Raw,
-                        int32_t vIirRaw, int32_t vWallRaw,
+                        const std::array<double, 4>& combMs,
                         const std::array<double, 12>& vols,
                         double& outL, double& outR) noexcept;
     void clearReverbBuffersNow() noexcept;
@@ -228,7 +228,7 @@ private:
     juce::AudioParameterBool* pAdpcmOn = nullptr;
     juce::AudioParameterFloat* pAdpcmAmt = nullptr;
     juce::AudioParameterInt* pAdpcmShift = nullptr;
-    juce::AudioParameterChoice* pAdpcmFilter = nullptr;
+    juce::AudioParameterFloat* pAdpcmClamp = nullptr;
     juce::AudioParameterInt* pVxPitch = nullptr;
     juce::AudioParameterBool* pGaussOn = nullptr;
     juce::AudioParameterFloat* pPmonAmt = nullptr;
@@ -253,7 +253,6 @@ private:
     juce::AudioParameterChoice* pRevClock = nullptr;
     juce::AudioParameterChoice* pRevBits = nullptr;
     juce::AudioParameterBool* pRevFreeze = nullptr;
-    juce::AudioParameterBool* pRevIirBug = nullptr;
     juce::AudioParameterBool* pRevWrapGlitch = nullptr;
     juce::AudioParameterFloat* pRevXfeed = nullptr;
     juce::AudioParameterFloat* pRevSkew = nullptr;
@@ -271,24 +270,24 @@ private:
     juce::AudioParameterFloat* pRevModRate = nullptr;
     juce::AudioParameterFloat* pRevModDepth = nullptr;
 
-    // 14 visible reverb register controls (21 RAM-offset registers remain internal per preset).
-    juce::AudioParameterInt* pVLOut = nullptr;
-    juce::AudioParameterInt* pVROut = nullptr;
-    juce::AudioParameterInt* pDApf1 = nullptr;
-    juce::AudioParameterInt* pDApf2 = nullptr;
-    juce::AudioParameterInt* pVIir = nullptr;
-    std::array<juce::AudioParameterInt*, 4> pVComb {};
-    juce::AudioParameterInt* pVWall = nullptr;
-    juce::AudioParameterInt* pVApf1 = nullptr;
-    juce::AudioParameterInt* pVApf2 = nullptr;
-    juce::AudioParameterInt* pVLIn = nullptr;
-    juce::AudioParameterInt* pVRIn = nullptr;
+    // Visible reverb core controls (loaded from presets) + true DAW stereo I/O (preset-independent).
+    juce::AudioParameterFloat* pInL = nullptr;
+    juce::AudioParameterFloat* pInR = nullptr;
+    juce::AudioParameterFloat* pOutL = nullptr;
+    juce::AudioParameterFloat* pOutR = nullptr;
+    juce::AudioParameterFloat* pVIir = nullptr;
+    juce::AudioParameterFloat* pVWall = nullptr;
+    std::array<juce::AudioParameterFloat*, 4> pCombTime {};
+    juce::AudioParameterFloat* pVApf1 = nullptr;
+    juce::AudioParameterFloat* pVApf2 = nullptr;
+    juce::AudioParameterFloat* pDApf1 = nullptr;
+    juce::AudioParameterFloat* pDApf2 = nullptr;
 
     // Sample-rate & precomputed coefficients
     double currentSampleRate = 44100.0;
     std::array<double, 3> aaCoefs {};
     std::array<double, 3> wrapLpCoefs {};
-    std::array<double, 3> iirBugLpCoefs {};
+    std::array<double, 3> wrapLimRelCoefs {};
     double regCoef = 0.0;
     double apfCoef = 0.0;
     double sizeCoef = 0.0;
@@ -314,6 +313,8 @@ private:
 
     // Runtime DSP buffers & state
     std::vector<double> revBuf;
+    std::array<std::vector<double>, 4> combBuf;
+    size_t combPos = 0;
     std::array<std::vector<double>, 4> apfBuf;
     size_t apfPos = 0;
     size_t revActiveLen = 22256;
@@ -323,6 +324,7 @@ private:
     double revCurOutL = 0.0, revCurOutR = 0.0;
     double aaLpL = 0.0, aaLpR = 0.0;
     double wrapLpL = 0.0, wrapLpR = 0.0;
+    double wrapLimEnv = 0.0;
     double dcX1L = 0.0, dcY1L = 0.0;
     double dcX1R = 0.0, dcY1R = 0.0;
     double lenDipPhase = 1.0;
@@ -360,9 +362,14 @@ private:
 
     // Smoothing & click-free transition state
     bool smoothInit = false;
+    double smInL = 1.0;
+    double smInR = 1.0;
+    double smOutL = 1.0;
+    double smOutR = 1.0;
     double smMix = 0.38;
     double smOutGain = 1.0;
     double smAdpcmAmt = 0.0;
+    double smAdpcmClamp = 0.0;
     double smNoiseMix = 0.0;
     double smPmonAmt = 0.0;
     double smPreDelayMs = 0.0;
@@ -385,6 +392,13 @@ private:
     // Order: vLOUT, vROUT, vIIR, vCOMB1..4, vWALL, vAPF1, vAPF2, vLIN, vRIN
     std::array<double, 12> smRegsVol {};
 
+    double cachedClampAmt = -1.0;
+    double clampThreshDb = 0.0;
+    double clampKneeDb = 0.0;
+    double clampThreshLin = 1.0;
+    double clampKneeStartLin = 1.0;
+    double clampKneeEndLin = 1.0;
+
     int clearState = 0; // 0=idle, 1=fade out, 2=hold zero, 3=fade in
     double clearPhase = 1.0;
     double clearGain = 1.0;
@@ -401,7 +415,6 @@ private:
     bool modeClearTank = false;
     int apClockMode = 0;
     int apBitMode = 0;
-    bool apIirBug = false;
     bool apWrapGlitch = false;
     bool apGauss = true;
     bool apPmonGlitch = false;
@@ -410,6 +423,11 @@ private:
     std::array<double, 2> tgtDapf { 0x01A5, 0x0139 };
     std::array<double, 2> apfXfadePos { 0.0, 0.0 };
     std::array<bool, 2> apfXfadeActive { false, false };
+
+    std::array<double, 4> curComb { 45.0, 185.4, 92.2, 174.1 };
+    std::array<double, 4> tgtComb { 45.0, 185.4, 92.2, 174.1 };
+    std::array<double, 4> combXfadePos { 0.0, 0.0, 0.0, 0.0 };
+    std::array<bool, 4> combXfadeActive { false, false, false, false };
 
     uint32_t fpdL = 0x783ad71bu;
     uint32_t fpdR = 0xb67026d3u;

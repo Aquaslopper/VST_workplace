@@ -69,6 +69,16 @@ struct Host
         it->second->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, v));
     }
 
+    void setFloat(const std::string& id, float val)
+    {
+        auto it = byId.find(id);
+        if (it == byId.end()) { fail("missing param: " + id); return; }
+        if (auto* pf = dynamic_cast<juce::AudioParameterFloat*>(it->second))
+            pf->setValueNotifyingHost(pf->convertTo0to1(juce::jlimit(pf->range.start, pf->range.end, val)));
+        else
+            fail("not a float param: " + id);
+    }
+
     void setInt(const std::string& id, int val)
     {
         auto it = byId.find(id);
@@ -216,9 +226,10 @@ void suite2_paramsAndState()
     {
         h.proc.loadHardwarePreset(i);
         const auto& pr = psxspu::kReverbPresets[static_cast<size_t>(i)];
-        const auto* piViir = dynamic_cast<juce::AudioParameterInt*>(h.byId.at("vIIR"));
-        const int expectedViir = static_cast<int>(psxspu::regSigned(pr.regs[psxspu::R_vIIR]));
-        if (h.proc.getActivePreset() != i || !piViir || piViir->get() != expectedViir)
+        const auto* pfViir = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("vIIR"));
+        const float expectedViir = juce::jlimit(0.05f, 1.0f,
+            static_cast<float>(psxspu::regSigned(pr.regs[psxspu::R_vIIR])) / 32768.0f);
+        if (h.proc.getActivePreset() != i || !pfViir || std::abs(pfViir->get() - expectedViir) > 0.005f)
         {
             fail("loadHardwarePreset mismatch at " + std::to_string(i));
             allDetected = false;
@@ -227,29 +238,36 @@ void suite2_paramsAndState()
     if (allDetected)
         pass("All 10 hardware presets load & update active preset + visible reverb regs");
 
-    // Verify the 21 raw RAM-offset registers remain internal and are NOT exposed as DAW params
+    // Verify internal RAM offsets, comb tap gains, tank trims, and removed controls stay unexposed
     const char* hiddenRegs[] {
         "mBASE", "mLSAME", "mRSAME", "mLCOMB1", "mRCOMB1", "mLCOMB2", "mRCOMB2",
         "dLSAME", "dRSAME", "mLDIFF", "mRDIFF", "mLCOMB3", "mRCOMB3", "mLCOMB4", "mRCOMB4",
-        "dLDIFF", "dRDIFF", "mLAPF1", "mRAPF1", "mLAPF2", "mRAPF2"
+        "dLDIFF", "dRDIFF", "mLAPF1", "mRAPF1", "mLAPF2", "mRAPF2",
+        "vCOMB1", "vCOMB2", "vCOMB3", "vCOMB4", "vLIN", "vRIN", "vLOUT", "vROUT",
+        "adpcm_filter", "rev_iir_bug"
     };
     bool anyExposed = false;
     for (const char* name : hiddenRegs)
     {
         if (h.byId.count(name) != 0)
         {
-            fail(std::string("Hidden RAM offset register exposed: ") + name);
+            fail(std::string("Hidden/removed register exposed: ") + name);
             anyExposed = true;
         }
     }
-    if (!anyExposed && h.proc.getParameterTree().getSubgroups(false).size() == 7)
-        pass("All 21 raw RAM-offset registers remain unexposed; 56 params organized in 7 groups");
+    if (!anyExposed && h.proc.getParameters().size() == 55
+        && h.proc.getParameterTree().getSubgroups(false).size() == 7)
+        pass("Internal/removed params stay unexposed; 55 params organized in 7 groups");
     else
-        fail("Hidden register exposure or parameter group count mismatch");
+        fail("Hidden register exposure or parameter count/group mismatch");
 
     // Mutate preset + visible regs and round-trip state blob (simulating PresetBar save/load)
     h.proc.loadHardwarePreset(6); // Space Echo
-    h.setInt("vIIR", -12345);
+    h.setFloat("vIIR", 0.32f);
+    h.setFloat("comb_time1", 123.0f);
+    h.setNorm("adpcm_clamp", 0.65f);
+    h.setFloat("in_l", 0.5f);
+    h.setFloat("out_r", 2.0f);
     h.setNorm("mix", 0.77f);
     h.setBool("rev_freeze", true);
     h.setInt("noise_step", 13);
@@ -262,7 +280,11 @@ void suite2_paramsAndState()
     h2.setDefaults();
     h2.proc.setStateInformation(blob.getData(), static_cast<int>(blob.getSize()));
 
-    if (h2.byId["vIIR"]->getValue() == h.byId["vIIR"]->getValue()
+    if (std::abs(h2.byId["vIIR"]->getValue() - h.byId["vIIR"]->getValue()) < 1e-4f
+        && std::abs(h2.byId["comb_time1"]->getValue() - h.byId["comb_time1"]->getValue()) < 1e-4f
+        && std::abs(h2.byId["adpcm_clamp"]->getValue() - h.byId["adpcm_clamp"]->getValue()) < 1e-4f
+        && std::abs(h2.byId["in_l"]->getValue() - h.byId["in_l"]->getValue()) < 1e-4f
+        && std::abs(h2.byId["out_r"]->getValue() - h.byId["out_r"]->getValue()) < 1e-4f
         && std::abs(h2.byId["mix"]->getValue() - h.byId["mix"]->getValue()) < 1e-4f
         && h2.byId["rev_freeze"]->getValue() > 0.5f
         && h2.byId["noise_step"]->getValue() == h.byId["noise_step"]->getValue()
@@ -410,8 +432,8 @@ void suite4_blocksAndFuzz()
     h.setBool("env_hold", true);
     h.setNorm("sweep_amt", 0.9f);
     h.setNorm("mix", 0.5f);
-    h.setBool("rev_iir_bug", true);
-    h.setInt("vIIR", -32768);
+    h.setFloat("vIIR", 0.05f);
+    h.setNorm("adpcm_clamp", 0.8f);
     h.setBool("rev_wrap_glitch", true);
     h.setNorm("rev_size", 1.0f);
     h.setBool("mono_tv", true);
@@ -445,17 +467,16 @@ void suite4_blocksAndFuzz()
     for (int presetIdx : { 1, 7, 9 })
     {
         h.proc.loadHardwarePreset(presetIdx);
-        h.setInt("dAPF1", 0x0FFF);
-        h.setInt("dAPF2", 0x0FFF);
-        h.setInt("vWALL", -32768);
-        h.setInt("vIIR", -32768);
-        h.setInt("vCOMB1", 32767);
-        h.setInt("vCOMB2", -32768);
-        h.setInt("vAPF1", 32767);
-        h.setInt("vAPF2", -32768);
+        h.setFloat("dAPF1", 200.0f);
+        h.setFloat("dAPF2", 200.0f);
+        h.setFloat("vWALL", -0.88f);
+        h.setFloat("vIIR", 0.05f);
+        h.setFloat("comb_time1", 800.0f);
+        h.setFloat("comb_time2", 0.5f);
+        h.setFloat("vAPF1", 0.84f);
+        h.setFloat("vAPF2", -0.84f);
         h.setNorm("rev_size", 1.0f);
         h.setChoice("rev_bits", 2, 3);
-        h.setBool("rev_iir_bug", true);
         h.setBool("rev_wrap_glitch", true);
         h.setNorm("mix", 1.0f);
         juce::AudioBuffer<float> buf;
@@ -612,7 +633,7 @@ void suite6_flStudioFixes()
         h.setBool("gauss_on", false);
         h.setBool("adpcm_on", on);
         if (shiftIdx >= 0) h.setInt("adpcm_shift", shiftIdx);
-        if (filterIdx >= 0) h.setChoice("adpcm_filter", filterIdx, 6);
+        (void)filterIdx;
         double so = 0.0, sd = 0.0;
         int cnt = 0;
         for (int b = 0; b < 40; ++b)
@@ -725,58 +746,45 @@ void suite6_flStudioFixes()
         fail("ADSR transient retrigger weak (pre=" + std::to_string(preRetrig)
              + ", post=" + std::to_string(postRetrig) + ")");
 
-    // 3) Individual vCOMB1..4 verification + all zero = silence
-    auto hallNoiseRms = [&](const std::string& zeroId) -> double
+    // 3) Individual C1..C4 TIME taps move independently without muting
+    auto hallTapBuf = [&](const std::string& id, float msVal) -> std::vector<float>
     {
         h.configure(48000.0, 256, 2);
         h.setDefaults();
         h.setNorm("mix", 1.0f);
-        if (zeroId == "ALL") { h.setInt("vCOMB1", 0); h.setInt("vCOMB2", 0); h.setInt("vCOMB3", 0); h.setInt("vCOMB4", 0); }
-        else if (!zeroId.empty()) h.setInt(zeroId, 0);
-        uint32_t seed = 0xCAFEBABEu;
-        double sum = 0.0;
-        int cnt = 0;
-        for (int b = 0; b < 220; ++b)
+        if (!id.empty()) h.setFloat(id, msVal);
+        std::vector<float> out;
+        for (int b = 0; b < 80; ++b)
         {
-            juce::AudioBuffer<float> buf(2, 256);
-            for (int i = 0; i < 256; ++i)
-            {
-                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
-                const float s = (static_cast<float>(static_cast<int32_t>(seed)) / 2147483648.0f) * 0.25f;
-                buf.setSample(0, i, s);
-                buf.setSample(1, i, s);
-            }
+            juce::AudioBuffer<float> buf(2, 256); buf.clear();
+            if (b == 0) { buf.setSample(0, 0, 0.8f); buf.setSample(1, 0, 0.8f); }
             h.proc.processBlock(buf, midi);
-            if (b >= 140)
-            {
-                for (int i = 0; i < 256; ++i)
-                {
-                    const double y = buf.getSample(0, i);
-                    sum += y * y;
-                    ++cnt;
-                }
-            }
+            for (int i = 0; i < 256; ++i) out.push_back(buf.getSample(0, i));
         }
-        return std::sqrt(sum / cnt);
+        return out;
     };
-    const double hallBase = hallNoiseRms("");
-    const double c1 = hallNoiseRms("vCOMB1");
-    const double c2 = hallNoiseRms("vCOMB2");
-    const double c3 = hallNoiseRms("vCOMB3");
-    const double c4 = hallNoiseRms("vCOMB4");
-    const double cAll = hallNoiseRms("ALL");
-    if (c1 < hallBase && c2 < hallBase && c3 < hallBase && c4 < hallBase && cAll < 1e-6)
-        pass("All 4 vCOMB taps contribute independently and mute cleanly when all zeroed (base="
-             + std::to_string(hallBase) + ", all0=" + std::to_string(cAll) + ")");
+    auto vecDiff = [](const std::vector<float>& a, const std::vector<float>& b)
+    {
+        double s = 0.0;
+        for (size_t i = 0; i < a.size(); ++i) { const double d = a[i] - b[i]; s += d * d; }
+        return std::sqrt(s / static_cast<double>(a.size()));
+    };
+    const auto baseTap = hallTapBuf("", 0.0f);
+    const double d1 = vecDiff(baseTap, hallTapBuf("comb_time1", 120.0f));
+    const double d2 = vecDiff(baseTap, hallTapBuf("comb_time2", 80.0f));
+    const double d3 = vecDiff(baseTap, hallTapBuf("comb_time3", 200.0f));
+    const double d4 = vecDiff(baseTap, hallTapBuf("comb_time4", 60.0f));
+    if (d1 > 1e-4 && d2 > 1e-4 && d3 > 1e-4 && d4 > 1e-4)
+        pass("All 4 C1..C4 TIME knobs shift reflections independently (diffs="
+             + std::to_string(d1) + ", " + std::to_string(d2) + ", " + std::to_string(d3) + ", " + std::to_string(d4) + ")");
     else
-        fail("vCOMB tap check failed");
+        fail("C1..C4 TIME tap check failed");
 
-    // 4) DC blocker stops vIIR=-32768 (bug off) from pinning DC offset
+    // 4) DC blocker keeps output near zero at minimum TANK TONE (5%)
     h.configure(48000.0, 256, 2);
     h.setDefaults();
     h.setNorm("mix", 1.0f);
-    h.setInt("vIIR", -32768);
-    h.setBool("rev_iir_bug", false);
+    h.setFloat("vIIR", 0.05f);
     double dcSum = 0.0; int dcCnt = 0;
     for (int b = 0; b < 350; ++b)
     {
@@ -868,18 +876,18 @@ void suite7_apfSafetyAndSmoothSwitching()
     Host h;
     juce::MidiBuffer midi;
 
-    // 1) Sweep dangerous dAPF1/dAPF2 + vAPF1/vAPF2 combos including the exact Hall dAPF1=0x0350 killer case!
-    struct Case { const char* label; int preset; int d1; int d2; int v1; int v2; int bits; bool extremeLongEcho; };
+    // 1) Sweep dAPF1/dAPF2 + vAPF1/vAPF2 combos including Hall 153.8 ms (0x0350) & max 200 ms / +-84%
+    struct Case { const char* label; int preset; float d1; float d2; float v1; float v2; int bits; bool extremeLongEcho; };
     const Case cases[] = {
-        { "Hall dAPF1=0x0350 (old loop!)",  4, 0x0350, 0x0139,  0x6000,  0x5C00, 0, false },
-        { "Hall dAPF1=0x034C (exact hit!)", 4, 0x034C, 0x0139,  0x6000,  0x5C00, 2, false },
-        { "Hall dAPF1=0x0FFF vAPF1=+32767", 4, 0x0FFF, 0x0139,  32767,   0x5C00, 0, true  },
-        { "Hall dAPF2=0x0FFF vAPF2=-32768", 4, 0x01A5, 0x0FFF,  0x6000, -32768,  0, true  },
-        { "Hall max APF in FLOAT",          4, 0x0FFF, 0x0FFF, -32768,   32767,  2, true  },
-        { "Hall dAPF1=0 dAPF2=0 (bypass)",  4, 0x0000, 0x0000,  32767,  -32768,  0, false },
-        { "Room max APF",                   0, 0x0FFF, 0x0FFF,  32767,  -32768,  0, true  },
-        { "Studio Small max APF",           1, 0x0FFF, 0x0FFF,  32767,  -32768,  0, true  },
-        { "Space Echo max APF",             6, 0x0FFF, 0x0FFF,  32767,   32767,  2, true  },
+        { "Hall dAPF1=153.8ms (0x0350)",  4, 153.8f,  56.8f,  0.75f,  0.72f, 0, false },
+        { "Hall dAPF1=153.1ms (0x034C)",  4, 153.1f,  56.8f,  0.75f,  0.72f, 2, false },
+        { "Hall dAPF1=200ms vAPF1=+84%",  4, 200.0f,  56.8f,  0.84f,  0.72f, 0, true  },
+        { "Hall dAPF2=200ms vAPF2=-84%",  4,  76.4f, 200.0f,  0.75f, -0.84f, 0, true  },
+        { "Hall max APF in FLOAT",        4, 200.0f, 200.0f, -0.84f,  0.84f, 2, true  },
+        { "Hall dAPF1=0 dAPF2=0 (bypass)",4,   0.0f,   0.0f,  0.84f, -0.84f, 0, false },
+        { "Room max APF",                 0, 200.0f, 200.0f,  0.84f, -0.84f, 0, true  },
+        { "Studio Small max APF",         1, 200.0f, 200.0f,  0.84f, -0.84f, 0, true  },
+        { "Space Echo max APF",           6, 200.0f, 200.0f,  0.84f,  0.84f, 2, true  },
     };
 
     bool apfOk = true;
@@ -890,10 +898,10 @@ void suite7_apfSafetyAndSmoothSwitching()
         h.proc.loadHardwarePreset(c.preset);
         h.setNorm("mix", 1.0f);
         h.setChoice("rev_bits", c.bits, 3);
-        h.setInt("dAPF1", c.d1);
-        h.setInt("dAPF2", c.d2);
-        h.setInt("vAPF1", c.v1);
-        h.setInt("vAPF2", c.v2);
+        h.setFloat("dAPF1", c.d1);
+        h.setFloat("dAPF2", c.d2);
+        h.setFloat("vAPF1", c.v1);
+        h.setFloat("vAPF2", c.v2);
 
         const int secs = c.extremeLongEcho ? 20 : 6;
         const int total = 48000 * secs / 256;
@@ -957,7 +965,7 @@ void suite7_apfSafetyAndSmoothSwitching()
         h.proc.loadHardwarePreset(4);
         h.setNorm("mix", 1.0f);
         h.setBool("rev_wrap_glitch", true);
-        h.setInt("dAPF1", 0x0350);
+        h.setFloat("dAPF1", 153.8f);
         double latePk = 0.0;
         for (int b = 0; b < 48000 * 3 / 256; ++b)
         {
@@ -1023,10 +1031,10 @@ void suite7_apfSafetyAndSmoothSwitching()
         return { maxJump, maxAccel };
     };
 
-    const auto jDapf   = measureSwitchJump("dAPF1 1A5 -> 800",        [&] { h.setInt("dAPF1", 0x0800); });
-    const auto jVapf   = measureSwitchJump("vAPF1 6000 -> -6000",     [&] { h.setInt("vAPF1", -0x6000); });
-    const auto jComb   = measureSwitchJump("vCOMB1 5000 -> 0",        [&] { h.setInt("vCOMB1", 0); });
-    const auto jLout   = measureSwitchJump("vLOUT 6000 -> 0",         [&] { h.setInt("vLOUT", 0); });
+    const auto jDapf   = measureSwitchJump("dAPF1 76 -> 180 ms",      [&] { h.setFloat("dAPF1", 180.0f); });
+    const auto jVapf   = measureSwitchJump("vAPF1 +75% -> -75%",      [&] { h.setFloat("vAPF1", -0.75f); });
+    const auto jComb   = measureSwitchJump("comb_time1 45 -> 120 ms", [&] { h.setFloat("comb_time1", 120.0f); });
+    const auto jLout   = measureSwitchJump("out_l 0 dB -> -inf dB",   [&] { h.setFloat("out_l", 0.0f); });
     const auto jPreset = measureSwitchJump("Preset Hall->Space Echo", [&] { h.proc.loadHardwarePreset(6); });
     const auto jRoom   = measureSwitchJump("Preset Hall->Room",       [&] { h.proc.loadHardwarePreset(0); });
     const auto jClock  = measureSwitchJump("rev_clock 22k -> FULL",   [&] { h.setChoice("rev_clock", 2, 3); });
@@ -1129,7 +1137,7 @@ void suite8_hearingSafetyAndControls()
         h.setNorm("rev_decay", 1.0f);
         h.setNorm("out_gain", 1.0f);
         h.setBool("rev_wrap_glitch", true);
-        h.setInt("dAPF1", 0x0350);
+        h.setFloat("dAPF1", 153.8f);
         double stressPk = 0.0;
         for (int b = 0; b < 48000 * 2 / 256; ++b)
         {
@@ -1409,35 +1417,38 @@ void suite9_round3BugFixes()
             fail("WRAP+SKEW sweep spike preset=" + std::to_string(worstP) + " pk=" + std::to_string(worstPk) + " maxJ=" + std::to_string(worstJ));
     }
 
-    // 3) vIIR BUG + vIIR=-8000h tamed (no 0.32 Nyquist scream)
+    // 3) TANK TONE (vIIR) stays strictly positive (5%..100%), darker at 5%, never mutes at 50%
     {
-        Host h; h.configure(48000.0, 256, 2);
-        h.proc.loadHardwarePreset(4);
-        h.setNorm("mix", 1.0f);
-        h.setBool("rev_iir_bug", true);
-        h.setInt("vIIR", -32768);
-        double maxPk = 0.0, maxJ = 0.0, prev = 0.0;
-        for (int b = 0; b < 160; ++b)
+        auto measureViir = [&](float v) -> double
         {
-            juce::AudioBuffer<float> buf(2, 256);
-            for (int i = 0; i < 256; ++i)
+            Host h; h.configure(48000.0, 256, 2);
+            h.proc.loadHardwarePreset(4);
+            h.setNorm("mix", 1.0f);
+            h.setFloat("vIIR", v);
+            double s = 0.0; int n = 0;
+            for (int b = 0; b < 140; ++b)
             {
-                const float s = (b < 80) ? 0.35f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f) : 0.0f;
-                buf.setSample(0, i, s); buf.setSample(1, i, s);
+                juce::AudioBuffer<float> buf(2, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float x = (b < 80) ? 0.35f * std::sin(2.0f * 3.14159265f * 3500.0f * static_cast<float>(b * 256 + i) / 48000.0f) : 0.0f;
+                    buf.setSample(0, i, x); buf.setSample(1, i, x);
+                }
+                h.proc.processBlock(buf, midi);
+                if (b >= 30 && b < 80)
+                    for (int i = 0; i < 256; ++i) { const double y = buf.getSample(0, i); s += y * y; ++n; }
             }
-            h.proc.processBlock(buf, midi);
-            for (int i = 0; i < 256; ++i)
-            {
-                const double y = buf.getSample(0, i);
-                maxPk = std::max(maxPk, std::abs(y));
-                maxJ = std::max(maxJ, std::abs(y - prev));
-                prev = y;
-            }
-        }
-        if (maxPk <= 0.35 && maxJ <= 0.08)
-            pass("vIIR BUG + -8000h tamed safely (pk=" + std::to_string(maxPk) + ", maxJ=" + std::to_string(maxJ) + ")");
+            return std::sqrt(s / n);
+        };
+        const double r05 = measureViir(0.05f);
+        const double r50 = measureViir(0.50f);
+        const double r100 = measureViir(1.00f);
+        if (r05 > 1e-4 && r50 > r05 && r100 > r50)
+            pass("TANK TONE (vIIR) monotonic & never dead-mutes (5%=" + std::to_string(r05)
+                 + ", 50%=" + std::to_string(r50) + ", 100%=" + std::to_string(r100) + ")");
         else
-            fail("vIIR BUG still harsh (pk=" + std::to_string(maxPk) + ", maxJ=" + std::to_string(maxJ) + ")");
+            fail("TANK TONE monotonicity failed (5%=" + std::to_string(r05)
+                 + ", 50%=" + std::to_string(r50) + ", 100%=" + std::to_string(r100) + ")");
     }
 
     // 4) Delay rev_size abrupt shrink de-clicked & rev_bits rapid automation stays alive
@@ -1552,28 +1563,25 @@ void suite9_round3BugFixes()
             fail("CLR RAM failed to flush live signal (minRms=" + std::to_string(minMidRms) + ")");
     }
 
-    // 8) dAPF1/2 & vAPF1/2 headroom above Hall 0.75 (0.88 cap!) & DSP unit formatting
+    // 8) dAPF1/2 & vAPF1/2 active headroom (75% vs 84% max) & DSP unit formatting
     {
         Host h; h.configure(48000.0, 256, 2);
         h.proc.loadHardwarePreset(4);
         h.setNorm("mix", 1.0f);
-        auto runVapf = [&](int v) -> double
+        h.setFloat("vAPF1", 0.75f); h.setFloat("vAPF2", 0.75f);
+        double s75 = 0.0; int n75 = 0;
+        for (int b = 0; b < 240; ++b)
         {
-            h.setInt("vAPF1", v); h.setInt("vAPF2", v);
-            double s = 0.0; int n = 0;
-            for (int b = 0; b < 240; ++b)
-            {
-                juce::AudioBuffer<float> buf(2, 256); buf.clear();
-                if (b == 0) { buf.setSample(0, 0, 0.5f); buf.setSample(1, 0, 0.5f); }
-                h.proc.processBlock(buf, midi);
-                if (b >= 60 && b < 180)
-                    for (int i = 0; i < 256; ++i) { const double y = buf.getSample(0, i); s += y * y; ++n; }
-            }
-            return std::sqrt(s / n);
-        };
-        const double r75 = runVapf(0x6000);
+            juce::AudioBuffer<float> buf(2, 256); buf.clear();
+            if (b == 0) { buf.setSample(0, 0, 0.5f); buf.setSample(1, 0, 0.5f); }
+            h.proc.processBlock(buf, midi);
+            if (b >= 60 && b < 180)
+                for (int i = 0; i < 256; ++i) { const double y = buf.getSample(0, i); s75 += y * y; ++n75; }
+        }
+        const double r75 = std::sqrt(s75 / n75);
+
         Host hMax; hMax.configure(48000.0, 256, 2); hMax.proc.loadHardwarePreset(4); hMax.setNorm("mix", 1.0f);
-        hMax.setInt("vAPF1", 0x7FFF); hMax.setInt("vAPF2", 0x7FFF);
+        hMax.setFloat("vAPF1", 0.84f); hMax.setFloat("vAPF2", 0.84f);
         double sM = 0.0; int nM = 0;
         for (int b = 0; b < 240; ++b)
         {
@@ -1586,14 +1594,18 @@ void suite9_round3BugFixes()
         const double rMax = std::sqrt(sM / nM);
         const auto gainStr = h.byId.at("out_gain")->getCurrentValueAsText();
         const auto apfStr = h.byId.at("dAPF1")->getCurrentValueAsText();
+        const auto combStr = h.byId.at("comb_time1")->getCurrentValueAsText();
+        const auto inLStr = h.byId.at("in_l")->getCurrentValueAsText();
         const auto dampStr = h.byId.at("rev_damping")->getCurrentValueAsText();
         const auto clockStr = h.byId.at("rev_clock")->getCurrentValueAsText();
-        const bool unitsOk = gainStr.contains("dB") && apfStr.contains("ms") && clockStr.contains("Hz") && dampStr == "OFF";
+        const bool unitsOk = gainStr.contains("dB") && inLStr.contains("dB")
+                          && apfStr.contains("ms") && combStr.contains("ms")
+                          && clockStr.contains("Hz") && dampStr == "OFF";
         const double relDiff = std::abs(rMax - r75) / std::max(1e-9, r75);
         if (relDiff > 0.03 && unitsOk)
-            pass("vAPF headroom active (75%=" + std::to_string(r75) + ", 100%=" + std::to_string(rMax) + ", diff=" + std::to_string(relDiff * 100.0) + "%) & DSP units OK (" + gainStr.toStdString() + ", " + apfStr.toStdString() + ")");
+            pass("vAPF headroom active (75%=" + std::to_string(r75) + ", 84%=" + std::to_string(rMax) + ", diff=" + std::to_string(relDiff * 100.0) + "%) & DSP units OK (" + gainStr.toStdString() + ", " + apfStr.toStdString() + ")");
         else
-            fail("vAPF headroom or DSP units failed (75%=" + std::to_string(r75) + ", 100%=" + std::to_string(rMax) + ", units=" + gainStr.toStdString() + "|" + apfStr.toStdString() + "|" + clockStr.toStdString() + ")");
+            fail("vAPF headroom or DSP units failed (75%=" + std::to_string(r75) + ", 84%=" + std::to_string(rMax) + ", units=" + gainStr.toStdString() + "|" + apfStr.toStdString() + "|" + clockStr.toStdString() + ")");
     }
 }
 
@@ -1655,6 +1667,204 @@ void suite10_busSafetyAndPrePrepare()
     }
 }
 
+void suite11_redesignFixes()
+{
+    std::printf("[Suite 11] ADPCM CLAMP, WRAP GLT limiter, C1-C4 TIME onset & real DAW stereo I/O\n");
+    juce::MidiBuffer midi;
+
+    // 1) ADPCM CLAMP: 0% bypassed, 50% soft knee, 100% hard brickwall at -12 dBFS (0.2512)
+    {
+        auto measurePeak = [&](float clampAmt, float inAmp) -> double
+        {
+            Host h; h.configure(48000.0, 256, 2);
+            h.setDefaults();
+            h.setNorm("mix", 0.0f);
+            h.setBool("gauss_on", false);
+            h.setBool("adpcm_on", false);
+            h.setNorm("adpcm_clamp", clampAmt);
+            double pk = 0.0;
+            for (int b = 0; b < 40; ++b)
+            {
+                juce::AudioBuffer<float> buf(2, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float s = inAmp * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                    buf.setSample(0, i, s); buf.setSample(1, i, s);
+                }
+                h.proc.processBlock(buf, midi);
+                if (b >= 30)
+                    for (int i = 0; i < 256; ++i)
+                        pk = std::max(pk, static_cast<double>(std::abs(buf.getSample(0, i))));
+            }
+            return pk;
+        };
+        const double pk0 = measurePeak(0.0f, 0.5f);
+        const double pk50 = measurePeak(0.5f, 0.9f);
+        const double pk100a = measurePeak(1.0f, 0.9f);
+        const double pk100b = measurePeak(1.0f, 0.5f);
+        const double pk100low = measurePeak(1.0f, 0.1f);
+        const double expected12 = std::pow(10.0, -12.0 / 20.0);
+        if (std::abs(pk0 - 0.5) < 1e-4
+            && pk50 < 0.52 && pk50 > expected12 + 0.05
+            && std::abs(pk100a - expected12) < 0.002
+            && std::abs(pk100b - expected12) < 0.002
+            && std::abs(pk100low - 0.1) < 1e-3)
+            pass("ADPCM CLAMP 0% bypass -> 50% soft knee -> 100% brickwall -12 dBFS (pk0="
+                 + std::to_string(pk0) + ", pk50=" + std::to_string(pk50) + ", pk100=" + std::to_string(pk100a) + ")");
+        else
+            fail("ADPCM CLAMP curve mismatch (pk0=" + std::to_string(pk0)
+                 + ", pk50=" + std::to_string(pk50) + ", pk100a=" + std::to_string(pk100a)
+                 + ", pk100b=" + std::to_string(pk100b) + ", low=" + std::to_string(pk100low) + ")");
+    }
+
+    // 2) WRAP GLT hard brickwall limiter holds <= 0.30 (-10.5 dBFS) at unity OUT even with WIDTH=200% & DECAY=200%
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.setDefaults();
+        h.proc.loadHardwarePreset(1); // Studio Small
+        h.setNorm("mix", 1.0f);
+        h.setNorm("rev_decay", 1.0f);
+        h.setNorm("rev_width", 1.0f);
+        h.setBool("rev_wrap_glitch", true);
+        double maxPk = 0.0;
+        for (int b = 0; b < 48000 * 2 / 256; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = (b % 3 == 0) ? 0.95f : -0.95f;
+                buf.setSample(0, i, s); buf.setSample(1, i, -s);
+            }
+            h.proc.processBlock(buf, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < 256; ++i)
+                    maxPk = std::max(maxPk, static_cast<double>(std::abs(buf.getSample(ch, i))));
+        }
+        if (maxPk <= 0.301 && maxPk > 0.01)
+            pass("WRAP GLT dedicated hard limiter clamps peaks <= 0.30 (maxPk=" + std::to_string(maxPk) + ")");
+        else
+            fail("WRAP GLT hard limiter failed (maxPk=" + std::to_string(maxPk) + ")");
+    }
+
+    // 3) C1 TIME visibly shifts Delay echo onset (742 ms -> 100 ms)
+    {
+        auto firstEchoMs = [&](float c1Ms) -> double
+        {
+            Host h; h.configure(44100.0, 256, 2);
+            h.proc.loadHardwarePreset(8); // Delay
+            h.setNorm("mix", 1.0f);
+            h.setFloat("comb_time1", c1Ms);
+            for (int b = 0; b < 200; ++b)
+            {
+                juce::AudioBuffer<float> buf(2, 256); buf.clear();
+                if (b == 0) { buf.setSample(0, 0, 0.9f); buf.setSample(1, 0, 0.9f); }
+                h.proc.processBlock(buf, midi);
+                for (int i = 0; i < 256; ++i)
+                    if (std::abs(buf.getSample(0, i)) > 0.02f)
+                        return static_cast<double>(b * 256 + i) * 1000.0 / 44100.0;
+            }
+            return -1.0;
+        };
+        const double tDef = firstEchoMs(742.0f);
+        const double t100 = firstEchoMs(100.0f);
+        if (tDef > 700.0 && t100 > 85.0 && t100 < 120.0)
+            pass("C1 TIME accurately shifts Delay echo onset (742ms->" + std::to_string(tDef)
+                 + "ms, 100ms->" + std::to_string(t100) + "ms)");
+        else
+            fail("C1 TIME onset mismatch (tDef=" + std::to_string(tDef) + ", t100=" + std::to_string(t100) + ")");
+    }
+
+    // 3b) C1 TIME 45 -> 180 ms jump in FLOAT mode stays click-free across the 22 ms dual-tap crossfade
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.setDefaults();
+        h.setNorm("mix", 1.0f);
+        h.setChoice("rev_bits", 2, 3); // FLOAT isolates crossfade smoothness from 16-bit tank clipping
+        double prev = 0.0, prevD = 0.0, maxD2 = 0.0;
+        for (int b = 0; b < 60; ++b)
+        {
+            if (b == 40) h.setFloat("comb_time1", 180.0f);
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+            for (int i = 0; i < 256; ++i)
+            {
+                const double y = buf.getSample(0, i), d = y - prev;
+                if (b >= 40) maxD2 = std::max(maxD2, std::abs(d - prevD));
+                prev = y; prevD = d;
+            }
+        }
+        if (maxD2 < 0.015)
+            pass("C1 TIME 45 -> 180 ms crossfade click-free in FLOAT (max|d2y|=" + std::to_string(maxD2) + ")");
+        else
+            fail("C1 TIME 45 -> 180 ms crossfade click in FLOAT (max|d2y|=" + std::to_string(maxD2) + ")");
+    }
+
+    // 4) Real DAW stereo I/O (IN L/R pre-chain, OUT L/R post-chain, never overwritten by presets)
+    {
+        Host h; h.configure(48000.0, 256, 2);
+        h.setDefaults();
+        h.setFloat("in_l", 0.0f);
+        h.setFloat("in_r", 1.0f);
+        h.setNorm("mix", 0.0f);
+        h.setBool("gauss_on", false);
+        h.proc.loadHardwarePreset(1); // must NOT overwrite in_l/in_r/out_l/out_r
+        const auto* pfInL = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("in_l"));
+        const bool preserved = pfInL && pfInL->get() == 0.0f;
+        double pkInMutedL = 0.0, pkInLiveR = 0.0;
+        for (int b = 0; b < 40; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.4f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+            if (b >= 30)
+                for (int i = 0; i < 256; ++i)
+                {
+                    pkInMutedL = std::max(pkInMutedL, static_cast<double>(std::abs(buf.getSample(0, i))));
+                    pkInLiveR = std::max(pkInLiveR, static_cast<double>(std::abs(buf.getSample(1, i))));
+                }
+        }
+
+        Host hOut; hOut.configure(48000.0, 256, 2);
+        hOut.setDefaults();
+        hOut.setNorm("mix", 0.5f);
+        hOut.setNorm("rev_xfeed", 1.0f);
+        hOut.setFloat("out_l", 0.0f);
+        hOut.setFloat("out_r", 1.0f);
+        double pkOutMutedL = 0.0, pkOutLiveR = 0.0;
+        for (int b = 0; b < 40; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.4f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            hOut.proc.processBlock(buf, midi);
+            if (b >= 30)
+                for (int i = 0; i < 256; ++i)
+                {
+                    pkOutMutedL = std::max(pkOutMutedL, static_cast<double>(std::abs(buf.getSample(0, i))));
+                    pkOutLiveR = std::max(pkOutLiveR, static_cast<double>(std::abs(buf.getSample(1, i))));
+                }
+        }
+        if (preserved && pkInMutedL < 1e-4 && pkInLiveR > 0.35 && pkOutMutedL < 1e-4 && pkOutLiveR > 0.15)
+            pass("Real DAW stereo IN L/R & OUT L/R work pre/post-chain and survive preset changes");
+        else
+            fail("Real DAW stereo I/O check failed (preserved=" + std::to_string(preserved)
+                 + ", inL=" + std::to_string(pkInMutedL) + ", inR=" + std::to_string(pkInLiveR)
+                 + ", outL=" + std::to_string(pkOutMutedL) + ", outR=" + std::to_string(pkOutLiveR) + ")");
+    }
+}
+
 } // namespace
 
 int main(int, char**)
@@ -1670,6 +1880,7 @@ int main(int, char**)
     suite8_hearingSafetyAndControls();
     suite9_round3BugFixes();
     suite10_busSafetyAndPrePrepare();
+    suite11_redesignFixes();
     std::printf("=== Result: %d failure(s) ===\n", failures);
     return failures == 0 ? 0 : 1;
 }
