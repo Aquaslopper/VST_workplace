@@ -1684,7 +1684,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double xfeed = static_cast<double>(pRevXfeed->get());
     const double skew = static_cast<double>(pRevSkew->get());
     const bool reqFreeze = pRevFreeze->get();
-    const bool reqWrapGlitch = pRevWrapGlitch->get();
+    const bool reqWrapGlitch = false;
     const bool monoOn = pMonoTv->get();
     const double tMix = static_cast<double>(pMix->get());
     const double tOutGain = dbToLinearGain(pOutGain->get());
@@ -2627,7 +2627,7 @@ public:
         addLed(proc.allParams[revBits],  "FLT",  786, 108, 50, 20, 2, 3);
 
         addLed(proc.allParams[revFreeze],     "FREEZE",   578, 136, 90, 20);
-        addLed(proc.allParams[revWrapGlitch], "WRAP GLT", 684, 136, 98, 20);
+        // addLed(proc.allParams[revWrapGlitch], "WRAP GLT", 684, 136, 98, 20);
 
         knob(reg_vIIR,  "TANK TONE",   532, 168, 92, 84, Knob::PointerBrown);
         knob(reg_vWALL, "WALL FB",     630, 168, 92, 84, Knob::PointerBrown);
