@@ -1460,8 +1460,7 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         }
         const double a = (dA < 1.0) ? 0.0 : readPrivateApf(lane, dA);
         const double delayed = (xmix <= 1e-6) ? a : (a + (((dB < 1.0) ? 0.0 : readPrivateApf(lane, dB)) - a) * xmix);
-        // Saturate the feedback write before returning it to the APF delay line.
-        const double q = quantizeBufSample(softWrap16(x - g * delayed), bitMode);
+        const double q = quantizeBufSample(x - g * delayed, bitMode);
         apfBuf[lane][apfPos] = q;
         return q * g + delayed;
     };
