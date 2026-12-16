@@ -248,12 +248,12 @@ inline float presetWallFb(const psxspu::ReverbPreset& p) noexcept
 
 inline float presetApfGain(const psxspu::ReverbPreset& p, psxspu::RevRegIdx idx) noexcept
 {
-    return juce::jlimit(-0.84f, 0.84f, static_cast<float>(psxspu::regSigned(p.regs[idx])) / 32768.0f);
+    return juce::jlimit(0.0f, 1.0f, static_cast<float>(psxspu::regSigned(p.regs[idx])) / 32768.0f);
 }
 
 inline float presetApfMs(const psxspu::ReverbPreset& p, psxspu::RevRegIdx idx) noexcept
 {
-    return juce::jlimit(0.0f, 200.0f, static_cast<float>(p.regs[idx]) * 4000.0f / 22050.0f);
+    return juce::jlimit(0.0f, 300.0f, static_cast<float>(p.regs[idx]) * 4000.0f / 22050.0f);
 }
 
 inline uint32_t presetCombDiffRegs(const psxspu::ReverbPreset& p, size_t k, bool right) noexcept
@@ -686,6 +686,7 @@ PluginProcessor::PluginProcessor()
 
     const auto& hall = psxspu::kReverbPresets[psxspu::kDefaultPresetIndex];
     const auto fmtMs = [](float v, int) { return formatMs(v); };
+    const auto fmtApfMs = [](float v, int) { return v <= 0.0f ? juce::String("0 ms") : formatMs(v); };
     const auto fmtDb = [](float v, int) { return formatDbLevel(v); };
     const auto parseDb = [](const juce::String& s)
     {
@@ -741,20 +742,20 @@ PluginProcessor::PluginProcessor()
                             return formatMs(v);
                         })));
         }
-        const juce::NormalisableRange<float> apfGainRange(-0.84f, 0.84f, 0.001f);
+        const juce::NormalisableRange<float> apfGainRange(0.0f, 1.0f, 0.001f);
         pVApf1 = addTo(*group, reg_vAPF1, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vAPF1", 1), "APF 1 Feedback", apfGainRange, presetApfGain(hall, psxspu::R_vAPF1),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtSignedFloatPct)));
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pVApf2 = addTo(*group, reg_vAPF2, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vAPF2", 1), "APF 2 Feedback", apfGainRange, presetApfGain(hall, psxspu::R_vAPF2),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtSignedFloatPct)));
-        const auto apfTimeRange = makeShiftedLogRange(200.0f, 2.0f, 0.1f);
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
+        const auto apfTimeRange = makeShiftedLogRange(300.0f, 2.0f, 0.1f);
         pDApf1 = addTo(*group, reg_dAPF1, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("dAPF1", 1), "APF 1 Time", apfTimeRange, presetApfMs(hall, psxspu::R_dAPF1),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtApfMs)));
         pDApf2 = addTo(*group, reg_dAPF2, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("dAPF2", 1), "APF 2 Time", apfTimeRange, presetApfMs(hall, psxspu::R_dAPF2),
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtMs)));
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtApfMs)));
         pRevSkew = addTo(*group, revSkew, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("rev_skew", 1), "Stereo Tap Skew", biRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtSignedFloatPct)));
@@ -1333,9 +1334,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     }
     const double wallLimit = wrapGlitch ? 0.72 : ((decayMacro > 1.01) ? 0.94 : 0.88);
     vWALL = juce::jlimit(-wallLimit, wallLimit, vWALL);
-    const double apfLimit = wrapGlitch ? 0.68 : 0.84;
-    const double vAPF1 = juce::jlimit(-apfLimit, apfLimit, vols[8]);
-    const double vAPF2 = juce::jlimit(-apfLimit, apfLimit, vols[9]);
+    const double vAPF1 = juce::jlimit(0.0, 1.0, vols[8]);
+    const double vAPF2 = juce::jlimit(0.0, 1.0, vols[9]);
     const double vLIN  = vols[10];
     const double vRIN  = vols[11];
 
@@ -1462,7 +1462,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         }
         const double a = (dA < 1.0) ? 0.0 : readPrivateApf(lane, dA);
         const double delayed = (xmix <= 1e-6) ? a : (a + (((dB < 1.0) ? 0.0 : readPrivateApf(lane, dB)) - a) * xmix);
-        const double q = quantizeBufSample(x - g * delayed, bitMode);
+        // Saturate the feedback write before returning it to the APF delay line.
+        const double q = quantizeBufSample(softWrap16(x - g * delayed), bitMode);
         apfBuf[lane][apfPos] = q;
         return q * g + delayed;
     };
