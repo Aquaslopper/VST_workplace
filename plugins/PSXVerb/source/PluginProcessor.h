@@ -195,8 +195,11 @@ private:
                         double sizeScale, double decayMacro, double xfeed, double skew,
                         bool freeze, bool iirBug, bool wrapGlitch,
                         double revRate,
+                        double dApf1F, double dApf2F,
+                        const std::array<double, 12>& vols,
                         const std::array<int32_t, 35>& regs,
                         double& outL, double& outR) noexcept;
+    void clearReverbBuffersNow() noexcept;
     double quantizeBufSample(double v, int bitMode) const noexcept;
     void resetDspState() noexcept;
 
@@ -251,8 +254,11 @@ private:
     std::array<juce::AudioParameterInt*, 35> pRegs {};
 
     // Runtime state
+    static constexpr size_t kMaxApfBufLen = 131072; // 4 x 131072 doubles (~4 MB) private non-overlapping APF lines
     double currentSampleRate = 44100.0;
     std::vector<double> revBuf;
+    std::array<std::vector<double>, 4> apfBuf; // 0=L1, 1=R1, 2=L2, 3=R2
+    size_t apfPos = 0;
     size_t revActiveLen = 22256;
     size_t revPos = 0;
     double revPhase = 0.0;
@@ -287,7 +293,7 @@ private:
     double modPhase = 0.0;
     Biquad lowCutL, lowCutR, dampL, dampR;
 
-    // Smoothing
+    // Smoothing & click-free transition state
     bool smoothInit = false;
     double smMix = 0.38;
     double smOutGain = 1.0;
@@ -296,9 +302,47 @@ private:
     double smPmonAmt = 0.0;
     double smPreDelayMs = 0.0;
     double smSizeScale = 1.0;
+    double smDecayMacro = 1.0;
+    double smXfeed = 0.0;
+    double smSkew = 0.0;
+    double smDapf1 = 0x01A5;
+    double smDapf2 = 0x0139;
     double smWidth = 1.0;
     double smDiffusion = 0.0;
     double smModDepth = 0.0;
+    double smMonoBlend = 0.0;
+    double smEnvBlend = 0.0;
+    double smLowCutBlend = 0.0;
+    double smDampBlend = 0.0;
+    // Order: vLOUT, vROUT, vIIR, vCOMB1..4, vWALL, vAPF1, vAPF2, vLIN, vRIN
+    std::array<double, 12> smRegsVol {};
+
+    // Click-free preset / CLR RAM fade state (0=idle, 1=fading out, 2=fading in)
+    int clearState = 0;
+    double clearGain = 1.0;
+    double lastWetEnv = 0.0;
+
+    // Click-free discrete mode-switch & integer register dip crossfade
+    bool modeInit = false;
+    uint32_t lastModeHash = 0;
+    uint64_t lastOffsetHash = 0;
+    std::array<int32_t, 35> apRegs {};
+    int modeFadeState = 0; // 0=idle, 1=fading out, 2=fading in
+    double modeGain = 1.0;
+    int apClockMode = 0;
+    int apBitMode = 0;
+    bool apFreeze = false;
+    bool apIirBug = false;
+    bool apWrapGlitch = false;
+    bool apGauss = true;
+    bool apNoiseToRev = true;
+    bool apPmonGlitch = false;
+
+    // Zero-Doppler dual-tap crossfade for private Schroeder APF delay knobs (dAPF1/dAPF2)
+    std::array<double, 2> curDapf { 0x01A5, 0x0139 };
+    std::array<double, 2> tgtDapf { 0x01A5, 0x0139 };
+    std::array<double, 2> apfXfadePos { 0.0, 0.0 };
+    std::array<bool, 2> apfXfadeActive { false, false };
 
     // Airwindows-style xorshift32 denormal/dither state
     uint32_t fpdL = 1;

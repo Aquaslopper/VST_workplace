@@ -631,16 +631,34 @@ int PluginProcessor::detectHardwarePreset() const noexcept
     return -1;
 }
 
-void PluginProcessor::resetDspState() noexcept
+void PluginProcessor::clearReverbBuffersNow() noexcept
 {
     std::fill(revBuf.begin(), revBuf.end(), 0.0);
+    for (auto& b : apfBuf) std::fill(b.begin(), b.end(), 0.0);
     revPos = 0;
-    revPhase = 0.0;
+    apfPos = 0;
     revPrevOutL = revPrevOutR = 0.0;
     revCurOutL = revCurOutR = 0.0;
     aaLpL = aaLpR = 0.0;
     dcX1L = dcY1L = 0.0;
     dcX1R = dcY1R = 0.0;
+    std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
+    std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
+    preDelayPos = 0;
+    for (auto& a : diffL) a.reset();
+    for (auto& a : diffR) a.reset();
+    std::fill(modBufL.begin(), modBufL.end(), 0.0);
+    std::fill(modBufR.begin(), modBufR.end(), 0.0);
+    modPos = 0;
+    lowCutL.reset(); lowCutR.reset();
+    dampL.reset(); dampR.reset();
+    lastWetEnv = 0.0;
+}
+
+void PluginProcessor::resetDspState() noexcept
+{
+    clearReverbBuffersNow();
+    revPhase = 0.0;
     lastMbaseReg = -1;
 
     spuPhase = 0.0;
@@ -657,20 +675,42 @@ void PluginProcessor::resetDspState() noexcept
     for (auto& p : pitchCh) p.reset();
     spuEnv.reset();
 
-    std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
-    std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
-    preDelayPos = 0;
-    for (auto& a : diffL) a.reset();
-    for (auto& a : diffR) a.reset();
-    std::fill(modBufL.begin(), modBufL.end(), 0.0);
-    std::fill(modBufR.begin(), modBufR.end(), 0.0);
-    modPos = 0;
     modPhase = 0.0;
-    lowCutL.reset(); lowCutR.reset();
-    dampL.reset(); dampR.reset();
 
     smoothInit = false;
     smSizeScale = 1.0;
+    smDecayMacro = 1.0;
+    smXfeed = 0.0;
+    smSkew = 0.0;
+    smDapf1 = 0x01A5;
+    smDapf2 = 0x0139;
+    smMonoBlend = 0.0;
+    smEnvBlend = 0.0;
+    smLowCutBlend = 0.0;
+    smDampBlend = 0.0;
+    smRegsVol.fill(0.0);
+
+    clearState = 0;
+    clearGain = 1.0;
+    modeInit = false;
+    lastModeHash = 0;
+    lastOffsetHash = 0;
+    apRegs.fill(0);
+    modeFadeState = 0;
+    modeGain = 1.0;
+    apClockMode = 0;
+    apBitMode = 0;
+    apFreeze = false;
+    apIirBug = false;
+    apWrapGlitch = false;
+    apGauss = true;
+    apNoiseToRev = true;
+    apPmonGlitch = false;
+    curDapf = { 0x01A5, 0x0139 };
+    tgtDapf = { 0x01A5, 0x0139 };
+    apfXfadePos = { 0.0, 0.0 };
+    apfXfadeActive = { false, false };
+
     fpdL = 1;
     fpdR = 1;
     uiPeakHold = 0;
@@ -687,6 +727,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     revBuf.assign(kMaxReverbBufLen, 0.0);
+    for (auto& b : apfBuf) b.assign(kMaxApfBufLen, 0.0);
 
     const size_t maxPd = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.260 * currentSampleRate)));
     preDelayBufL.assign(maxPd, 0.0);
@@ -859,6 +900,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
                                      double sizeScale, double decayMacro, double xfeed, double skew,
                                      bool freeze, bool iirBug, bool wrapGlitch,
                                      double revRate,
+                                     double dApf1F, double dApf2F,
+                                     const std::array<double, 12>& vols,
                                      const std::array<int32_t, 35>& regs,
                                      double& outL, double& outR) noexcept
 {
@@ -892,14 +935,17 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         if (revPos >= revActiveLen) revPos = 0;
     }
 
-    const bool exactHwMode = (clockMode == 0 && std::abs(sizeScale - 1.0) < 1e-6 && std::abs(skew) < 1e-6);
+    const bool apfIsExact = !apfXfadeActive[0] && !apfXfadeActive[1]
+                         && (std::abs(dApf1F - static_cast<double>(regs[3])) < 1e-4)
+                         && (std::abs(dApf2F - static_cast<double>(regs[4])) < 1e-4);
+    const bool exactHwMode = (clockMode == 0 && std::abs(sizeScale - 1.0) < 1e-6 && std::abs(skew) < 1e-6 && apfIsExact);
 
-    auto mapOffF = [&](int32_t regVal, double skewSide) noexcept -> double
+    auto mapOffF = [&](double regValF, double skewSide) noexcept -> double
     {
         if (exactHwMode)
-            return static_cast<double>(static_cast<int64_t>(regVal) * 4);
+            return static_cast<double>(static_cast<int64_t>(std::llround(regValF)) * 4);
         const double factor = std::max(0.15, 1.0 + skew * 0.18 * skewSide);
-        return static_cast<double>(regVal) * 4.0 * totalScale * factor;
+        return regValF * 4.0 * totalScale * factor;
     };
 
     const size_t len = revActiveLen;
@@ -921,17 +967,17 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         revBuf[wrapIndex(cur + idx, len)] = quantizeBufSample(val, bitMode);
     };
 
-    // Scale signed 16-bit volume registers (-32768..+32767) to -1.0 .. +0.99997.
+    // Smoothed signed 16-bit volume registers (-1.0 .. +1.0)
+    // Order: vLOUT, vROUT, vIIR, vCOMB1..4, vWALL, vAPF1, vAPF2, vLIN, vRIN
     constexpr double kInv32k = 1.0 / 32768.0;
-    const double vLOUT  = static_cast<double>(regs[0])  * kInv32k;
-    const double vROUT  = static_cast<double>(regs[1])  * kInv32k;
-    const int32_t vIIR_raw = regs[5];
-    double vIIR         = static_cast<double>(vIIR_raw) * kInv32k;
-    const double vCOMB1 = static_cast<double>(regs[6])  * kInv32k;
-    const double vCOMB2 = static_cast<double>(regs[7])  * kInv32k;
-    const double vCOMB3 = static_cast<double>(regs[8])  * kInv32k;
-    const double vCOMB4 = static_cast<double>(regs[9])  * kInv32k;
-    double vWALL        = static_cast<double>(regs[10]) * kInv32k;
+    const double vLOUT  = vols[0];
+    const double vROUT  = vols[1];
+    double vIIR         = vols[2];
+    const double vCOMB1 = vols[3];
+    const double vCOMB2 = vols[4];
+    const double vCOMB3 = vols[5];
+    const double vCOMB4 = vols[6];
+    double vWALL        = vols[7];
     if (std::abs(decayMacro - 1.0) > 1e-4)
     {
         if (decayMacro < 1.0)
@@ -948,10 +994,13 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
             vWALL = baseSign * std::min(0.996, targetAbs);
         }
     }
-    const double vAPF1  = static_cast<double>(regs[11]) * kInv32k;
-    const double vAPF2  = static_cast<double>(regs[12]) * kInv32k;
-    const double vLIN   = static_cast<double>(regs[33]) * kInv32k;
-    const double vRIN   = static_cast<double>(regs[34]) * kInv32k;
+    // Keep APF feedback strictly inside the unit circle (max real PS1 preset is 0.75)
+    // unless WRAP GLT is intentionally enabled for raw hardware glitching.
+    const double apfLimit = wrapGlitch ? 0.9999 : 0.82;
+    const double vAPF1  = juce::jlimit(-apfLimit, apfLimit, vols[8]);
+    const double vAPF2  = juce::jlimit(-apfLimit, apfLimit, vols[9]);
+    const double vLIN   = vols[10];
+    const double vRIN   = vols[11];
 
     // Rate-compensate 1-pole reflection damping outside authentic 22.05 kHz.
     if (clockMode != 0 && !iirBug && vIIR >= 0.0 && vIIR < 1.0)
@@ -961,28 +1010,28 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     }
 
     // Displacements & memory addresses (relative to current buffer address).
-    const double dAPF1   = mapOffF(regs[3],  0.0);
-    const double dAPF2   = mapOffF(regs[4],  0.0);
-    const double mLSAME  = mapOffF(regs[13], -1.0);
-    const double mRSAME  = mapOffF(regs[14],  1.0);
-    const double mLCOMB1 = mapOffF(regs[15], -1.0);
-    const double mRCOMB1 = mapOffF(regs[16],  1.0);
-    const double mLCOMB2 = mapOffF(regs[17], -1.0);
-    const double mRCOMB2 = mapOffF(regs[18],  1.0);
-    const double dLSAME  = mapOffF(regs[19], -1.0);
-    const double dRSAME  = mapOffF(regs[20],  1.0);
-    const double mLDIFF  = mapOffF(regs[21], -1.0);
-    const double mRDIFF  = mapOffF(regs[22],  1.0);
-    const double mLCOMB3 = mapOffF(regs[23], -1.0);
-    const double mRCOMB3 = mapOffF(regs[24],  1.0);
-    const double mLCOMB4 = mapOffF(regs[25], -1.0);
-    const double mRCOMB4 = mapOffF(regs[26],  1.0);
-    const double dLDIFF  = mapOffF(regs[27], -1.0);
-    const double dRDIFF  = mapOffF(regs[28],  1.0);
-    const double mLAPF1  = mapOffF(regs[29], -1.0);
-    const double mRAPF1  = mapOffF(regs[30],  1.0);
-    const double mLAPF2  = mapOffF(regs[31], -1.0);
-    const double mRAPF2  = mapOffF(regs[32],  1.0);
+    const double dAPF1   = mapOffF(dApf1F, 0.0);
+    const double dAPF2   = mapOffF(dApf2F, 0.0);
+    const double mLSAME  = mapOffF(static_cast<double>(regs[13]), -1.0);
+    const double mRSAME  = mapOffF(static_cast<double>(regs[14]),  1.0);
+    const double mLCOMB1 = mapOffF(static_cast<double>(regs[15]), -1.0);
+    const double mRCOMB1 = mapOffF(static_cast<double>(regs[16]),  1.0);
+    const double mLCOMB2 = mapOffF(static_cast<double>(regs[17]), -1.0);
+    const double mRCOMB2 = mapOffF(static_cast<double>(regs[18]),  1.0);
+    const double dLSAME  = mapOffF(static_cast<double>(regs[19]), -1.0);
+    const double dRSAME  = mapOffF(static_cast<double>(regs[20]),  1.0);
+    const double mLDIFF  = mapOffF(static_cast<double>(regs[21]), -1.0);
+    const double mRDIFF  = mapOffF(static_cast<double>(regs[22]),  1.0);
+    const double mLCOMB3 = mapOffF(static_cast<double>(regs[23]), -1.0);
+    const double mRCOMB3 = mapOffF(static_cast<double>(regs[24]),  1.0);
+    const double mLCOMB4 = mapOffF(static_cast<double>(regs[25]), -1.0);
+    const double mRCOMB4 = mapOffF(static_cast<double>(regs[26]),  1.0);
+    const double dLDIFF  = mapOffF(static_cast<double>(regs[27]), -1.0);
+    const double dRDIFF  = mapOffF(static_cast<double>(regs[28]),  1.0);
+    const double mLAPF1  = mapOffF(static_cast<double>(regs[29]), -1.0);
+    const double mRAPF1  = mapOffF(static_cast<double>(regs[30]),  1.0);
+    const double mLAPF2  = mapOffF(static_cast<double>(regs[31]), -1.0);
+    const double mRAPF2  = mapOffF(static_cast<double>(regs[32]),  1.0);
 
     // Input scaling (integer 16-bit domain matches PSXSPX formulas directly).
     const double xf = juce::jlimit(0.0, 1.0, xfeed);
@@ -991,7 +1040,7 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const double lin = vLIN * (dryL16 * (1.0 - 0.5 * xf) + dryR16 * (0.5 * xf));
     const double rin = vRIN * (dryR16 * (1.0 - 0.5 * xf) + dryL16 * (0.5 * xf));
 
-    const bool negateIirOut = iirBug && (vIIR_raw == -32768);
+    const bool negateIirOut = iirBug && (regs[5] == -32768);
 
     if (!freeze)
     {
@@ -1014,6 +1063,56 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         wr(mRDIFF, rDiffVal);
     }
 
+    // Isolated Schroeder APF buffers prevent dAPF1/2 from colliding into adjacent lanes
+    // (100% bit-exact for all 10 PSXSPX presets; WRAP GLT re-enables shared-buffer collisions).
+    auto readPrivateApf = [&](size_t lane, double delaySamples) noexcept -> double
+    {
+        const auto& buf = apfBuf[lane];
+        const size_t cap = buf.size();
+        const double d = juce::jlimit(1.0, static_cast<double>(cap - 2), delaySamples);
+        if (exactHwMode)
+        {
+            const size_t di = static_cast<size_t>(std::llround(d));
+            return buf[(apfPos + cap - di) % cap];
+        }
+        const size_t i0 = static_cast<size_t>(std::floor(d));
+        const double frac = d - static_cast<double>(i0);
+        const size_t r0 = (apfPos + cap - i0) % cap;
+        const size_t r1 = (r0 + cap - 1) % cap;
+        return buf[r0] + (buf[r1] - buf[r0]) * frac;
+    };
+
+    const double dAPF1B = mapOffF(tgtDapf[0], 0.0);
+    const double dAPF2B = mapOffF(tgtDapf[1], 0.0);
+    auto smoothstep = [](double t) noexcept -> double {
+        t = juce::jlimit(0.0, 1.0, t);
+        return t * t * (3.0 - 2.0 * t);
+    };
+    const double apfMix1 = apfXfadeActive[0] ? smoothstep(apfXfadePos[0]) : 0.0;
+    const double apfMix2 = apfXfadeActive[1] ? smoothstep(apfXfadePos[1]) : 0.0;
+
+    auto readPrivateApfMix = [&](size_t lane, double dA, double dB, double xmix) noexcept -> double
+    {
+        const double a = (dA < 1.0) ? 0.0 : readPrivateApf(lane, dA);
+        if (xmix <= 1e-6) return a;
+        const double b = (dB < 1.0) ? 0.0 : readPrivateApf(lane, dB);
+        return a + (b - a) * xmix;
+    };
+
+    auto runPrivateApf = [&](size_t lane, double x, double g, double dA, double dB, double xmix) noexcept -> double
+    {
+        if ((dA < 1.0 && dB < 1.0) || std::abs(g) < 1e-6)
+        {
+            apfBuf[lane][apfPos] = quantizeBufSample(x, bitMode);
+            return x;
+        }
+        const double delayed = readPrivateApfMix(lane, dA, dB, xmix);
+        const double q = quantizeBufSample(x - g * delayed, bitMode);
+        apfBuf[lane][apfPos] = q;
+        return q * g + delayed;
+    };
+
+    const bool usePrivateApfs = !wrapGlitch && !apfBuf[0].empty();
     double lOut = 0.0;
     double rOut = 0.0;
 
@@ -1023,53 +1122,63 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         lOut = vCOMB1 * rd(mLCOMB1) + vCOMB2 * rd(mLCOMB2) + vCOMB3 * rd(mLCOMB3) + vCOMB4 * rd(mLCOMB4);
         rOut = vCOMB1 * rd(mRCOMB1) + vCOMB2 * rd(mRCOMB2) + vCOMB3 * rd(mRCOMB3) + vCOMB4 * rd(mRCOMB4);
 
-        // Late reverb Schroeder APF 1
-        const double lApf1Del = rd(mLAPF1 - dAPF1);
-        const double rApf1Del = rd(mRAPF1 - dAPF1);
-        lOut -= vAPF1 * lApf1Del;
-        rOut -= vAPF1 * rApf1Del;
-        wr(mLAPF1, lOut);
-        wr(mRAPF1, rOut);
-        lOut = quantizeBufSample(lOut, bitMode) * vAPF1 + lApf1Del;
-        rOut = quantizeBufSample(rOut, bitMode) * vAPF1 + rApf1Del;
+        if (usePrivateApfs)
+        {
+            lOut = runPrivateApf(0, lOut, vAPF1, dAPF1, dAPF1B, apfMix1);
+            rOut = runPrivateApf(1, rOut, vAPF1, dAPF1, dAPF1B, apfMix1);
+            lOut = runPrivateApf(2, lOut, vAPF2, dAPF2, dAPF2B, apfMix2);
+            rOut = runPrivateApf(3, rOut, vAPF2, dAPF2, dAPF2B, apfMix2);
+        }
+        else
+        {
+            const double lApf1Del = rd(mLAPF1 - dAPF1);
+            const double rApf1Del = rd(mRAPF1 - dAPF1);
+            lOut -= vAPF1 * lApf1Del;
+            rOut -= vAPF1 * rApf1Del;
+            wr(mLAPF1, lOut);
+            wr(mRAPF1, rOut);
+            lOut = quantizeBufSample(lOut, bitMode) * vAPF1 + lApf1Del;
+            rOut = quantizeBufSample(rOut, bitMode) * vAPF1 + rApf1Del;
 
-        // Late reverb Schroeder APF 2
-        const double lApf2Del = rd(mLAPF2 - dAPF2);
-        const double rApf2Del = rd(mRAPF2 - dAPF2);
-        lOut -= vAPF2 * lApf2Del;
-        rOut -= vAPF2 * rApf2Del;
-        wr(mLAPF2, lOut);
-        wr(mRAPF2, rOut);
-        lOut = quantizeBufSample(lOut, bitMode) * vAPF2 + lApf2Del;
-        rOut = quantizeBufSample(rOut, bitMode) * vAPF2 + rApf2Del;
+            const double lApf2Del = rd(mLAPF2 - dAPF2);
+            const double rApf2Del = rd(mRAPF2 - dAPF2);
+            lOut -= vAPF2 * lApf2Del;
+            rOut -= vAPF2 * rApf2Del;
+            wr(mLAPF2, lOut);
+            wr(mRAPF2, rOut);
+            lOut = quantizeBufSample(lOut, bitMode) * vAPF2 + lApf2Del;
+            rOut = quantizeBufSample(rOut, bitMode) * vAPF2 + rApf2Del;
+        }
     }
     else
     {
         // Authentic SPUCNT.bit7=0 behavior: stop buffer writes, keep reading buffer!
-        const bool apf1Nz = (regs[11] != 0);
-        const bool apf2Nz = (regs[12] != 0);
+        const bool apf1Nz = (std::abs(vAPF1) > 1e-5);
+        const bool apf2Nz = (std::abs(vAPF2) > 1e-5);
         if (apf2Nz && apf1Nz)
         {
             lOut = vCOMB1 * rd(mLCOMB1) + vCOMB2 * rd(mLCOMB2) + vCOMB3 * rd(mLCOMB3) + vCOMB4 * rd(mLCOMB4);
             rOut = vCOMB1 * rd(mRCOMB1) + vCOMB2 * rd(mRCOMB2) + vCOMB3 * rd(mRCOMB3) + vCOMB4 * rd(mRCOMB4);
-            const double lApf1Del = rd(mLAPF1 - dAPF1);
-            const double rApf1Del = rd(mRAPF1 - dAPF1);
+            const double lApf1Del = usePrivateApfs ? readPrivateApfMix(0, dAPF1, dAPF1B, apfMix1) : rd(mLAPF1 - dAPF1);
+            const double rApf1Del = usePrivateApfs ? readPrivateApfMix(1, dAPF1, dAPF1B, apfMix1) : rd(mRAPF1 - dAPF1);
             lOut = (lOut - vAPF1 * lApf1Del) * vAPF1 + lApf1Del;
             rOut = (rOut - vAPF1 * rApf1Del) * vAPF1 + rApf1Del;
-            const double lApf2Del = rd(mLAPF2 - dAPF2);
-            const double rApf2Del = rd(mRAPF2 - dAPF2);
+            const double lApf2Del = usePrivateApfs ? readPrivateApfMix(2, dAPF2, dAPF2B, apfMix2) : rd(mLAPF2 - dAPF2);
+            const double rApf2Del = usePrivateApfs ? readPrivateApfMix(3, dAPF2, dAPF2B, apfMix2) : rd(mRAPF2 - dAPF2);
             lOut = (lOut - vAPF2 * lApf2Del) * vAPF2 + lApf2Del;
             rOut = (rOut - vAPF2 * rApf2Del) * vAPF2 + rApf2Del;
         }
         else if (apf2Nz)
         {
-            lOut = rd(mLAPF2 - dAPF2) + vAPF2 * rd(mLAPF1 - dAPF1);
-            rOut = rd(mRAPF2 - dAPF2) + vAPF2 * rd(mRAPF1 - dAPF1);
+            lOut = (usePrivateApfs ? readPrivateApfMix(2, dAPF2, dAPF2B, apfMix2) : rd(mLAPF2 - dAPF2))
+                 + vAPF2 * (usePrivateApfs ? readPrivateApfMix(0, dAPF1, dAPF1B, apfMix1) : rd(mLAPF1 - dAPF1));
+            rOut = (usePrivateApfs ? readPrivateApfMix(3, dAPF2, dAPF2B, apfMix2) : rd(mRAPF2 - dAPF2))
+                 + vAPF2 * (usePrivateApfs ? readPrivateApfMix(1, dAPF1, dAPF1B, apfMix1) : rd(mRAPF1 - dAPF1));
         }
         else
         {
-            lOut = rd(mLAPF2 - dAPF2);
-            rOut = rd(mRAPF2 - dAPF2);
+            lOut = usePrivateApfs ? readPrivateApfMix(2, dAPF2, dAPF2B, apfMix2) : rd(mLAPF2 - dAPF2);
+            rOut = usePrivateApfs ? readPrivateApfMix(3, dAPF2, dAPF2B, apfMix2) : rd(mRAPF2 - dAPF2);
         }
     }
 
@@ -1079,6 +1188,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
 
     if (++revPos >= len)
         revPos = 0;
+    if (!apfBuf[0].empty() && ++apfPos >= apfBuf[0].size())
+        apfPos = 0;
 }
 
 // =============================================================================
@@ -1098,23 +1209,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     for (int ch = numIn; ch < numOut; ++ch)
         buffer.clear(ch, 0, numSamples);
 
-    if (clearRevRequest.exchange(false, std::memory_order_acq_rel))
-    {
-        std::fill(revBuf.begin(), revBuf.end(), 0.0);
-        revPos = 0;
-        revPrevOutL = revPrevOutR = revCurOutL = revCurOutR = 0.0;
-        std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
-        std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
-        preDelayPos = 0;
-        for (auto& a : diffL) a.reset();
-        for (auto& a : diffR) a.reset();
-        std::fill(modBufL.begin(), modBufL.end(), 0.0);
-        std::fill(modBufR.begin(), modBufR.end(), 0.0);
-        modPos = 0;
-        lowCutL.reset(); lowCutR.reset();
-        dampL.reset(); dampR.reset();
-    }
-
     const double sr = currentSampleRate > 0.0 ? currentSampleRate : 44100.0;
     const double invN = 1.0 / static_cast<double>(numSamples);
 
@@ -1125,9 +1219,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const int adpcmFilterSel = pAdpcmFilter->getIndex();
 
     const int32_t rawVxPitch = pVxPitch->get();
-    const bool gaussEnabled = pGaussOn->get();
+    const bool reqGauss = pGaussOn->get();
     const double tPmonAmt = static_cast<double>(pPmonAmt->get());
-    const bool pmonGlitchOn = pPmonGlitch->get();
+    const bool reqPmonGlitch = pPmonGlitch->get();
 
     const int nShift = pNoiseShift->get();
     const int nStepRaw = pNoiseStep->get();
@@ -1135,7 +1229,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const int nStep = nExt ? juce::jlimit(4, 15, nStepRaw) : juce::jlimit(4, 7, nStepRaw);
     const double tNoiseMix = static_cast<double>(pNoiseMix->get());
     const double nFollow = static_cast<double>(pNoiseFollow->get());
-    const bool nToRev = pNoiseToRev->get();
+    const bool reqNToRev = pNoiseToRev->get();
 
     const bool envEnabled = pEnvOn->get();
     const bool envExpMode = pEnvExp->get();
@@ -1146,15 +1240,15 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const int envRelShift = pEnvRel->get();
     const double sweepDepth = static_cast<double>(pSweepAmt->get());
 
-    const int clockMode = pRevClock->getIndex(); // 0=22.05k, 1=11.0k, 2=FULL
-    const int bitMode = pRevBits->getIndex();    // 0=16-BIT, 1=8-BIT, 2=FLOAT
+    const int reqClockMode = pRevClock->getIndex(); // 0=22.05k, 1=11.0k, 2=FULL
+    const int reqBitMode = pRevBits->getIndex();    // 0=16-BIT, 1=8-BIT, 2=FLOAT
     const double sizeScale = static_cast<double>(pRevSize->get());
     const double decayMacro = static_cast<double>(pRevDecay->get());
     const double xfeed = static_cast<double>(pRevXfeed->get());
     const double skew = static_cast<double>(pRevSkew->get());
-    const bool freezeOn = pRevFreeze->get();
-    const bool iirBugOn = pRevIirBug->get();
-    const bool wrapGlitchOn = pRevWrapGlitch->get();
+    const bool reqFreeze = pRevFreeze->get();
+    const bool reqIirBug = pRevIirBug->get();
+    const bool reqWrapGlitch = pRevWrapGlitch->get();
     const bool monoOn = pMonoTv->get();
     const double tMix = static_cast<double>(pMix->get());
     const double tOutGain = static_cast<double>(pOutGain->get());
@@ -1174,33 +1268,102 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         lowCutL.setHighPass(lowCutHz, sr);
         lowCutR.setHighPass(lowCutHz, sr);
     }
-    else
-    {
-        lowCutL.reset();
-        lowCutR.reset();
-    }
     if (dampOn)
     {
         dampL.setLowPass(dampingHz, sr);
         dampR.setLowPass(dampingHz, sr);
-    }
-    else
-    {
-        dampL.reset();
-        dampR.reset();
     }
 
     std::array<int32_t, 35> regs {};
     for (size_t i = 0; i < 35; ++i)
         regs[i] = pRegs[i]->get();
 
-    const double revRate = (clockMode == 0) ? 22050.0
-                         : (clockMode == 1) ? 11025.0
-                                            : sr;
+    constexpr double kInv32k = 1.0 / 32768.0;
+    const std::array<double, 12> targetVols {
+        static_cast<double>(regs[0])  * kInv32k, // vLOUT
+        static_cast<double>(regs[1])  * kInv32k, // vROUT
+        static_cast<double>(regs[5])  * kInv32k, // vIIR
+        static_cast<double>(regs[6])  * kInv32k, // vCOMB1
+        static_cast<double>(regs[7])  * kInv32k, // vCOMB2
+        static_cast<double>(regs[8])  * kInv32k, // vCOMB3
+        static_cast<double>(regs[9])  * kInv32k, // vCOMB4
+        static_cast<double>(regs[10]) * kInv32k, // vWALL
+        static_cast<double>(regs[11]) * kInv32k, // vAPF1
+        static_cast<double>(regs[12]) * kInv32k, // vAPF2
+        static_cast<double>(regs[33]) * kInv32k, // vLIN
+        static_cast<double>(regs[34]) * kInv32k  // vRIN
+    };
+    const double tDapf1 = static_cast<double>(regs[3]);
+    const double tDapf2 = static_cast<double>(regs[4]);
 
-    // Gentle anti-aliasing LP before downsampling to 22.05k / 11.0k reverb clocks.
-    const double aaCutoff = (clockMode == 2) ? (0.45 * sr) : std::min(0.42 * revRate, 0.45 * sr);
-    const double aaCoef = 1.0 - std::exp(-kTwoPi * aaCutoff / sr);
+    // Click-free preset / CLR RAM request: if tank is silent clear immediately; else fade out -> clear -> fade in.
+    if (clearRevRequest.exchange(false, std::memory_order_acq_rel))
+    {
+        if (lastWetEnv < 1e-5 || !smoothInit)
+        {
+            clearReverbBuffersNow();
+            smRegsVol = targetVols;
+            smDapf1 = tDapf1;
+            smDapf2 = tDapf2;
+            curDapf = { tDapf1, tDapf2 };
+            tgtDapf = { tDapf1, tDapf2 };
+            apfXfadePos = { 0.0, 0.0 };
+            apfXfadeActive = { false, false };
+            apRegs = regs;
+            clearState = 0;
+            clearGain = 1.0;
+        }
+        else if (clearState != 1)
+        {
+            clearState = 1;
+        }
+    }
+
+    // Click-free discrete mode-switch & integer offset-register dip crossfade
+    const uint32_t modeHash = (static_cast<uint32_t>(reqClockMode) & 0x3u)
+                            | ((static_cast<uint32_t>(reqBitMode) & 0x3u) << 2)
+                            | (reqFreeze ? (1u << 4) : 0u)
+                            | (reqIirBug ? (1u << 5) : 0u)
+                            | (reqWrapGlitch ? (1u << 6) : 0u)
+                            | (reqGauss ? (1u << 7) : 0u)
+                            | (reqNToRev ? (1u << 8) : 0u)
+                            | (reqPmonGlitch ? (1u << 9) : 0u);
+
+    uint64_t offsetHash = 14695981039346656037ULL;
+    auto fnvMix = [&](int32_t v) noexcept {
+        offsetHash ^= static_cast<uint64_t>(static_cast<uint32_t>(v));
+        offsetHash *= 1099511628211ULL;
+    };
+    fnvMix(regs[2]); // mBASE
+    for (size_t ri = 13; ri <= 32; ++ri)
+        fnvMix(regs[ri]);
+
+    auto applyRequestedModes = [&]() noexcept
+    {
+        apClockMode = reqClockMode;
+        apBitMode = reqBitMode;
+        apFreeze = reqFreeze;
+        apIirBug = reqIirBug;
+        apWrapGlitch = reqWrapGlitch;
+        apGauss = reqGauss;
+        apNoiseToRev = reqNToRev;
+        apPmonGlitch = reqPmonGlitch;
+        apRegs = regs;
+        lastModeHash = modeHash;
+        lastOffsetHash = offsetHash;
+    };
+
+    if (!modeInit || lastWetEnv < 1e-5)
+    {
+        applyRequestedModes();
+        modeInit = true;
+        modeFadeState = 0;
+        modeGain = 1.0;
+    }
+    else if (clearState == 0 && (modeHash != lastModeHash || offsetHash != lastOffsetHash) && modeFadeState == 0)
+    {
+        modeFadeState = 1;
+    }
 
     // Update RAM telemetry atomics for the editor map.
     const uint32_t mbaseRegU = static_cast<uint32_t>(juce::jlimit(0, 0xFFFF, regs[2]));
@@ -1222,9 +1385,24 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smPmonAmt = tPmonAmt;
         smPreDelayMs = tPreDelayMs;
         smSizeScale = sizeScale;
+        smDecayMacro = decayMacro;
+        smXfeed = xfeed;
+        smSkew = skew;
+        smDapf1 = tDapf1;
+        smDapf2 = tDapf2;
+        curDapf = { tDapf1, tDapf2 };
+        tgtDapf = { tDapf1, tDapf2 };
+        apfXfadePos = { 0.0, 0.0 };
+        apfXfadeActive = { false, false };
+        apRegs = regs;
         smWidth = tWidth;
         smDiffusion = tDiffusion;
         smModDepth = tModDepth;
+        smMonoBlend = monoOn ? 1.0 : 0.0;
+        smEnvBlend = envEnabled ? 1.0 : 0.0;
+        smLowCutBlend = lowCutOn ? 1.0 : 0.0;
+        smDampBlend = dampOn ? 1.0 : 0.0;
+        smRegsVol = targetVols;
         smoothInit = true;
     }
 
@@ -1237,8 +1415,20 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double dWidth = (tWidth - smWidth) * invN;
     const double dDiff = (tDiffusion - smDiffusion) * invN;
     const double dMod = (tModDepth - smModDepth) * invN;
+    const double regCoef = 1.0 - std::exp(-1.0 / (0.025 * sr));
+    const double apfCoef = 1.0 - std::exp(-1.0 / (0.045 * sr));
     const double sizeCoef = 1.0 - std::exp(-1.0 / (0.055 * sr));
+    const double blendCoef = 1.0 - std::exp(-1.0 / (0.015 * sr));
+    const double clearDownStep = 1.0 / std::max(1.0, 0.012 * sr);
+    const double clearUpStep = 1.0 / std::max(1.0, 0.020 * sr);
+    const double modeDownStep = 1.0 / std::max(1.0, 0.006 * sr);
+    const double modeUpStep = 1.0 / std::max(1.0, 0.012 * sr);
+    const double apfXfadeStep = 1.0 / std::max(1.0, 0.022 * sr);
     const double dcR = juce::jlimit(0.95, 0.9998, 1.0 - (kTwoPi * 8.0 / sr));
+    const double tMonoBlend = monoOn ? 1.0 : 0.0;
+    const double tEnvBlend = envEnabled ? 1.0 : 0.0;
+    const double tLowCutBlend = lowCutOn ? 1.0 : 0.0;
+    const double tDampBlend = dampOn ? 1.0 : 0.0;
 
     const bool stereo = numOut >= 2;
     T* outDataL = buffer.getWritePointer(0);
@@ -1247,7 +1437,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const T* inDataR = numIn >= 2 ? buffer.getReadPointer(1) : inDataL;
 
     const double spuInc = kSpuRate / sr;
-    const double revInc = revRate / sr;
     const double followAtk = 1.0 - std::exp(-1.0 / (0.004 * sr));
     const double followRel = 1.0 - std::exp(-1.0 / (0.085 * sr));
     const double slowAtk = 1.0 - std::exp(-1.0 / (0.045 * sr));
@@ -1260,17 +1449,125 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     for (int n = 0; n < numSamples; ++n)
     {
+        // Advance click-free tank clear & discrete mode crossfade envelopes
+        if (clearState == 1)
+        {
+            clearGain -= clearDownStep;
+            if (clearGain <= 0.0)
+            {
+                clearGain = 0.0;
+                clearReverbBuffersNow();
+                applyRequestedModes();
+                smRegsVol = targetVols;
+                smDapf1 = tDapf1;
+                smDapf2 = tDapf2;
+                curDapf = { tDapf1, tDapf2 };
+                tgtDapf = { tDapf1, tDapf2 };
+                apfXfadePos = { 0.0, 0.0 };
+                apfXfadeActive = { false, false };
+                smSizeScale = sizeScale;
+                smDecayMacro = decayMacro;
+                smXfeed = xfeed;
+                smSkew = skew;
+                clearState = 2;
+            }
+        }
+        else if (clearState == 2)
+        {
+            clearGain += clearUpStep;
+            if (clearGain >= 1.0) { clearGain = 1.0; clearState = 0; }
+        }
+
+        if (modeFadeState == 1)
+        {
+            modeGain -= modeDownStep;
+            if (modeGain <= 0.0)
+            {
+                modeGain = 0.0;
+                applyRequestedModes();
+                modeFadeState = 2;
+            }
+        }
+        else if (modeFadeState == 2)
+        {
+            modeGain += modeUpStep;
+            if (modeGain >= 1.0) { modeGain = 1.0; modeFadeState = 0; }
+        }
+
+        const int clockMode = apClockMode;
+        const int bitMode = apBitMode;
+        const bool freezeOn = apFreeze;
+        const bool iirBugOn = apIirBug;
+        const bool wrapGlitchOn = apWrapGlitch;
+        const bool gaussEnabled = apGauss;
+        const bool nToRev = apNoiseToRev;
+        const bool pmonGlitchOn = apPmonGlitch;
+
+        const double revRate = (clockMode == 0) ? 22050.0
+                             : (clockMode == 1) ? 11025.0
+                                                : sr;
+        const double revInc = revRate / sr;
+        const double aaCutoff = (clockMode == 2) ? (0.45 * sr) : std::min(0.42 * revRate, 0.45 * sr);
+        const double aaCoef = 1.0 - std::exp(-kTwoPi * aaCutoff / sr);
+
         smMix += dMix;
         smOutGain += dGain;
         smAdpcmAmt += dAdpcm;
         smNoiseMix += dNoise;
         smPmonAmt += dPmon;
         smPreDelayMs += dPd;
-        smSizeScale += (sizeScale - smSizeScale) * sizeCoef;
-        if (std::abs(sizeScale - smSizeScale) < 1e-5) smSizeScale = sizeScale;
+        if (clearState != 1)
+        {
+            smSizeScale += (sizeScale - smSizeScale) * sizeCoef;
+            if (std::abs(sizeScale - smSizeScale) < 1e-5) smSizeScale = sizeScale;
+            smDecayMacro += (decayMacro - smDecayMacro) * regCoef;
+            if (std::abs(decayMacro - smDecayMacro) < 1e-5) smDecayMacro = decayMacro;
+            smXfeed += (xfeed - smXfeed) * regCoef;
+            if (std::abs(xfeed - smXfeed) < 1e-5) smXfeed = xfeed;
+            smSkew += (skew - smSkew) * apfCoef;
+            if (std::abs(skew - smSkew) < 1e-5) smSkew = skew;
+            smDapf1 += (tDapf1 - smDapf1) * apfCoef;
+            if (std::abs(tDapf1 - smDapf1) < 1e-3) smDapf1 = tDapf1;
+            smDapf2 += (tDapf2 - smDapf2) * apfCoef;
+            if (std::abs(tDapf2 - smDapf2) < 1e-3) smDapf2 = tDapf2;
+            for (size_t ri = 0; ri < 12; ++ri)
+            {
+                smRegsVol[ri] += (targetVols[ri] - smRegsVol[ri]) * regCoef;
+                if (std::abs(targetVols[ri] - smRegsVol[ri]) < 1e-5) smRegsVol[ri] = targetVols[ri];
+            }
+
+            // Advance zero-Doppler dual-tap crossfade for private APF delays (dAPF1/dAPF2)
+            const double tDapfs[2] = { tDapf1, tDapf2 };
+            for (size_t k = 0; k < 2; ++k)
+            {
+                if (!apfXfadeActive[k])
+                {
+                    if (std::abs(tDapfs[k] - curDapf[k]) > 0.5)
+                    {
+                        tgtDapf[k] = tDapfs[k];
+                        apfXfadePos[k] = 0.0;
+                        apfXfadeActive[k] = true;
+                    }
+                }
+                else
+                {
+                    apfXfadePos[k] += apfXfadeStep;
+                    if (apfXfadePos[k] >= 1.0)
+                    {
+                        curDapf[k] = tgtDapf[k];
+                        apfXfadePos[k] = 0.0;
+                        apfXfadeActive[k] = false;
+                    }
+                }
+            }
+        }
         smWidth += dWidth;
         smDiffusion += dDiff;
         smModDepth += dMod;
+        smMonoBlend += (tMonoBlend - smMonoBlend) * blendCoef;
+        smEnvBlend += (tEnvBlend - smEnvBlend) * blendCoef;
+        smLowCutBlend += (tLowCutBlend - smLowCutBlend) * blendCoef;
+        smDampBlend += (tDampBlend - smDampBlend) * blendCoef;
 
         double inL = inDataL ? sanitize(static_cast<double>(inDataL[n])) : 0.0;
         double inR = inDataR ? sanitize(static_cast<double>(inDataR[n])) : inL;
@@ -1425,10 +1722,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             swR = juce::jlimit(0.0, 1.0, 1.0 + std::min(0.0, d));
         }
 
-        if (envEnabled)
+        if (envEnabled || smEnvBlend > 1e-4)
         {
-            dryL *= envGain;
-            dryR *= envGain;
+            const double eg = envEnabled ? envGain : 1.0;
+            dryL *= 1.0 + (eg - 1.0) * smEnvBlend;
+            dryR *= 1.0 + (eg - 1.0) * smEnvBlend;
         }
         dryL *= swL;
         dryR *= swR;
@@ -1459,12 +1757,14 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
         double wetL = 0.0;
         double wetR = 0.0;
+        const double activeDapf1 = wrapGlitchOn ? smDapf1 : curDapf[0];
+        const double activeDapf2 = wrapGlitchOn ? smDapf2 : curDapf[1];
         if (clockMode == 2) // Full host rate (bright mode)
         {
             stepReverbTick(revFeedL, revFeedR, clockMode, bitMode,
-                           smSizeScale, decayMacro, xfeed, skew,
+                           smSizeScale, smDecayMacro, smXfeed, smSkew,
                            freezeOn, iirBugOn, wrapGlitchOn,
-                           revRate, regs, wetL, wetR);
+                           revRate, activeDapf1, activeDapf2, smRegsVol, apRegs, wetL, wetR);
         }
         else
         {
@@ -1479,9 +1779,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 revPrevOutL = revCurOutL;
                 revPrevOutR = revCurOutR;
                 stepReverbTick(aaLpL, aaLpR, clockMode, bitMode,
-                               smSizeScale, decayMacro, xfeed, skew,
+                               smSizeScale, smDecayMacro, smXfeed, smSkew,
                                freezeOn, iirBugOn, wrapGlitchOn,
-                               revRate, regs, revCurOutL, revCurOutR);
+                               revRate, activeDapf1, activeDapf2, smRegsVol, apRegs, revCurOutL, revCurOutR);
             }
 
             // Smooth linear interpolation between 22.05k / 11.0k reverb ticks
@@ -1498,6 +1798,15 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             wetL = dcY1L;
             wetR = dcY1R;
         }
+
+        // Apply click-free preset clear & discrete mode crossfade ramps to wet tank output.
+        const double tankFade = clearGain * modeGain;
+        wetL *= tankFade;
+        wetR *= tankFade;
+
+        // Track active wet level so clears/switches on an already-silent buffer happen instantaneously.
+        const double absWet = std::max(std::abs(wetL), std::abs(wetR));
+        lastWetEnv = absWet > lastWetEnv ? absWet : (lastWetEnv * 0.9995);
 
         // 6b) Post-SPU Wet Reverb Shaping (strictly outside pure PS1 hardware loop)
         //   (1) 4-stage stereo Schroeder Allpass Diffuser
@@ -1548,16 +1857,20 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             if (++modPos >= mLen) modPos = 0;
         }
 
-        //   (3) Post-reverb Low-Cut (Butterworth HPF) & Damping (Butterworth LPF)
-        if (lowCutOn)
+        //   (3) Post-reverb Low-Cut (Butterworth HPF) & Damping (Butterworth LPF) with click-free crossfade
+        if (smLowCutBlend > 1e-4)
         {
-            wetL = lowCutL.process(wetL);
-            wetR = lowCutR.process(wetR);
+            const double hpL = lowCutL.process(wetL);
+            const double hpR = lowCutR.process(wetR);
+            wetL += (hpL - wetL) * smLowCutBlend;
+            wetR += (hpR - wetR) * smLowCutBlend;
         }
-        if (dampOn)
+        if (smDampBlend > 1e-4)
         {
-            wetL = dampL.process(wetL);
-            wetR = dampR.process(wetR);
+            const double lpL = dampL.process(wetL);
+            const double lpR = dampR.process(wetR);
+            wetL += (lpL - wetL) * smDampBlend;
+            wetR += (lpR - wetR) * smDampBlend;
         }
 
         //   (4) Post-reverb Mid/Side Stereo Width (0% mono .. 100% authentic .. 200% wide)
@@ -1569,14 +1882,15 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             wetR = mid - side;
         }
 
-        // 7) Mix + Output gain + Mono TV folddown + finite/dither safety
+        // 7) Mix + Output gain + Mono TV folddown (smoothly crossfaded) + finite/dither safety
         double outL = (dryL * (1.0 - smMix) + wetL * smMix) * smOutGain;
         double outR = (dryR * (1.0 - smMix) + wetR * smMix) * smOutGain;
 
-        if (monoOn)
+        if (smMonoBlend > 1e-4)
         {
             const double m = 0.5 * (outL + outR);
-            outL = outR = m;
+            outL += (m - outL) * smMonoBlend;
+            outR += (m - outR) * smMonoBlend;
         }
 
         outL = sanitize(outL) + ditherOffset(fpdL);
@@ -2470,16 +2784,16 @@ private:
         // Row 5: vAPF1/2, dAPF1/2, SKEW
         addKnob(*mainPage, reg_vAPF1, "vAPF1", 548, 404, 76, 86, Knob::PointerBlack,
                 [this](float) { return formatSignedPct(proc.pRegs[11]->get()); },
-                "1F801DD0h: Late reverb APF1 feedback volume");
+                "1F801DD0h: Late reverb APF1 feedback (safe ±82% cap; WRAP GLT unlocks raw)");
         addKnob(*mainPage, reg_vAPF2, "vAPF2", 626, 404, 76, 86, Knob::PointerBlack,
                 [this](float) { return formatSignedPct(proc.pRegs[12]->get()); },
-                "1F801DD2h: Late reverb APF2 feedback volume");
+                "1F801DD2h: Late reverb APF2 feedback (safe ±82% cap; WRAP GLT unlocks raw)");
         addKnob(*mainPage, reg_dAPF1, "dAPF1", 704, 404, 76, 86, Knob::PointerBlue,
                 [this](float) { return formatHex16(proc.pRegs[3]->get()); },
-                "1F801DC0h: Late reverb APF1 displacement offset (/8)");
+                "1F801DC0h: APF1 delay (isolated lane — safe at all values; WRAP GLT collides)");
         addKnob(*mainPage, reg_dAPF2, "dAPF2", 782, 404, 76, 86, Knob::PointerBlue,
                 [this](float) { return formatHex16(proc.pRegs[4]->get()); },
-                "1F801DC2h: Late reverb APF2 displacement offset (/8)");
+                "1F801DC2h: APF2 delay (isolated lane — safe at all values; WRAP GLT collides)");
 
         addKnob(*mainPage, revSkew, "STEREO SKEW", 636, 498, 134, 76, Knob::PointerBrown,
                 [this](float) { return juce::String::formatted("%+.0f%%", proc.pRevSkew->get() * 100.0f); },

@@ -846,6 +846,178 @@ void suite6_flStudioFixes()
              + ", 48=" + std::to_string(r48) + ", 96=" + std::to_string(r96) + ")");
 }
 
+void suite7_apfSafetyAndSmoothSwitching()
+{
+    std::printf("[Suite 7] APF isolation (no runaway RAM loop) & click-free switching\n");
+    Host h;
+    juce::MidiBuffer midi;
+
+    // 1) Sweep dangerous dAPF1/dAPF2 + vAPF1/vAPF2 combos including the exact Hall dAPF1=0x0350 killer case!
+    struct Case { const char* label; int preset; int d1; int d2; int v1; int v2; int bits; bool extremeLongEcho; };
+    const Case cases[] = {
+        { "Hall dAPF1=0x0350 (old loop!)",  4, 0x0350, 0x0139,  0x6000,  0x5C00, 0, false },
+        { "Hall dAPF1=0x034C (exact hit!)", 4, 0x034C, 0x0139,  0x6000,  0x5C00, 2, false },
+        { "Hall dAPF1=0x0FFF vAPF1=+32767", 4, 0x0FFF, 0x0139,  32767,   0x5C00, 0, true  },
+        { "Hall dAPF2=0x0FFF vAPF2=-32768", 4, 0x01A5, 0x0FFF,  0x6000, -32768,  0, true  },
+        { "Hall max APF in FLOAT",          4, 0x0FFF, 0x0FFF, -32768,   32767,  2, true  },
+        { "Hall dAPF1=0 dAPF2=0 (bypass)",  4, 0x0000, 0x0000,  32767,  -32768,  0, false },
+        { "Room max APF",                   0, 0x0FFF, 0x0FFF,  32767,  -32768,  0, true  },
+        { "Studio Small max APF",           1, 0x0FFF, 0x0FFF,  32767,  -32768,  0, true  },
+        { "Space Echo max APF",             6, 0x0FFF, 0x0FFF,  32767,   32767,  2, true  },
+    };
+
+    bool apfOk = true;
+    for (const auto& c : cases)
+    {
+        h.configure(48000.0, 256, 2);
+        h.setDefaults();
+        h.proc.loadHardwarePreset(c.preset);
+        h.setNorm("mix", 1.0f);
+        h.setChoice("rev_bits", c.bits, 3);
+        h.setInt("dAPF1", c.d1);
+        h.setInt("dAPF2", c.d2);
+        h.setInt("vAPF1", c.v1);
+        h.setInt("vAPF2", c.v2);
+
+        const int secs = c.extremeLongEcho ? 20 : 6;
+        const int total = 48000 * secs / 256;
+        double maxPk = 0.0, wEarly = 0.0, wMid = 0.0, wLate = 0.0;
+        for (int b = 0; b < total; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            buf.clear();
+            if (b < 20)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                    buf.setSample(0, i, s);
+                    buf.setSample(1, i, s);
+                }
+            }
+            h.proc.processBlock(buf, midi);
+            if (!h.checkFinite(buf, c.label)) apfOk = false;
+            double bp = 0.0;
+            for (int i = 0; i < 256; ++i)
+                bp = std::max(bp, static_cast<double>(std::abs(buf.getSample(0, i))));
+            maxPk = std::max(maxPk, bp);
+            const double t = static_cast<double>(b * 256) / 48000.0;
+            if (!c.extremeLongEcho)
+            {
+                if (t >= 5.5) wLate = std::max(wLate, bp);
+            }
+            else
+            {
+                if (t >= 0.5 && t < 9.0) wEarly = std::max(wEarly, bp);
+                if (t >= 9.0 && t < 14.0) wMid = std::max(wMid, bp);
+                if (t >= 14.0) wLate = std::max(wLate, bp);
+            }
+        }
+        if (maxPk > 1.5)
+        {
+            fail(std::string("APF blow-up in ") + c.label + " (max=" + std::to_string(maxPk) + ")");
+            apfOk = false;
+        }
+        else if (!c.extremeLongEcho && wLate > 0.005)
+        {
+            fail(std::string("APF runaway loop in ") + c.label + " (tail@6s=" + std::to_string(wLate) + ")");
+            apfOk = false;
+        }
+        else if (c.extremeLongEcho && !(wLate < wMid * 0.85 && wLate < wEarly * 0.35))
+        {
+            fail(std::string("APF max-delay not decaying cleanly in ") + c.label
+                 + " (0.5-9s=" + std::to_string(wEarly) + ", 9-14s=" + std::to_string(wMid)
+                 + ", 14-20s=" + std::to_string(wLate) + ")");
+            apfOk = false;
+        }
+    }
+    if (apfOk)
+        pass("All 9 extreme dAPF1/2 & vAPF1/2 cases (incl. Hall dAPF1=0x0350/0x034C FLOAT & 0x0FFF echoes) stay bounded & decay cleanly");
+
+    // Verify WRAP GLT intentionally restores shared-RAM glitch behavior (stays finite & nonzero)
+    {
+        h.configure(48000.0, 256, 2);
+        h.setDefaults();
+        h.proc.loadHardwarePreset(4);
+        h.setNorm("mix", 1.0f);
+        h.setBool("rev_wrap_glitch", true);
+        h.setInt("dAPF1", 0x0350);
+        double latePk = 0.0;
+        for (int b = 0; b < 48000 * 3 / 256; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256); buf.clear();
+            if (b < 20)
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                    buf.setSample(0, i, s); buf.setSample(1, i, s);
+                }
+            h.proc.processBlock(buf, midi);
+            h.checkFinite(buf, "WRAP GLT Hall 0x0350");
+            if (b >= 48000 * 2 / 256)
+                for (int i = 0; i < 256; ++i)
+                    latePk = std::max(latePk, static_cast<double>(std::abs(buf.getSample(0, i))));
+        }
+        if (latePk > 0.05)
+            pass("WRAP GLT intentionally preserves raw shared-RAM APF collision glitch (tail@2-3s=" + std::to_string(latePk) + ")");
+        else
+            fail("WRAP GLT lost raw shared-RAM collision behavior (tail=" + std::to_string(latePk) + ")");
+    }
+
+    // 2) Live click-free switching test across knobs, registers, preset loads & mode buttons
+    auto measureSwitchJump = [&](const char* label, std::function<void()> change) -> double
+    {
+        h.configure(48000.0, 256, 2);
+        h.setDefaults();
+        h.setNorm("mix", 1.0f);
+        double maxJump = 0.0, prev = 0.0;
+        for (int b = 0; b < 80; ++b)
+        {
+            if (b == 40) change();
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                buf.setSample(0, i, s);
+                buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+            if (b >= 39 && b <= 45)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    const double y = buf.getSample(0, i);
+                    maxJump = std::max(maxJump, std::abs(y - prev));
+                    prev = y;
+                }
+            }
+            else
+            {
+                prev = buf.getSample(0, 255);
+            }
+        }
+        std::printf("    switch %-26s maxJump=%.4f\n", label, maxJump);
+        return maxJump;
+    };
+
+    const double jDapf   = measureSwitchJump("dAPF1 1A5 -> 800",        [&] { h.setInt("dAPF1", 0x0800); });
+    const double jVapf   = measureSwitchJump("vAPF1 6000 -> -6000",     [&] { h.setInt("vAPF1", -0x6000); });
+    const double jComb   = measureSwitchJump("vCOMB1 5000 -> 0",        [&] { h.setInt("vCOMB1", 0); });
+    const double jLout   = measureSwitchJump("vLOUT 6000 -> 0",         [&] { h.setInt("vLOUT", 0); });
+    const double jPreset = measureSwitchJump("Preset Hall->Space Echo", [&] { h.proc.loadHardwarePreset(6); });
+    const double jRoom   = measureSwitchJump("Preset Hall->Room",       [&] { h.proc.loadHardwarePreset(0); });
+    const double jClock  = measureSwitchJump("rev_clock 22k -> FULL",   [&] { h.setChoice("rev_clock", 2, 3); });
+    const double jFreeze = measureSwitchJump("rev_freeze OFF -> ON",    [&] { h.setBool("rev_freeze", true); });
+    const double jMono   = measureSwitchJump("mono_tv OFF -> ON",       [&] { h.setBool("mono_tv", true); });
+    const double jOffset = measureSwitchJump("mLSAME 11C0 -> 0800",     [&] { h.setInt("mLSAME", 0x0800); });
+
+    const double worst = std::max({ jDapf, jVapf, jComb, jLout, jPreset, jRoom, jClock, jFreeze, jMono, jOffset });
+    if (worst < 0.025)
+        pass("All live knob/preset/mode switches click-free (worst sample jump=" + std::to_string(worst) + ")");
+    else
+        fail("Live switching still shows a click (worst jump=" + std::to_string(worst) + ")");
+}
+
 } // namespace
 
 int main()
@@ -857,6 +1029,7 @@ int main()
     suite4_blocksAndFuzz();
     suite5_postSpuShapingAndSpace();
     suite6_flStudioFixes();
+    suite7_apfSafetyAndSmoothSwitching();
     std::printf("=== Result: %d failure(s) ===\n", failures);
     return failures == 0 ? 0 : 1;
 }
