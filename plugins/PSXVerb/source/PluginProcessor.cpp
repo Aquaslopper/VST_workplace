@@ -1340,6 +1340,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     for (int ch = numIn; ch < numOut; ++ch)
         buffer.clear(ch, 0, numSamples);
 
+    if (!(getBus(false, 0)->isEnabled() && getBus(true, 0)->isEnabled()))
+        return;
+
     const double sr = currentSampleRate > 0.0 ? currentSampleRate : 44100.0;
     const double invN = 1.0 / static_cast<double>(numSamples);
 
