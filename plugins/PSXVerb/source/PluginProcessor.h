@@ -102,14 +102,18 @@ private:
         int32_t encS1 = 0;
         int32_t encS2 = 0;
         double peakRes = 0.0;
+        double peakAmp = 2048.0;
+        double blockPeakAmp = 0.0;
         void reset() noexcept
         {
             blockBuf.fill(0);
             blockPos = 0;
-            autoShift = 0;
+            autoShift = 4;
             autoFilter = 0;
             s1 = s2 = encS1 = encS2 = 0;
             peakRes = 0.0;
+            peakAmp = 2048.0;
+            blockPeakAmp = 0.0;
         }
     };
 
@@ -135,19 +139,20 @@ private:
     struct SpuEnv
     {
         EnvStage stage = EnvStage::Idle;
-        int32_t level = 0; // 0 .. 0x7FFF
-        int32_t cycleCnt = 0;
+        double level = 0.0; // 0.0 .. 1.0
         double stagePos = 0.0;
+        double relStartLevel = 1.0;
         bool gateOpen = false;
         void reset() noexcept
         {
             stage = EnvStage::Idle;
-            level = 0;
-            cycleCnt = 0;
+            level = 0.0;
             stagePos = 0.0;
+            relStartLevel = 1.0;
             gateOpen = false;
         }
-        double step44k(bool trigger, bool expMode, int atkShift, int decShift, int susLevelIdx, int relShift) noexcept;
+        double step44k(bool trigger, bool retrigger, bool expMode,
+                       int atkIdx, int decIdx, int susLevelIdx, int relIdx) noexcept;
     };
 
     struct Biquad
@@ -251,11 +256,11 @@ private:
     size_t revActiveLen = 22256;
     size_t revPos = 0;
     double revPhase = 0.0;
-    double revInAccL = 0.0, revInAccR = 0.0;
-    int revInCount = 0;
     double revPrevOutL = 0.0, revPrevOutR = 0.0;
     double revCurOutL = 0.0, revCurOutR = 0.0;
     double aaLpL = 0.0, aaLpR = 0.0;
+    double dcX1L = 0.0, dcY1L = 0.0;
+    double dcX1R = 0.0, dcY1R = 0.0;
     int32_t lastMbaseReg = -1;
 
     // 44.1 kHz SPU sub-clock state (noise, ADSR, pitch/Gaussian)
@@ -265,6 +270,8 @@ private:
     double lastNoise = 0.0;
     double followEnv = 0.0;
     double envTrigEnv = 0.0;
+    double envSlowEnv = 0.0;
+    int envRetrigCool = 0;
     double sweepPhase = 0.0;
 
     std::array<AdpcmChannel, 2> adpcm {};
@@ -288,6 +295,7 @@ private:
     double smNoiseMix = 0.0;
     double smPmonAmt = 0.0;
     double smPreDelayMs = 0.0;
+    double smSizeScale = 1.0;
     double smWidth = 1.0;
     double smDiffusion = 0.0;
     double smModDepth = 0.0;

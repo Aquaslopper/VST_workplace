@@ -147,12 +147,39 @@ constexpr std::array<const char*, 35> kRegIds = {{
     "dLDIFF", "dRDIFF", "mLAPF1", "mRAPF1", "mLAPF2", "mRAPF2", "vLIN", "vRIN"
 }};
 
-inline float envPlayheadPos(int atkShift, int decShift, int relShift, int stage, double stagePos) noexcept
+inline double envAtkMs(int idx) noexcept
 {
-    const float a = std::max(0.05f, static_cast<float>(atkShift) / 31.0f * 0.25f);
-    const float d = std::max(0.05f, static_cast<float>(decShift) / 15.0f * 0.25f);
-    const float r = std::max(0.05f, static_cast<float>(relShift) / 31.0f * 0.25f);
-    const float s = std::max(0.08f, 1.0f - (a + d + r));
+    const double t = static_cast<double>(juce::jlimit(0, 31, idx)) / 31.0;
+    return 1.0 + 2499.0 * std::pow(t, 2.5);
+}
+
+inline double envDecMs(int idx) noexcept
+{
+    const double t = static_cast<double>(juce::jlimit(0, 15, idx)) / 15.0;
+    return 10.0 + 2990.0 * std::pow(t, 2.2);
+}
+
+inline double envRelMs(int idx) noexcept
+{
+    const double t = static_cast<double>(juce::jlimit(0, 31, idx)) / 31.0;
+    return 15.0 + 3985.0 * std::pow(t, 2.4);
+}
+
+inline juce::String formatEnvMs(double ms)
+{
+    if (ms >= 1000.0)
+        return juce::String(ms * 0.001, 2) + " s";
+    if (ms >= 100.0)
+        return juce::String(juce::roundToInt(ms)) + " ms";
+    return juce::String(ms, 1) + " ms";
+}
+
+inline float envPlayheadPos(int atkIdx, int decIdx, int relIdx, int stage, double stagePos) noexcept
+{
+    const float a = std::max(0.06f, static_cast<float>(atkIdx) / 31.0f * 0.25f);
+    const float d = std::max(0.06f, static_cast<float>(decIdx) / 15.0f * 0.25f);
+    const float r = std::max(0.06f, static_cast<float>(relIdx) / 31.0f * 0.25f);
+    const float s = std::max(0.10f, 1.0f - (a + d + r));
     const float t = juce::jlimit(0.0f, 1.0f, static_cast<float>(stagePos));
     switch (stage)
     {
@@ -220,20 +247,20 @@ double PluginProcessor::AllpassLine::process(double x, double g) noexcept
 }
 
 // =============================================================================
-// PS1 SPU ADSR Envelope Follower (44.1 kHz shift/step hardware formula)
+// PS1 SPU ADSR Envelope Follower (44.1 kHz, musical ms-calibrated PS1 curves)
 // =============================================================================
-double PluginProcessor::SpuEnv::step44k(bool trigger, bool expMode,
-                                        int atkShift, int decShift,
-                                        int susLevelIdx, int relShift) noexcept
+double PluginProcessor::SpuEnv::step44k(bool trigger, bool retrigger, bool expMode,
+                                        int atkIdx, int decIdx,
+                                        int susLevelIdx, int relIdx) noexcept
 {
-    const int32_t susTarget = juce::jlimit(0x0800, 0x7FFF, (juce::jlimit(0, 15, susLevelIdx) + 1) * 0x0800 - 1);
+    const double susTarget = juce::jlimit(0.0625, 1.0,
+        static_cast<double>(juce::jlimit(0, 15, susLevelIdx) + 1) / 16.0);
 
-    if (trigger && !gateOpen)
+    if ((trigger && !gateOpen) || (trigger && retrigger && gateOpen))
     {
         gateOpen = true;
         stage = EnvStage::Attack;
-        cycleCnt = 0;
-        stagePos = 0.0;
+        stagePos = level;
     }
     else if (!trigger && gateOpen)
     {
@@ -241,102 +268,98 @@ double PluginProcessor::SpuEnv::step44k(bool trigger, bool expMode,
         if (stage != EnvStage::Idle)
         {
             stage = EnvStage::Release;
-            cycleCnt = 0;
+            relStartLevel = std::max(0.01, level);
             stagePos = 0.0;
         }
     }
 
     if (stage == EnvStage::Idle)
     {
-        level = 0;
+        level = 0.0;
+        stagePos = 0.0;
         return 0.0;
     }
 
     if (stage == EnvStage::Sustain)
     {
-        // Hold steady at sustain level while input gate stays open.
-        if (level > susTarget) level = susTarget;
+        // Track sustain level smoothly while gate stays open.
+        const double diff = susTarget - level;
+        level += diff * 0.02;
+        if (std::abs(diff) < 1e-4) level = susTarget;
         stagePos = 0.5;
-        return static_cast<double>(level) / 32767.0;
+        return level;
     }
 
-    int shift = 0;
-    int32_t stepVal = 0;
-    bool inc = false;
-    bool useExp = false;
+    constexpr double kTickMs = 1000.0 / 44100.0;
 
     if (stage == EnvStage::Attack)
     {
-        shift = juce::jlimit(0, 31, atkShift);
-        stepVal = 7;
-        inc = true;
-        useExp = expMode;
-    }
-    else if (stage == EnvStage::Decay)
-    {
-        shift = juce::jlimit(0, 15, decShift);
-        stepVal = -8;
-        inc = false;
-        useExp = true; // PS1 Decay is always exponential
-    }
-    else // Release
-    {
-        shift = juce::jlimit(0, 31, relShift);
-        stepVal = -8;
-        inc = false;
-        useExp = expMode;
-    }
-
-    int32_t cycles = 1 << std::max(0, shift - 11);
-    int32_t step = stepVal * (1 << std::max(0, 11 - shift));
-    if (useExp && inc && level > 0x6000)
-        cycles *= 4; // Authentic PS1 "fake exponential" attack slowdown
-
-    if (cycleCnt <= 0)
-    {
-        cycleCnt = cycles;
-        int32_t effStep = step;
-        if (useExp && !inc)
-            effStep = static_cast<int32_t>((static_cast<int64_t>(step) * level) / 0x8000);
-        if (effStep == 0 && !inc && level > 0)
-            effStep = -1; // Prevent asymptotic stall at tiny values
-
-        level = juce::jlimit(0, 0x7FFF, level + effStep);
-
-        if (stage == EnvStage::Attack)
+        const double ms = envAtkMs(atkIdx);
+        double rate = kTickMs / std::max(0.5, ms);
+        // Authentic PS1 "fake exponential" attack slowdown above 75% (6000h / 8000h).
+        if (expMode && level > 0.75)
+            rate *= 0.25;
+        level += rate;
+        if (level >= 1.0)
         {
-            stagePos = static_cast<double>(level) / 32767.0;
-            if (level >= 0x7FFF)
-            {
-                stage = EnvStage::Decay;
-                cycleCnt = 0;
-                stagePos = 0.0;
-            }
+            level = 1.0;
+            stage = EnvStage::Decay;
+            stagePos = 0.0;
         }
-        else if (stage == EnvStage::Decay)
+        else
         {
-            const double span = std::max(1.0, static_cast<double>(0x7FFF - susTarget));
-            stagePos = juce::jlimit(0.0, 1.0, static_cast<double>(0x7FFF - level) / span);
-            if (level <= susTarget)
-            {
-                level = susTarget;
-                stage = EnvStage::Sustain;
-                stagePos = 0.5;
-            }
+            stagePos = level;
         }
-        else if (stage == EnvStage::Release)
-        {
-            stagePos = 1.0 - (static_cast<double>(level) / std::max(1.0, static_cast<double>(susTarget)));
-            if (level <= 0)
-            {
-                level = 0;
-                stage = EnvStage::Idle;
-                stagePos = 0.0;
-            }
-        }
+        return level;
     }
-    --cycleCnt;
-    return static_cast<double>(level) / 32767.0;
+
+    if (stage == EnvStage::Decay)
+    {
+        const double ms = envDecMs(decIdx);
+        // PS1 Decay is always exponential toward sustain target.
+        const double tauTicks = std::max(1.0, (ms * 0.30) / kTickMs);
+        const double coef = 1.0 - std::exp(-1.0 / tauTicks);
+        const double minStep = kTickMs / std::max(1.0, ms * 3.0);
+        level += (susTarget - level) * coef - minStep * 0.25;
+        const double span = std::max(0.01, 1.0 - susTarget);
+        if (level <= susTarget + 0.001)
+        {
+            level = susTarget;
+            stage = EnvStage::Sustain;
+            stagePos = 0.5;
+        }
+        else
+        {
+            stagePos = juce::jlimit(0.0, 1.0, (1.0 - level) / span);
+        }
+        return level;
+    }
+
+    // Release
+    const double ms = envRelMs(relIdx);
+    if (expMode)
+    {
+        const double tauTicks = std::max(1.0, (ms * 0.32) / kTickMs);
+        const double coef = 1.0 - std::exp(-1.0 / tauTicks);
+        const double minStep = kTickMs / std::max(1.0, ms * 2.5);
+        level -= level * coef + minStep * 0.15;
+    }
+    else
+    {
+        level -= kTickMs / std::max(0.5, ms);
+    }
+
+    if (level <= 0.0005)
+    {
+        level = 0.0;
+        stage = EnvStage::Idle;
+        stagePos = 0.0;
+    }
+    else
+    {
+        stagePos = juce::jlimit(0.0, 1.0, 1.0 - (level / std::max(0.01, relStartLevel)));
+    }
+    return level;
 }
 
 // =============================================================================
@@ -361,13 +384,13 @@ PluginProcessor::PluginProcessor()
     pAdpcmOn = reg(adpcmOn, new juce::AudioParameterBool(
         juce::ParameterID("adpcm_on", 1), "ADPCM Enable", false));
     pAdpcmAmt = reg(adpcmAmt, new juce::AudioParameterFloat(
-        juce::ParameterID("adpcm_amt", 1), "ADPCM Amount", pctRange, 0.0f,
+        juce::ParameterID("adpcm_amt", 1), "ADPCM Amount", pctRange, 1.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
     pAdpcmShift = reg(adpcmShift, new juce::AudioParameterInt(
-        juce::ParameterID("adpcm_shift", 1), "ADPCM Shift", 0, 13, 0,
+        juce::ParameterID("adpcm_shift", 1), "ADPCM Crush", 0, 13, 0,
         juce::AudioParameterIntAttributes().withStringFromValueFunction(
-            [](int v, int) { return v == 0 ? "AUTO" : juce::String(v - 1); })));
+            [](int v, int) { return v == 0 ? "AUTO" : ("CR " + juce::String(v - 1)); })));
     pAdpcmFilter = reg(adpcmFilter, new juce::AudioParameterChoice(
         juce::ParameterID("adpcm_filter", 1), "ADPCM Filter",
         juce::StringArray{ "AUTO", "F0", "F1", "F2", "F3", "F4" }, 0));
@@ -410,13 +433,21 @@ PluginProcessor::PluginProcessor()
     pEnvHold = reg(envHold, new juce::AudioParameterBool(
         juce::ParameterID("env_hold", 1), "ADSR Hold Gate", false));
     pEnvAtk = reg(envAtk, new juce::AudioParameterInt(
-        juce::ParameterID("env_atk", 1), "Attack Shift", 0, 31, 4));
+        juce::ParameterID("env_atk", 1), "Attack", 0, 31, 8,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction(
+            [](int v, int) { return formatEnvMs(envAtkMs(v)); })));
     pEnvDec = reg(envDec, new juce::AudioParameterInt(
-        juce::ParameterID("env_dec", 1), "Decay Shift", 0, 15, 6));
+        juce::ParameterID("env_dec", 1), "Decay", 0, 15, 5,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction(
+            [](int v, int) { return formatEnvMs(envDecMs(v)); })));
     pEnvSus = reg(envSus, new juce::AudioParameterInt(
-        juce::ParameterID("env_sus", 1), "Sustain Level", 0, 15, 10));
+        juce::ParameterID("env_sus", 1), "Sustain Level", 0, 15, 8,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction(
+            [](int v, int) { return juce::String(juce::roundToInt(static_cast<double>(v + 1) * 100.0 / 16.0)) + "%"; })));
     pEnvRel = reg(envRel, new juce::AudioParameterInt(
-        juce::ParameterID("env_rel", 1), "Release Shift", 0, 31, 12));
+        juce::ParameterID("env_rel", 1), "Release", 0, 31, 12,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction(
+            [](int v, int) { return formatEnvMs(envRelMs(v)); })));
     pSweepAmt = reg(sweepAmt, new juce::AudioParameterFloat(
         juce::ParameterID("sweep_amt", 1), "Sweep Depth", biRange, 0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
@@ -605,11 +636,11 @@ void PluginProcessor::resetDspState() noexcept
     std::fill(revBuf.begin(), revBuf.end(), 0.0);
     revPos = 0;
     revPhase = 0.0;
-    revInAccL = revInAccR = 0.0;
-    revInCount = 0;
     revPrevOutL = revPrevOutR = 0.0;
     revCurOutL = revCurOutR = 0.0;
     aaLpL = aaLpR = 0.0;
+    dcX1L = dcY1L = 0.0;
+    dcX1R = dcY1R = 0.0;
     lastMbaseReg = -1;
 
     spuPhase = 0.0;
@@ -618,6 +649,8 @@ void PluginProcessor::resetDspState() noexcept
     lastNoise = 0.0;
     followEnv = 0.0;
     envTrigEnv = 0.0;
+    envSlowEnv = 0.0;
+    envRetrigCool = 0;
     sweepPhase = 0.0;
 
     for (auto& ch : adpcm) ch.reset();
@@ -637,6 +670,7 @@ void PluginProcessor::resetDspState() noexcept
     dampL.reset(); dampR.reset();
 
     smoothInit = false;
+    smSizeScale = 1.0;
     fpdL = 1;
     fpdR = 1;
     uiPeakHold = 0;
@@ -695,32 +729,35 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
 {
     const double dry = sanitize(inSample);
     const int32_t x16 = clamp16(static_cast<int32_t>(std::llround(dry * 32767.0)));
+    const double absX = std::abs(static_cast<double>(x16));
+    if (absX > ch.blockPeakAmp) ch.blockPeakAmp = absX;
+    if (absX > ch.peakAmp) ch.peakAmp = absX;
 
-    // Pick filter & shift (auto every 28 samples from previous block residual, or user forced).
+    // Pick filter (auto every 28 samples from previous block residual, or user forced F0..F4).
     const int filtIdx = (filterSel <= 0) ? ch.autoFilter : juce::jlimit(0, 4, filterSel - 1);
     const auto& coeff = psxspu::kAdpcmFilters[static_cast<size_t>(filtIdx)];
-
-    int shift = 0;
-    if (shiftSel <= 0)
-    {
-        shift = ch.autoShift;
-    }
-    else
-    {
-        shift = juce::jlimit(0, 12, shiftSel - 1);
-    }
 
     const int32_t pred = (coeff[0] * ch.s1 + coeff[1] * ch.s2 + 32) / 64;
     const int32_t res = x16 - pred;
     const double absRes = std::abs(static_cast<double>(res));
     if (absRes > ch.peakRes) ch.peakRes = absRes;
 
-    // Quantize residual to signed 4-bit nibble (-8..+7) scaled by PS1 ADPCM shift.
-    const int32_t scale = 1 << (12 - shift);
-    int32_t nibble = static_cast<int32_t>(std::llround(static_cast<double>(res) / static_cast<double>(scale)));
+    // AUTO uses exact PS1 4-bit adaptive shift; manual CR 0..12 geometrically widens the
+    // quantizer step from autoScale up to 0.65*peakAmp so every step adds crunch without muting.
+    const int32_t autoScale = 1 << (12 - juce::jlimit(0, 12, ch.autoShift));
+    double scale = static_cast<double>(autoScale);
+    if (shiftSel > 0)
+    {
+        const double t = static_cast<double>(juce::jlimit(0, 12, shiftSel - 1)) / 12.0;
+        const double maxSafeScale = std::max(static_cast<double>(autoScale), std::max(64.0, ch.peakAmp * 0.65));
+        const double ratio = maxSafeScale / std::max(1.0, static_cast<double>(autoScale));
+        scale = std::max(1.0, static_cast<double>(autoScale) * std::pow(ratio, t));
+    }
+
+    int32_t nibble = static_cast<int32_t>(std::llround(static_cast<double>(res) / scale));
     nibble = juce::jlimit(-8, 7, nibble);
 
-    const int32_t recon = clamp16(nibble * scale + pred);
+    const int32_t recon = clamp16(static_cast<int32_t>(std::llround(static_cast<double>(nibble) * scale)) + pred);
     ch.s2 = ch.s1;
     ch.s1 = recon;
 
@@ -740,6 +777,8 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
             }
         }
         ch.autoShift = bestShift;
+        ch.peakAmp = std::max(64.0, std::max(ch.blockPeakAmp, ch.peakAmp * 0.72));
+        ch.blockPeakAmp = 0.0;
 
         // Evaluate the 5 PS1 predictor filters on the finished block to pick lowest MSE.
         int bestFilt = 0;
@@ -855,24 +894,31 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
 
     const bool exactHwMode = (clockMode == 0 && std::abs(sizeScale - 1.0) < 1e-6 && std::abs(skew) < 1e-6);
 
-    auto mapOff = [&](int32_t regVal, double skewSide) noexcept -> int64_t
+    auto mapOffF = [&](int32_t regVal, double skewSide) noexcept -> double
     {
         if (exactHwMode)
-            return static_cast<int64_t>(regVal) * 4;
+            return static_cast<double>(static_cast<int64_t>(regVal) * 4);
         const double factor = std::max(0.15, 1.0 + skew * 0.18 * skewSide);
-        return static_cast<int64_t>(std::llround(static_cast<double>(regVal) * 4.0 * totalScale * factor));
+        return static_cast<double>(regVal) * 4.0 * totalScale * factor;
     };
 
     const size_t len = revActiveLen;
     const int64_t cur = static_cast<int64_t>(revPos);
 
-    auto rd = [&](int64_t off) noexcept -> double
+    auto rd = [&](double offF) noexcept -> double
     {
-        return revBuf[wrapIndex(cur + off, len)];
+        if (exactHwMode)
+            return revBuf[wrapIndex(cur + static_cast<int64_t>(offF), len)];
+        const int64_t i0 = static_cast<int64_t>(std::floor(offF));
+        const double frac = offF - static_cast<double>(i0);
+        const double s0 = revBuf[wrapIndex(cur + i0, len)];
+        const double s1 = revBuf[wrapIndex(cur + i0 + 1, len)];
+        return s0 + (s1 - s0) * frac;
     };
-    auto wr = [&](int64_t off, double val) noexcept
+    auto wr = [&](double offF, double val) noexcept
     {
-        revBuf[wrapIndex(cur + off, len)] = quantizeBufSample(val, bitMode);
+        const int64_t idx = exactHwMode ? static_cast<int64_t>(offF) : static_cast<int64_t>(std::llround(offF));
+        revBuf[wrapIndex(cur + idx, len)] = quantizeBufSample(val, bitMode);
     };
 
     // Scale signed 16-bit volume registers (-32768..+32767) to -1.0 .. +0.99997.
@@ -915,28 +961,28 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     }
 
     // Displacements & memory addresses (relative to current buffer address).
-    const int64_t dAPF1   = mapOff(regs[3],  0.0);
-    const int64_t dAPF2   = mapOff(regs[4],  0.0);
-    const int64_t mLSAME  = mapOff(regs[13], -1.0);
-    const int64_t mRSAME  = mapOff(regs[14],  1.0);
-    const int64_t mLCOMB1 = mapOff(regs[15], -1.0);
-    const int64_t mRCOMB1 = mapOff(regs[16],  1.0);
-    const int64_t mLCOMB2 = mapOff(regs[17], -1.0);
-    const int64_t mRCOMB2 = mapOff(regs[18],  1.0);
-    const int64_t dLSAME  = mapOff(regs[19], -1.0);
-    const int64_t dRSAME  = mapOff(regs[20],  1.0);
-    const int64_t mLDIFF  = mapOff(regs[21], -1.0);
-    const int64_t mRDIFF  = mapOff(regs[22],  1.0);
-    const int64_t mLCOMB3 = mapOff(regs[23], -1.0);
-    const int64_t mRCOMB3 = mapOff(regs[24],  1.0);
-    const int64_t mLCOMB4 = mapOff(regs[25], -1.0);
-    const int64_t mRCOMB4 = mapOff(regs[26],  1.0);
-    const int64_t dLDIFF  = mapOff(regs[27], -1.0);
-    const int64_t dRDIFF  = mapOff(regs[28],  1.0);
-    const int64_t mLAPF1  = mapOff(regs[29], -1.0);
-    const int64_t mRAPF1  = mapOff(regs[30],  1.0);
-    const int64_t mLAPF2  = mapOff(regs[31], -1.0);
-    const int64_t mRAPF2  = mapOff(regs[32],  1.0);
+    const double dAPF1   = mapOffF(regs[3],  0.0);
+    const double dAPF2   = mapOffF(regs[4],  0.0);
+    const double mLSAME  = mapOffF(regs[13], -1.0);
+    const double mRSAME  = mapOffF(regs[14],  1.0);
+    const double mLCOMB1 = mapOffF(regs[15], -1.0);
+    const double mRCOMB1 = mapOffF(regs[16],  1.0);
+    const double mLCOMB2 = mapOffF(regs[17], -1.0);
+    const double mRCOMB2 = mapOffF(regs[18],  1.0);
+    const double dLSAME  = mapOffF(regs[19], -1.0);
+    const double dRSAME  = mapOffF(regs[20],  1.0);
+    const double mLDIFF  = mapOffF(regs[21], -1.0);
+    const double mRDIFF  = mapOffF(regs[22],  1.0);
+    const double mLCOMB3 = mapOffF(regs[23], -1.0);
+    const double mRCOMB3 = mapOffF(regs[24],  1.0);
+    const double mLCOMB4 = mapOffF(regs[25], -1.0);
+    const double mRCOMB4 = mapOffF(regs[26],  1.0);
+    const double dLDIFF  = mapOffF(regs[27], -1.0);
+    const double dRDIFF  = mapOffF(regs[28],  1.0);
+    const double mLAPF1  = mapOffF(regs[29], -1.0);
+    const double mRAPF1  = mapOffF(regs[30],  1.0);
+    const double mLAPF2  = mapOffF(regs[31], -1.0);
+    const double mRAPF2  = mapOffF(regs[32],  1.0);
 
     // Input scaling (integer 16-bit domain matches PSXSPX formulas directly).
     const double xf = juce::jlimit(0.0, 1.0, xfeed);
@@ -1175,6 +1221,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smNoiseMix = tNoiseMix;
         smPmonAmt = tPmonAmt;
         smPreDelayMs = tPreDelayMs;
+        smSizeScale = sizeScale;
         smWidth = tWidth;
         smDiffusion = tDiffusion;
         smModDepth = tModDepth;
@@ -1190,6 +1237,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double dWidth = (tWidth - smWidth) * invN;
     const double dDiff = (tDiffusion - smDiffusion) * invN;
     const double dMod = (tModDepth - smModDepth) * invN;
+    const double sizeCoef = 1.0 - std::exp(-1.0 / (0.055 * sr));
+    const double dcR = juce::jlimit(0.95, 0.9998, 1.0 - (kTwoPi * 8.0 / sr));
 
     const bool stereo = numOut >= 2;
     T* outDataL = buffer.getWritePointer(0);
@@ -1201,10 +1250,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double revInc = revRate / sr;
     const double followAtk = 1.0 - std::exp(-1.0 / (0.004 * sr));
     const double followRel = 1.0 - std::exp(-1.0 / (0.085 * sr));
+    const double slowAtk = 1.0 - std::exp(-1.0 / (0.045 * sr));
+    const double slowRel = 1.0 - std::exp(-1.0 / (0.220 * sr));
+    const int retrigCoolSamples = std::max(1, static_cast<int>(std::llround(0.110 * sr)));
     const double sweepHz = 0.08 + std::abs(sweepDepth) * 2.4;
 
     double blockPeak = 0.0;
-    double lastEnvVal = envEnabled ? static_cast<double>(spuEnv.level) / 32767.0 : 1.0;
+    double lastEnvVal = envEnabled ? spuEnv.level : 1.0;
 
     for (int n = 0; n < numSamples; ++n)
     {
@@ -1214,6 +1266,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smNoiseMix += dNoise;
         smPmonAmt += dPmon;
         smPreDelayMs += dPd;
+        smSizeScale += (sizeScale - smSizeScale) * sizeCoef;
+        if (std::abs(sizeScale - smSizeScale) < 1e-5) smSizeScale = sizeScale;
         smWidth += dWidth;
         smDiffusion += dDiff;
         smModDepth += dMod;
@@ -1221,10 +1275,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         double inL = inDataL ? sanitize(static_cast<double>(inDataL[n])) : 0.0;
         double inR = inDataR ? sanitize(static_cast<double>(inDataR[n])) : inL;
 
-        // Input envelope followers (for Noise Follow + ADSR auto-trigger)
+        // Input envelope followers (for Noise Follow + ADSR gate & transient re-trigger)
         const double absIn = std::max(std::abs(inL), std::abs(inR));
         followEnv += (absIn - followEnv) * (absIn > followEnv ? followAtk : followRel);
         envTrigEnv += (absIn - envTrigEnv) * (absIn > envTrigEnv ? followAtk : followRel);
+        const bool isTransient = (envRetrigCool <= 0) && (absIn > 0.045) && (absIn > envSlowEnv * 1.65);
+        envSlowEnv += (absIn - envSlowEnv) * (absIn > envSlowEnv ? slowAtk : slowRel);
+        if (envRetrigCool > 0) --envRetrigCool;
+        bool pendingRetrig = false;
+        if (isTransient)
+        {
+            pendingRetrig = true;
+            envRetrigCool = retrigCoolSamples;
+        }
 
         // 1) Optional SPU-ADPCM block crunch
         if (smAdpcmAmt > 1e-5)
@@ -1240,7 +1303,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
         // 3) Advance 44.1 kHz SPU sub-clock (Noise LFSR, ADSR, Pitch/Gauss)
         spuPhase += spuInc;
-        double envGain = envEnabled ? (static_cast<double>(spuEnv.level) / 32767.0) : 1.0;
+        double envGain = envEnabled ? spuEnv.level : 1.0;
 
         // Store/accumulate input samples so high host rates (48k/96k/192k) never drop transients.
         pitchCh[0].inAcc += inL;
@@ -1257,7 +1320,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             if (envEnabled)
             {
                 const bool trig = envHoldOn || (envTrigEnv > 0.015);
-                envGain = spuEnv.step44k(trig, envExpMode, envAtkShift, envDecShift, envSusIdx, envRelShift);
+                const bool doRetrig = !envHoldOn && pendingRetrig;
+                pendingRetrig = false;
+                envGain = spuEnv.step44k(trig, doRetrig, envExpMode, envAtkShift, envDecShift, envSusIdx, envRelShift);
                 lastEnvVal = envGain;
             }
 
@@ -1397,7 +1462,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         if (clockMode == 2) // Full host rate (bright mode)
         {
             stepReverbTick(revFeedL, revFeedR, clockMode, bitMode,
-                           sizeScale, decayMacro, xfeed, skew,
+                           smSizeScale, decayMacro, xfeed, skew,
                            freezeOn, iirBugOn, wrapGlitchOn,
                            revRate, regs, wetL, wetR);
         }
@@ -1405,23 +1470,16 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         {
             aaLpL += (revFeedL - aaLpL) * aaCoef;
             aaLpR += (revFeedR - aaLpR) * aaCoef;
-            revInAccL += aaLpL;
-            revInAccR += aaLpR;
-            ++revInCount;
 
             revPhase += revInc;
             while (revPhase >= 1.0)
             {
                 revPhase -= 1.0;
-                const double avgL = revInCount > 0 ? (revInAccL / revInCount) : aaLpL;
-                const double avgR = revInCount > 0 ? (revInAccR / revInCount) : aaLpR;
-                revInAccL = revInAccR = 0.0;
-                revInCount = 0;
 
                 revPrevOutL = revCurOutL;
                 revPrevOutR = revCurOutR;
-                stepReverbTick(avgL, avgR, clockMode, bitMode,
-                               sizeScale, decayMacro, xfeed, skew,
+                stepReverbTick(aaLpL, aaLpR, clockMode, bitMode,
+                               smSizeScale, decayMacro, xfeed, skew,
                                freezeOn, iirBugOn, wrapGlitchOn,
                                revRate, regs, revCurOutL, revCurOutR);
             }
@@ -1429,6 +1487,16 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             // Smooth linear interpolation between 22.05k / 11.0k reverb ticks
             wetL = revPrevOutL + (revCurOutL - revPrevOutL) * revPhase;
             wetR = revPrevOutR + (revCurOutR - revPrevOutR) * revPhase;
+        }
+
+        // Gentle ~8 Hz post-tank DC blocker (protects against vIIR=-8000h DC accumulation).
+        {
+            const double dOutL = wetL - dcX1L + dcR * dcY1L;
+            const double dOutR = wetR - dcX1R + dcR * dcY1R;
+            dcX1L = wetL; dcY1L = sanitize(dOutL);
+            dcX1R = wetR; dcY1R = sanitize(dOutR);
+            wetL = dcY1L;
+            wetR = dcY1R;
         }
 
         // 6b) Post-SPU Wet Reverb Shaping (strictly outside pure PS1 hardware loop)
@@ -1645,7 +1713,7 @@ public:
         void paint(juce::Graphics& g) override
         {
             const auto b = getLocalBounds();
-            g.setColour(juce::Colour(0xFF1F2124));
+            g.setColour(juce::Colour(0xFFE8E3D9));
             g.setFont(ui.makeBoldFont(formatter ? 9.5f : 10.0f));
             const int labelY = formatter ? (b.getHeight() - 25) : (b.getHeight() - 15);
             g.drawText(label, 0, labelY, b.getWidth(), 13, juce::Justification::centred, false);
@@ -1654,9 +1722,11 @@ public:
             {
                 const juce::Rectangle<float> vr(3.0f, static_cast<float>(b.getHeight() - 13),
                                                 static_cast<float>(b.getWidth() - 6), 12.0f);
-                g.setColour(juce::Colour(0xFF121518));
+                g.setColour(juce::Colour(0xFF101316));
                 g.fillRoundedRectangle(vr, 2.0f);
-                g.setColour(juce::Colour(0xFF9AD8B0));
+                g.setColour(juce::Colour(0xFF0A0C0E));
+                g.drawRoundedRectangle(vr, 2.0f, 0.8f);
+                g.setColour(juce::Colour(0xFFA8EAB9));
                 g.setFont(ui.makeMediumFont(8.8f));
                 g.drawText(formatter(param.getValue()), vr.toNearestInt(), juce::Justification::centred, false);
             }
@@ -1725,7 +1795,7 @@ public:
             const bool active = queryActive();
             ui.drawLedButton(g, ledRect, active, isMouseOver(), colour);
 
-            g.setColour(active ? juce::Colour(0xFF141517) : juce::Colour(0xFF2B2E32));
+            g.setColour(active ? juce::Colour(0xFFF7F4EE) : juce::Colour(0xFFC8C2B6));
             g.setFont(ui.makeBoldFont(9.5f));
             const auto txtRect = b.withLeft(ledRect.getRight() + 3.0f);
             g.drawText(label, txtRect.toNearestInt(), juce::Justification::centredLeft, false);
@@ -1828,11 +1898,11 @@ public:
         void paint(juce::Graphics& g) override
         {
             const auto b = getLocalBounds();
-            g.setColour(juce::Colour(0xFF1F2124));
+            g.setColour(juce::Colour(0xFFE8E3D9));
             g.setFont(ui.makeBoldFont(10.0f));
             g.drawText(label + "  " + juce::String(juce::roundToInt(param.getValue() * 100.0f)) + "%",
                        0, 0, b.getWidth(), 15, juce::Justification::centred, false);
-            g.setColour(juce::Colour(0xFF4C5056));
+            g.setColour(juce::Colour(0xFFB8B2A6));
             g.setFont(ui.makeMediumFont(8.5f));
             g.drawText("DRY", 4, b.getHeight() - 14, 36, 12, juce::Justification::centredLeft, false);
             g.drawText("WET", b.getWidth() - 40, b.getHeight() - 14, 36, 12, juce::Justification::centredRight, false);
@@ -2168,19 +2238,21 @@ public:
     {
         BasePluginEditor::paint(g);
 
-        // Recessed preset & mode bar background
+        // Recessed preset & mode bar background (matches HardwareLookAndFeel dark panel)
         const juce::Rectangle<float> strip(12.0f, 47.0f, 1056.0f, 29.0f);
-        g.setColour(juce::Colour(0xFF232528).withAlpha(0.14f));
+        g.setColour(juce::Colour(0xFF252420));
         g.fillRoundedRectangle(strip, 3.0f);
-        g.setColour(juce::Colour(0xFF2B2D31).withAlpha(0.35f));
+        g.setColour(juce::Colour(0xFF151412));
         g.drawRoundedRectangle(strip.reduced(0.5f), 3.0f, 1.0f);
+        g.setColour(juce::Colour(0xFF52504A).withAlpha(0.55f));
+        g.drawHorizontalLine(48, strip.getX() + 3.0f, strip.getRight() - 3.0f);
         g.drawVerticalLine(796, 51.0f, 72.0f);
 
         // Unified general / post-SPU Reverb Shaping module (always visible on MAIN + RAW REGS)
         drawModuleBox(g, { 14, 678, 1052, 104 }, "REVERB SHAPING · CORE & SPACE (POST-SPU)");
 
         // Bottom tiny status hint strip
-        g.setColour(juce::Colour(0xFF3E4147));
+        g.setColour(juce::Colour(0xFFC8C2B6));
         g.setFont(hardware().makeMediumFont(9.0f));
         g.drawText(statusText, 18, 785, 1044, 15, juce::Justification::centredLeft, false);
     }
@@ -2218,26 +2290,30 @@ private:
     void drawModuleBox(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& title)
     {
         const auto rf = r.toFloat();
-        g.setColour(juce::Colour(0xFF212326).withAlpha(0.11f));
+        g.setColour(juce::Colour(0xFF272622));
         g.fillRoundedRectangle(rf, 4.0f);
-        g.setColour(juce::Colour(0xFF32353A).withAlpha(0.42f));
+        g.setColour(juce::Colour(0xFF151412));
         g.drawRoundedRectangle(rf.reduced(0.5f), 4.0f, 1.0f);
+        g.setColour(juce::Colour(0xFF52504A).withAlpha(0.55f));
+        g.drawHorizontalLine(r.getY() + 1, rf.getX() + 4.0f, rf.getRight() - 4.0f);
 
-        // Header label strip
-        g.setColour(juce::Colour(0xFF1F2124));
+        // Header label strip (bright warm white on dark brushed rack panel)
+        g.setColour(juce::Colour(0xFFF0ECE4));
         g.setFont(hardware().makeBoldFont(10.5f));
-        g.drawText(title, r.getX() + 10, r.getY() + 6, r.getWidth() - 20, 14,
+        g.drawText(title, r.getX() + 14, r.getY() + 6, r.getWidth() - 28, 14,
                    juce::Justification::centredLeft, false);
-        g.setColour(juce::Colour(0xFF32353A).withAlpha(0.28f));
+        g.setColour(juce::Colour(0xFF52504A).withAlpha(0.70f));
         g.drawHorizontalLine(r.getY() + 23, rf.getX() + 8.0f, rf.getRight() - 8.0f);
 
         // Tiny corner hardware screws
         auto screw = [&](float sx, float sy)
         {
-            g.setColour(juce::Colour(0xFF3B3E44).withAlpha(0.55f));
-            g.fillEllipse(sx - 2.5f, sy - 2.5f, 5.0f, 5.0f);
-            g.setColour(juce::Colour(0xFFC8CCD0).withAlpha(0.5f));
-            g.drawLine(sx - 1.5f, sy - 1.0f, sx + 1.5f, sy + 1.0f, 0.8f);
+            g.setColour(juce::Colour(0xFF6E6B63));
+            g.fillEllipse(sx - 2.9f, sy - 2.9f, 5.8f, 5.8f);
+            g.setColour(juce::Colour(0xFF181715));
+            g.fillEllipse(sx - 2.1f, sy - 2.1f, 4.2f, 4.2f);
+            g.setColour(juce::Colour(0xFF8C887E));
+            g.drawLine(sx - 1.4f, sy - 0.9f, sx + 1.4f, sy + 0.9f, 0.8f);
         };
         screw(rf.getX() + 6.0f, rf.getY() + 6.0f);
         screw(rf.getRight() - 6.0f, rf.getY() + 6.0f);
@@ -2281,9 +2357,9 @@ private:
         addKnob(*mainPage, adpcmAmt, "AMT", 24, 60, 72, 82, Knob::SilverRed,
                 [this](float) { return juce::String(juce::roundToInt(proc.pAdpcmAmt->get() * 100.0f)) + "%"; },
                 "SPU-ADPCM 4-bit block quantization blend");
-        addKnob(*mainPage, adpcmShift, "SHIFT", 102, 60, 72, 82, Knob::PointerIvory,
-                [this](float) { const int v = proc.pAdpcmShift->get(); return v == 0 ? "AUTO" : juce::String(v - 1); },
-                "ADPCM nibble shift (AUTO or forced 0..12)");
+        addKnob(*mainPage, adpcmShift, "CRUSH", 102, 60, 72, 82, Knob::PointerIvory,
+                [this](float) { const int v = proc.pAdpcmShift->get(); return v == 0 ? "AUTO" : ("CR " + juce::String(v - 1)); },
+                "ADPCM quantizer (AUTO = exact PS1 4-bit, CR 0..12 = heavier crunch)");
         addKnob(*mainPage, adpcmFilter, "FILTER", 180, 60, 72, 82, Knob::PointerIvory,
                 [this](float) { return proc.pAdpcmFilter->getCurrentChoiceName(); },
                 "ADPCM linear predictor filter (F0..F4)");
@@ -2333,17 +2409,17 @@ private:
         addLed(*mainPage, envHold, "HOLD",   436, 162, 74, 20, -1, 2, juce::Colour(0xFFD9953B));
 
         addKnob(*mainPage, envAtk, "ATTACK", 294, 196, 98, 98, Knob::SilverRed,
-                [this](float) { return "SH " + juce::String(proc.pEnvAtk->get()); },
-                "PS1 ADSR Attack Shift (0 fast .. 31 slow)");
+                [this](float) { return formatEnvMs(envAtkMs(proc.pEnvAtk->get())); },
+                "ADSR Attack time (1 ms .. 2.5 s, PS1 fake-exp slowdown when EXP is on)");
         addKnob(*mainPage, envDec, "DECAY", 408, 196, 98, 98, Knob::SilverRed,
-                [this](float) { return "SH " + juce::String(proc.pEnvDec->get()); },
-                "PS1 ADSR Decay Shift (always exponential)");
+                [this](float) { return formatEnvMs(envDecMs(proc.pEnvDec->get())); },
+                "ADSR Decay time (10 ms .. 3.0 s, always exponential)");
         addKnob(*mainPage, envSus, "SUSTAIN", 294, 306, 98, 98, Knob::SilverRed,
-                [this](float) { return formatHex16((proc.pEnvSus->get() + 1) * 0x800); },
-                "PS1 ADSR Sustain Level ((N+1) * 800h)");
+                [this](float) { return juce::String(juce::roundToInt(static_cast<double>(proc.pEnvSus->get() + 1) * 100.0 / 16.0)) + "%"; },
+                "ADSR Sustain level (6% .. 100%)");
         addKnob(*mainPage, envRel, "RELEASE", 408, 306, 98, 98, Knob::SilverRed,
-                [this](float) { return "SH " + juce::String(proc.pEnvRel->get()); },
-                "PS1 ADSR Release Shift (0 fast .. 31 slow)");
+                [this](float) { return formatEnvMs(envRelMs(proc.pEnvRel->get())); },
+                "ADSR Release time (15 ms .. 4.0 s, linear or exponential)");
 
         addKnob(*mainPage, sweepAmt, "SWEEP PAN / PHASE", 312, 444, 118, 108, Knob::PointerBrown,
                 [this](float) { return juce::String::formatted("%+.0f%%", proc.pSweepAmt->get() * 100.0f); },
@@ -2584,9 +2660,9 @@ private:
                    noiseBox.toNearestInt(), juce::Justification::centred, false);
 
         // Sweep divider & Input Gate indicator lamp
-        g.setColour(juce::Colour(0xFF32353A).withAlpha(0.28f));
+        g.setColour(juce::Colour(0xFF52504A).withAlpha(0.70f));
         g.drawHorizontalLine(426, 282.0f, 516.0f);
-        g.setColour(juce::Colour(0xFF1F2124));
+        g.setColour(juce::Colour(0xFFE8E3D9));
         g.setFont(hardware().makeBoldFont(9.0f));
         g.drawText("GATE", 452, 472, 54, 14, juce::Justification::centred, false);
         hardware().drawIndicatorLamp(g, { 471.0f, 490.0f, 16.0f, 16.0f },
@@ -2599,7 +2675,7 @@ private:
                                      juce::Colour(0xFFE44C35));
 
         // Mini hint inside bottom of Reverb Core
-        g.setColour(juce::Colour(0xFF4D5157));
+        g.setColour(juce::Colour(0xFFBFB9AC));
         g.setFont(hardware().makeMediumFont(8.4f));
         g.drawText("Switch to RAW REGS above for all 35 hex registers",
                    544, 578, 318, 12, juce::Justification::centred, false);
@@ -2626,14 +2702,14 @@ private:
                 static_cast<float>(cellW - 6),
                 static_cast<float>(cellH - 12));
 
-            g.setColour(juce::Colour(0xFF1A1C1F).withAlpha(0.07f));
+            g.setColour(juce::Colour(0xFF21201C));
             g.fillRoundedRectangle(cell, 3.0f);
-            g.setColour(juce::Colour(0xFF34383E).withAlpha(0.32f));
+            g.setColour(juce::Colour(0xFF47453F));
             g.drawRoundedRectangle(cell.reduced(0.5f), 3.0f, 0.8f);
 
-            g.setColour(meta.isSignedVol ? juce::Colour(0xFF7B4A2D)
-                                         : (meta.name[0] == 'd' ? juce::Colour(0xFF2E5C8A)
-                                                                : juce::Colour(0xFF45494E)));
+            g.setColour(meta.isSignedVol ? juce::Colour(0xFFE5AE7E)
+                                         : (meta.name[0] == 'd' ? juce::Colour(0xFF8ABCEB)
+                                                                : juce::Colour(0xFFCAC5B9)));
             g.setFont(hardware().makeBoldFont(8.5f));
             g.drawText(juce::String("1F80") + meta.port,
                        static_cast<int>(cell.getX() + 4.0f),

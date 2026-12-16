@@ -581,6 +581,271 @@ void suite5_postSpuShapingAndSpace()
         pass("Outer-space stress (8.0x RAM, 200% Decay, 100% Diff/Mod, 44.1..192 kHz) clean under ASan+UBSan");
 }
 
+void suite6_flStudioFixes()
+{
+    std::printf("[Suite 6] FL Studio fixes (ADPCM crunch & headroom, musical ADSR/Retrig, vCOMB1..4, size smooth, DC block)\n");
+    Host h;
+    juce::MidiBuffer midi;
+
+    // 1) ADPCM ON with default AMT=100% must audibly change signal; CR 0..12 must never mute!
+    auto runAdpcm = [&](bool on, int shiftIdx, int filterIdx, double& outRms, double& diffRms)
+    {
+        h.configure(44100.0, 256, 2);
+        h.setDefaults();
+        h.setNorm("mix", 0.0f);
+        h.setBool("gauss_on", false);
+        h.setBool("adpcm_on", on);
+        if (shiftIdx >= 0) h.setInt("adpcm_shift", shiftIdx);
+        if (filterIdx >= 0) h.setChoice("adpcm_filter", filterIdx, 6);
+        double so = 0.0, sd = 0.0;
+        int cnt = 0;
+        for (int b = 0; b < 40; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float t = static_cast<float>(b * 256 + i) / 44100.0f;
+                const float s = 0.35f * std::sin(2.0f * 3.14159265f * 440.0f * t)
+                              + 0.20f * std::sin(2.0f * 3.14159265f * 1730.0f * t);
+                buf.setSample(0, i, s);
+                buf.setSample(1, i, s);
+            }
+            juce::AudioBuffer<float> dry;
+            dry.makeCopyOf(buf);
+            h.proc.processBlock(buf, midi);
+            if (b >= 10)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    const double y = buf.getSample(0, i);
+                    const double d = y - dry.getSample(0, i);
+                    so += y * y;
+                    sd += d * d;
+                    ++cnt;
+                }
+            }
+        }
+        outRms = std::sqrt(so / cnt);
+        diffRms = std::sqrt(sd / cnt);
+    };
+
+    double rmsOff = 0, diffOff = 0, rmsAuto = 0, diffAuto = 0, rmsCr6 = 0, diffCr6 = 0, rmsCr12 = 0, diffCr12 = 0;
+    runAdpcm(false, 0, 0, rmsOff, diffOff);
+    runAdpcm(true, 0, 0, rmsAuto, diffAuto);
+    runAdpcm(true, 7, 1, rmsCr6, diffCr6);   // CR 6, F0
+    runAdpcm(true, 13, 1, rmsCr12, diffCr12); // CR 12, F0
+    if (diffOff < 1e-6 && diffAuto > 0.001 && diffCr6 > diffAuto && diffCr12 > diffCr6
+        && rmsCr6 > 0.15 && rmsCr12 > 0.15)
+    {
+        pass("ADPCM default AMT=100% active & CR 0..12 monotonically crunch without muting (diff auto="
+             + std::to_string(diffAuto) + ", cr6=" + std::to_string(diffCr6)
+             + ", cr12=" + std::to_string(diffCr12) + ", rms12=" + std::to_string(rmsCr12) + ")");
+    }
+    else
+    {
+        fail("ADPCM check failed (diffOff=" + std::to_string(diffOff) + ", diffAuto=" + std::to_string(diffAuto)
+             + ", diffCr6=" + std::to_string(diffCr6) + ", diffCr12=" + std::to_string(diffCr12)
+             + ", rmsCr6=" + std::to_string(rmsCr6) + ", rmsCr12=" + std::to_string(rmsCr12) + ")");
+    }
+
+    // 2) ENV musical timing (default ATK=8 ramps visibly over ~80 ms) + transient retrigger
+    h.configure(44100.0, 256, 2);
+    h.setDefaults();
+    h.setNorm("mix", 0.0f);
+    h.setBool("gauss_on", false);
+    h.setBool("env_on", true);
+    h.setInt("env_atk", 8);  // ~86 ms
+    h.setInt("env_dec", 5);  // ~275 ms
+    h.setInt("env_sus", 6);  // ~44%
+    h.setInt("env_rel", 12); // ~425 ms
+    double earlyEnv = 0.0, midEnv = 0.0, lateEnv = 0.0;
+    for (int b = 0; b < 120; ++b)
+    {
+        juce::AudioBuffer<float> buf(2, 256);
+        for (int i = 0; i < 256; ++i)
+        {
+            const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 44100.0f);
+            buf.setSample(0, i, s);
+            buf.setSample(1, i, s);
+        }
+        h.proc.processBlock(buf, midi);
+        const double r = h.rmsOf(buf, 0, 256);
+        if (b == 2) earlyEnv = r;   // ~12 ms into attack
+        if (b == 16) midEnv = r;    // ~93 ms near peak
+        if (b == 110) lateEnv = r;  // ~640 ms settled near sustain
+    }
+    if (earlyEnv < midEnv * 0.45 && midEnv > lateEnv * 1.4 && lateEnv > 0.10)
+    {
+        pass("ADSR musical Attack->Decay->Sustain confirmed (early=" + std::to_string(earlyEnv)
+             + ", peak=" + std::to_string(midEnv) + ", sus=" + std::to_string(lateEnv) + ")");
+    }
+    else
+    {
+        fail("ADSR timing check failed (early=" + std::to_string(earlyEnv)
+             + ", peak=" + std::to_string(midEnv) + ", sus=" + std::to_string(lateEnv) + ")");
+    }
+
+    // 2b) Transient retrigger during continuous audio
+    double preRetrig = 0.0, postRetrig = 0.0;
+    for (int b = 0; b < 40; ++b)
+    {
+        juce::AudioBuffer<float> buf(2, 256);
+        const float amp = (b == 10) ? 0.95f : 0.25f; // sharp drum-like accent on continuous bed
+        for (int i = 0; i < 256; ++i)
+        {
+            const float s = amp * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 44100.0f);
+            buf.setSample(0, i, s);
+            buf.setSample(1, i, s);
+        }
+        h.proc.processBlock(buf, midi);
+        const double r = h.rmsOf(buf, 0, 256);
+        if (b == 8) preRetrig = r;
+        if (b == 24) postRetrig = r; // after attack ramp back up from sustain
+    }
+    if (postRetrig > preRetrig * 1.3)
+        pass("ADSR transient retrigger animates on continuous audio (pre=" + std::to_string(preRetrig)
+             + ", post=" + std::to_string(postRetrig) + ")");
+    else
+        fail("ADSR transient retrigger weak (pre=" + std::to_string(preRetrig)
+             + ", post=" + std::to_string(postRetrig) + ")");
+
+    // 3) Individual vCOMB1..4 verification + all zero = silence
+    auto hallNoiseRms = [&](const std::string& zeroId) -> double
+    {
+        h.configure(48000.0, 256, 2);
+        h.setDefaults();
+        h.setNorm("mix", 1.0f);
+        if (zeroId == "ALL") { h.setInt("vCOMB1", 0); h.setInt("vCOMB2", 0); h.setInt("vCOMB3", 0); h.setInt("vCOMB4", 0); }
+        else if (!zeroId.empty()) h.setInt(zeroId, 0);
+        uint32_t seed = 0xCAFEBABEu;
+        double sum = 0.0;
+        int cnt = 0;
+        for (int b = 0; b < 220; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                const float s = (static_cast<float>(static_cast<int32_t>(seed)) / 2147483648.0f) * 0.25f;
+                buf.setSample(0, i, s);
+                buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+            if (b >= 140)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    const double y = buf.getSample(0, i);
+                    sum += y * y;
+                    ++cnt;
+                }
+            }
+        }
+        return std::sqrt(sum / cnt);
+    };
+    const double hallBase = hallNoiseRms("");
+    const double c1 = hallNoiseRms("vCOMB1");
+    const double c2 = hallNoiseRms("vCOMB2");
+    const double c3 = hallNoiseRms("vCOMB3");
+    const double c4 = hallNoiseRms("vCOMB4");
+    const double cAll = hallNoiseRms("ALL");
+    if (c1 < hallBase && c2 < hallBase && c3 < hallBase && c4 < hallBase && cAll < 1e-6)
+        pass("All 4 vCOMB taps contribute independently and mute cleanly when all zeroed (base="
+             + std::to_string(hallBase) + ", all0=" + std::to_string(cAll) + ")");
+    else
+        fail("vCOMB tap check failed");
+
+    // 4) DC blocker stops vIIR=-32768 (bug off) from pinning DC offset
+    h.configure(48000.0, 256, 2);
+    h.setDefaults();
+    h.setNorm("mix", 1.0f);
+    h.setInt("vIIR", -32768);
+    h.setBool("rev_iir_bug", false);
+    double dcSum = 0.0; int dcCnt = 0;
+    for (int b = 0; b < 350; ++b)
+    {
+        juce::AudioBuffer<float> buf(2, 256);
+        buf.clear();
+        if (b < 10) for (int i = 0; i < 256; ++i)
+        {
+            const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+            buf.setSample(0, i, s); buf.setSample(1, i, s);
+        }
+        h.proc.processBlock(buf, midi);
+        if (b >= 100) for (int i = 0; i < 256; ++i) { dcSum += buf.getSample(0, i); ++dcCnt; }
+    }
+    const double avgDc = std::abs(dcSum / dcCnt);
+    if (avgDc < 0.01)
+        pass("Post-tank DC blocker keeps vIIR=-8000h DC near zero (|DC|=" + std::to_string(avgDc) + ")");
+    else
+        fail("Post-tank DC blocker weak (|DC|=" + std::to_string(avgDc) + ")");
+
+    // 5) Live rev_size sweep stays finite & smooth
+    h.configure(48000.0, 256, 2);
+    h.setDefaults();
+    h.setNorm("mix", 1.0f);
+    double maxDelta = 0.0, prev = 0.0;
+    bool sweepFinite = true;
+    for (int b = 0; b < 200; ++b)
+    {
+        h.setNorm("rev_size", static_cast<float>(b) / 199.0f);
+        juce::AudioBuffer<float> buf(2, 256);
+        for (int i = 0; i < 256; ++i)
+        {
+            const float s = 0.4f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+            buf.setSample(0, i, s); buf.setSample(1, i, s);
+        }
+        h.proc.processBlock(buf, midi);
+        if (!h.checkFinite(buf, "size sweep")) sweepFinite = false;
+        for (int i = 0; i < 256; ++i)
+        {
+            const double y = buf.getSample(0, i);
+            maxDelta = std::max(maxDelta, std::abs(y - prev));
+            prev = y;
+        }
+    }
+    if (sweepFinite && maxDelta < 0.35)
+        pass("Live rev_size sweep 0.1x->8.0x smooth & finite (maxDelta=" + std::to_string(maxDelta) + ")");
+    else
+        fail("Live rev_size sweep unstable or clicky (maxDelta=" + std::to_string(maxDelta) + ")");
+
+    // 6) Musical band-limited chord wet RMS consistency across 44.1 / 48 / 96 kHz
+    auto hallChordAtSr = [&](double sr) -> double
+    {
+        h.configure(sr, 256, 2);
+        h.setDefaults();
+        h.setNorm("mix", 1.0f);
+        double sum = 0.0; int cnt = 0;
+        const int blocks = static_cast<int>(sr * 1.5 / 256.0);
+        for (int b = 0; b < blocks; ++b)
+        {
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const double t = static_cast<double>(b * 256 + i) / sr;
+                const float s = static_cast<float>(
+                    0.12 * std::sin(2.0 * 3.1415926535 * 220.0 * t)
+                    + 0.12 * std::sin(2.0 * 3.1415926535 * 440.0 * t)
+                    + 0.10 * std::sin(2.0 * 3.1415926535 * 880.0 * t)
+                    + 0.08 * std::sin(2.0 * 3.1415926535 * 1760.0 * t));
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            h.proc.processBlock(buf, midi);
+            if (b >= blocks * 2 / 3) for (int i = 0; i < 256; ++i) { const double y = buf.getSample(0, i); sum += y * y; ++cnt; }
+        }
+        return std::sqrt(sum / cnt);
+    };
+    const double r44 = hallChordAtSr(44100.0);
+    const double r48 = hallChordAtSr(48000.0);
+    const double r96 = hallChordAtSr(96000.0);
+    if (std::abs(r48 - r44) < r44 * 0.25 && std::abs(r96 - r44) < r44 * 0.25)
+        pass("Musical Hall wet level consistent across 44.1/48/96 kHz (44.1="
+             + std::to_string(r44) + ", 48=" + std::to_string(r48) + ", 96=" + std::to_string(r96) + ")");
+    else
+        fail("Sample rate Hall wet mismatch (44.1=" + std::to_string(r44)
+             + ", 48=" + std::to_string(r48) + ", 96=" + std::to_string(r96) + ")");
+}
+
 } // namespace
 
 int main()
@@ -591,6 +856,7 @@ int main()
     suite3_presetsAndClocks();
     suite4_blocksAndFuzz();
     suite5_postSpuShapingAndSpace();
+    suite6_flStudioFixes();
     std::printf("=== Result: %d failure(s) ===\n", failures);
     return failures == 0 ? 0 : 1;
 }
