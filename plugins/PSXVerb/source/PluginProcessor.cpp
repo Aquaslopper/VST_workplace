@@ -61,15 +61,22 @@ inline double estimateNoiseHz(int shift, int stepVal) noexcept
     return 44100.0 / (2.0 * ticksPerShift);
 }
 
-// Convert PS1 VxPitch (0x0000..0x4000) to hex + Hz label.
+// Convert PS1 VxPitch (0x0000..0x4000) to ratio (0.25x..4.0x, never mutes at 0).
+inline double vxPitchToRatio(int raw) noexcept
+{
+    return juce::jlimit(0.25, 4.0, static_cast<double>(raw) / 4096.0);
+}
+
+// Convert PS1 VxPitch (0x0000..0x4000) to hex + semitone readout.
 inline juce::String formatVxPitch(int raw)
 {
-    const double hz = 44100.0 * (static_cast<double>(raw) / 4096.0);
+    const double ratio = vxPitchToRatio(raw);
+    const double st = 12.0 * std::log2(ratio);
     char buf[48] {};
-    if (hz >= 1000.0)
-        std::snprintf(buf, sizeof(buf), "%04Xh · %.1fk", raw & 0xFFFF, hz * 0.001);
+    if (std::abs(st) < 0.05)
+        std::snprintf(buf, sizeof(buf), "%04Xh · 0 st", raw & 0xFFFF);
     else
-        std::snprintf(buf, sizeof(buf), "%04Xh · %.0fHz", raw & 0xFFFF, hz);
+        std::snprintf(buf, sizeof(buf), "%04Xh · %+.1fst", raw & 0xFFFF, st);
     return buf;
 }
 
@@ -130,10 +137,10 @@ constexpr std::array<RegMeta, 32> kMatrixMeta = {{
     // Row 4: 1F801DF0h..FEh
     { PluginProcessor::reg_dLDIFF,  "dLDIFF",  "1DF0h", "Diff-Side Reflect 2 Addr L (/8)",   false, 0x3FFF },
     { PluginProcessor::reg_dRDIFF,  "dRDIFF",  "1DF2h", "Diff-Side Reflect 2 Addr R (/8)",   false, 0x3FFF },
-    { PluginProcessor::reg_mLAPF1,  "mLAPF1",  "1DF4h", "Late APF 1 Addr L (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mRAPF1,  "mRAPF1",  "1DF6h", "Late APF 1 Addr R (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mLAPF2,  "mLAPF2",  "1DF8h", "Late APF 2 Addr L (/8)",            false, 0x3FFF },
-    { PluginProcessor::reg_mRAPF2,  "mRAPF2",  "1DFAh", "Late APF 2 Addr R (/8)",            false, 0x3FFF },
+    { PluginProcessor::reg_mLAPF1,  "mLAPF1",  "1DF4h", "Late APF 1 Addr L (WRAP GLT only)", false, 0x3FFF },
+    { PluginProcessor::reg_mRAPF1,  "mRAPF1",  "1DF6h", "Late APF 1 Addr R (WRAP GLT only)", false, 0x3FFF },
+    { PluginProcessor::reg_mLAPF2,  "mLAPF2",  "1DF8h", "Late APF 2 Addr L (WRAP GLT only)", false, 0x3FFF },
+    { PluginProcessor::reg_mRAPF2,  "mRAPF2",  "1DFAh", "Late APF 2 Addr R (WRAP GLT only)", false, 0x3FFF },
     { PluginProcessor::reg_vLIN,    "vLIN",    "1DFCh", "Reverb Input Vol L",                true,  0 },
     { PluginProcessor::reg_vRIN,    "vRIN",    "1DFEh", "Reverb Input Vol R",                true,  0 },
 }};
@@ -559,8 +566,8 @@ PluginProcessor::PluginProcessor()
         reg(pIdx, p);
     };
 
-    makeSignedReg(0, reg_vLOUT, kRegIds[0], 0x6000);
-    makeSignedReg(1, reg_vROUT, kRegIds[1], 0x6000);
+    makeSignedReg(0, reg_vLOUT, kRegIds[0], static_cast<int>(hall.safeOutVol));
+    makeSignedReg(1, reg_vROUT, kRegIds[1], static_cast<int>(hall.safeOutVol));
     makeOffsetReg(2, reg_mBASE, kRegIds[2], 0xFFFF, static_cast<int>(hall.mBASE));
 
     for (size_t i = 0; i < 32; ++i)
@@ -591,6 +598,9 @@ void PluginProcessor::loadHardwarePreset(int index)
         p->endChangeGesture();
     };
 
+    // Apply balanced per-preset output trims so Half Echo / Chaos Echo never spike louder than Hall.
+    setIntParam(pRegs[0], static_cast<int>(preset.safeOutVol));
+    setIntParam(pRegs[1], static_cast<int>(preset.safeOutVol));
     setIntParam(pRegs[2], static_cast<int>(preset.mBASE));
     for (size_t i = 0; i < 32; ++i)
     {
@@ -673,6 +683,14 @@ void PluginProcessor::resetDspState() noexcept
 
     for (auto& ch : adpcm) ch.reset();
     for (auto& p : pitchCh) p.reset();
+    for (auto& pb : pitchBuf) std::fill(pb.begin(), pb.end(), 0.0);
+    pitchWritePos = 0;
+    grainPhase = { 0.0, 0.5 };
+    smPitchRatio = 1.0;
+    pmonEnv = 0.0;
+    smFreezeBlend = 0.0;
+    smNoiseToRev = 1.0;
+    smSweepDepth = 0.0;
     spuEnv.reset();
 
     modPhase = 0.0;
@@ -691,13 +709,16 @@ void PluginProcessor::resetDspState() noexcept
     smRegsVol.fill(0.0);
 
     clearState = 0;
+    clearPhase = 1.0;
     clearGain = 1.0;
     modeInit = false;
     lastModeHash = 0;
     lastOffsetHash = 0;
     apRegs.fill(0);
     modeFadeState = 0;
+    modePhase = 1.0;
     modeGain = 1.0;
+    modeClearTank = false;
     apClockMode = 0;
     apBitMode = 0;
     apFreeze = false;
@@ -728,6 +749,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     revBuf.assign(kMaxReverbBufLen, 0.0);
     for (auto& b : apfBuf) b.assign(kMaxApfBufLen, 0.0);
+    for (auto& pb : pitchBuf) pb.assign(kPitchBufLen, 0.0);
 
     const size_t maxPd = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.260 * currentSampleRate)));
     preDelayBufL.assign(maxPd, 0.0);
@@ -888,8 +910,12 @@ double PluginProcessor::quantizeBufSample(double v, int bitMode) const noexcept
         const double q = std::round(s / 256.0) * 256.0;
         return juce::jlimit(-32768.0, 32767.0, q);
     }
-    // FLOAT headroom mode (soft guard against runaway only)
-    return juce::jlimit(-1.0e6, 1.0e6, s);
+    // FLOAT headroom mode: soft analog-style ceiling at +/-49152 so resonance can never explode.
+    constexpr double kKnee = 32768.0;
+    constexpr double kSpan = 16384.0;
+    if (s > kKnee)  return kKnee + kSpan * std::tanh((s - kKnee) / kSpan);
+    if (s < -kKnee) return -kKnee + kSpan * std::tanh((s + kKnee) / kSpan);
+    return s;
 }
 
 // =============================================================================
@@ -961,10 +987,16 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         const double s1 = revBuf[wrapIndex(cur + i0 + 1, len)];
         return s0 + (s1 - s0) * frac;
     };
+    const double writeGain = juce::jlimit(0.0, 1.0, 1.0 - smFreezeBlend);
     auto wr = [&](double offF, double val) noexcept
     {
-        const int64_t idx = exactHwMode ? static_cast<int64_t>(offF) : static_cast<int64_t>(std::llround(offF));
-        revBuf[wrapIndex(cur + idx, len)] = quantizeBufSample(val, bitMode);
+        if (writeGain <= 1e-6) return;
+        const size_t wi = wrapIndex(cur + (exactHwMode ? static_cast<int64_t>(offF) : static_cast<int64_t>(std::llround(offF))), len);
+        const double q = quantizeBufSample(val, bitMode);
+        if (writeGain >= 0.999999)
+            revBuf[wi] = q;
+        else
+            revBuf[wi] += (q - revBuf[wi]) * writeGain;
     };
 
     // Smoothed signed 16-bit volume registers (-1.0 .. +1.0)
@@ -986,17 +1018,19 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         }
         else
         {
-            // Push past hardware limits toward infinite outer-space feedback (|vWALL| <= 0.996).
-            // On Delay (vWALL == 0), introduces negative feedback just like Chaos Echo (8100h).
+            // Push toward long lush echo feedback while staying safely bounded (|vWALL| <= 0.94).
             const double push = juce::jlimit(0.0, 1.0, decayMacro - 1.0);
             const double baseSign = (regs[10] > 0) ? 1.0 : -1.0;
-            const double targetAbs = std::abs(vWALL) + (0.996 - std::abs(vWALL)) * push;
-            vWALL = baseSign * std::min(0.996, targetAbs);
+            const double targetAbs = std::abs(vWALL) + (0.94 - std::abs(vWALL)) * push;
+            vWALL = baseSign * std::min(0.94, targetAbs);
         }
     }
+    // Hearing-safety wall feedback clamp (prevents infinite screaming resonance in raw register mode).
+    const double wallLimit = (decayMacro > 1.01) ? 0.94 : 0.88;
+    vWALL = juce::jlimit(-wallLimit, wallLimit, vWALL);
     // Keep APF feedback strictly inside the unit circle (max real PS1 preset is 0.75)
     // unless WRAP GLT is intentionally enabled for raw hardware glitching.
-    const double apfLimit = wrapGlitch ? 0.9999 : 0.82;
+    const double apfLimit = wrapGlitch ? 0.94 : 0.82;
     const double vAPF1  = juce::jlimit(-apfLimit, apfLimit, vols[8]);
     const double vAPF2  = juce::jlimit(-apfLimit, apfLimit, vols[9]);
     const double vLIN   = vols[10];
@@ -1042,7 +1076,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
 
     const bool negateIirOut = iirBug && (regs[5] == -32768);
 
-    if (!freeze)
+    juce::ignoreUnused(freeze);
+    if (writeGain > 1e-6)
     {
         // Same-side reflection IIR (L->L, R->R)
         const double lSamePrev = rd(mLSAME - 1);
@@ -1106,6 +1141,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
             apfBuf[lane][apfPos] = quantizeBufSample(x, bitMode);
             return x;
         }
+        // Always keep isolated output allpasses running during FREEZE so the
+        // frozen revBuf loop streams continuously without a 5.9s ring-buffer gap.
         const double delayed = readPrivateApfMix(lane, dA, dB, xmix);
         const double q = quantizeBufSample(x - g * delayed, bitMode);
         apfBuf[lane][apfPos] = q;
@@ -1113,73 +1150,41 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     };
 
     const bool usePrivateApfs = !wrapGlitch && !apfBuf[0].empty();
-    double lOut = 0.0;
-    double rOut = 0.0;
 
-    if (!freeze)
+    // 4-tap early echo comb filter (always runs continuously; freeze smoothly fades buffer writes to zero)
+    double lOut = vCOMB1 * rd(mLCOMB1) + vCOMB2 * rd(mLCOMB2) + vCOMB3 * rd(mLCOMB3) + vCOMB4 * rd(mLCOMB4);
+    double rOut = vCOMB1 * rd(mRCOMB1) + vCOMB2 * rd(mRCOMB2) + vCOMB3 * rd(mRCOMB3) + vCOMB4 * rd(mRCOMB4);
+
+    if (usePrivateApfs)
     {
-        // 4-tap early echo comb filter
-        lOut = vCOMB1 * rd(mLCOMB1) + vCOMB2 * rd(mLCOMB2) + vCOMB3 * rd(mLCOMB3) + vCOMB4 * rd(mLCOMB4);
-        rOut = vCOMB1 * rd(mRCOMB1) + vCOMB2 * rd(mRCOMB2) + vCOMB3 * rd(mRCOMB3) + vCOMB4 * rd(mRCOMB4);
-
-        if (usePrivateApfs)
-        {
-            lOut = runPrivateApf(0, lOut, vAPF1, dAPF1, dAPF1B, apfMix1);
-            rOut = runPrivateApf(1, rOut, vAPF1, dAPF1, dAPF1B, apfMix1);
-            lOut = runPrivateApf(2, lOut, vAPF2, dAPF2, dAPF2B, apfMix2);
-            rOut = runPrivateApf(3, rOut, vAPF2, dAPF2, dAPF2B, apfMix2);
-        }
-        else
-        {
-            const double lApf1Del = rd(mLAPF1 - dAPF1);
-            const double rApf1Del = rd(mRAPF1 - dAPF1);
-            lOut -= vAPF1 * lApf1Del;
-            rOut -= vAPF1 * rApf1Del;
-            wr(mLAPF1, lOut);
-            wr(mRAPF1, rOut);
-            lOut = quantizeBufSample(lOut, bitMode) * vAPF1 + lApf1Del;
-            rOut = quantizeBufSample(rOut, bitMode) * vAPF1 + rApf1Del;
-
-            const double lApf2Del = rd(mLAPF2 - dAPF2);
-            const double rApf2Del = rd(mRAPF2 - dAPF2);
-            lOut -= vAPF2 * lApf2Del;
-            rOut -= vAPF2 * rApf2Del;
-            wr(mLAPF2, lOut);
-            wr(mRAPF2, rOut);
-            lOut = quantizeBufSample(lOut, bitMode) * vAPF2 + lApf2Del;
-            rOut = quantizeBufSample(rOut, bitMode) * vAPF2 + rApf2Del;
-        }
+        lOut = runPrivateApf(0, lOut, vAPF1, dAPF1, dAPF1B, apfMix1);
+        rOut = runPrivateApf(1, rOut, vAPF1, dAPF1, dAPF1B, apfMix1);
+        lOut = runPrivateApf(2, lOut, vAPF2, dAPF2, dAPF2B, apfMix2);
+        rOut = runPrivateApf(3, rOut, vAPF2, dAPF2, dAPF2B, apfMix2);
     }
     else
     {
-        // Authentic SPUCNT.bit7=0 behavior: stop buffer writes, keep reading buffer!
-        const bool apf1Nz = (std::abs(vAPF1) > 1e-5);
-        const bool apf2Nz = (std::abs(vAPF2) > 1e-5);
-        if (apf2Nz && apf1Nz)
-        {
-            lOut = vCOMB1 * rd(mLCOMB1) + vCOMB2 * rd(mLCOMB2) + vCOMB3 * rd(mLCOMB3) + vCOMB4 * rd(mLCOMB4);
-            rOut = vCOMB1 * rd(mRCOMB1) + vCOMB2 * rd(mRCOMB2) + vCOMB3 * rd(mRCOMB3) + vCOMB4 * rd(mRCOMB4);
-            const double lApf1Del = usePrivateApfs ? readPrivateApfMix(0, dAPF1, dAPF1B, apfMix1) : rd(mLAPF1 - dAPF1);
-            const double rApf1Del = usePrivateApfs ? readPrivateApfMix(1, dAPF1, dAPF1B, apfMix1) : rd(mRAPF1 - dAPF1);
-            lOut = (lOut - vAPF1 * lApf1Del) * vAPF1 + lApf1Del;
-            rOut = (rOut - vAPF1 * rApf1Del) * vAPF1 + rApf1Del;
-            const double lApf2Del = usePrivateApfs ? readPrivateApfMix(2, dAPF2, dAPF2B, apfMix2) : rd(mLAPF2 - dAPF2);
-            const double rApf2Del = usePrivateApfs ? readPrivateApfMix(3, dAPF2, dAPF2B, apfMix2) : rd(mRAPF2 - dAPF2);
-            lOut = (lOut - vAPF2 * lApf2Del) * vAPF2 + lApf2Del;
-            rOut = (rOut - vAPF2 * rApf2Del) * vAPF2 + rApf2Del;
-        }
-        else if (apf2Nz)
-        {
-            lOut = (usePrivateApfs ? readPrivateApfMix(2, dAPF2, dAPF2B, apfMix2) : rd(mLAPF2 - dAPF2))
-                 + vAPF2 * (usePrivateApfs ? readPrivateApfMix(0, dAPF1, dAPF1B, apfMix1) : rd(mLAPF1 - dAPF1));
-            rOut = (usePrivateApfs ? readPrivateApfMix(3, dAPF2, dAPF2B, apfMix2) : rd(mRAPF2 - dAPF2))
-                 + vAPF2 * (usePrivateApfs ? readPrivateApfMix(1, dAPF1, dAPF1B, apfMix1) : rd(mRAPF1 - dAPF1));
-        }
-        else
-        {
-            lOut = usePrivateApfs ? readPrivateApfMix(2, dAPF2, dAPF2B, apfMix2) : rd(mLAPF2 - dAPF2);
-            rOut = usePrivateApfs ? readPrivateApfMix(3, dAPF2, dAPF2B, apfMix2) : rd(mRAPF2 - dAPF2);
-        }
+        const double lApf1Del = rd(mLAPF1 - dAPF1);
+        const double rApf1Del = rd(mRAPF1 - dAPF1);
+        const double lApf1New = lOut - vAPF1 * lApf1Del;
+        const double rApf1New = rOut - vAPF1 * rApf1Del;
+        wr(mLAPF1, lApf1New);
+        wr(mRAPF1, rApf1New);
+        const double lApf1Q = writeGain <= 1e-6 ? rd(mLAPF1) : quantizeBufSample(lApf1New, bitMode);
+        const double rApf1Q = writeGain <= 1e-6 ? rd(mRAPF1) : quantizeBufSample(rApf1New, bitMode);
+        lOut = lApf1Q * vAPF1 + lApf1Del;
+        rOut = rApf1Q * vAPF1 + rApf1Del;
+
+        const double lApf2Del = rd(mLAPF2 - dAPF2);
+        const double rApf2Del = rd(mRAPF2 - dAPF2);
+        const double lApf2New = lOut - vAPF2 * lApf2Del;
+        const double rApf2New = rOut - vAPF2 * rApf2Del;
+        wr(mLAPF2, lApf2New);
+        wr(mRAPF2, rApf2New);
+        const double lApf2Q = writeGain <= 1e-6 ? rd(mLAPF2) : quantizeBufSample(lApf2New, bitMode);
+        const double rApf2Q = writeGain <= 1e-6 ? rd(mRAPF2) : quantizeBufSample(rApf2New, bitMode);
+        lOut = lApf2Q * vAPF2 + lApf2Del;
+        rOut = rApf2Q * vAPF2 + rApf2Del;
     }
 
     // Wet output volume scaling (-1.0 .. +1.0)
@@ -1296,7 +1301,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double tDapf1 = static_cast<double>(regs[3]);
     const double tDapf2 = static_cast<double>(regs[4]);
 
-    // Click-free preset / CLR RAM request: if tank is silent clear immediately; else fade out -> clear -> fade in.
+    // Click-free preset / CLR RAM request: if tank is silent clear immediately; else cosine fade out -> clear -> cosine fade in.
     if (clearRevRequest.exchange(false, std::memory_order_acq_rel))
     {
         if (lastWetEnv < 1e-5 || !smoothInit)
@@ -1311,22 +1316,23 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             apfXfadeActive = { false, false };
             apRegs = regs;
             clearState = 0;
+            clearPhase = 1.0;
             clearGain = 1.0;
         }
         else if (clearState != 1)
         {
             clearState = 1;
+            clearPhase = 0.0;
         }
     }
 
-    // Click-free discrete mode-switch & integer offset-register dip crossfade
+    // Click-free discrete mode-switch & integer offset-register cosine S-curve crossfade.
+    // Note: FREEZE and TO REV ONLY use continuous crossfade blends (zero dip/click!).
     const uint32_t modeHash = (static_cast<uint32_t>(reqClockMode) & 0x3u)
                             | ((static_cast<uint32_t>(reqBitMode) & 0x3u) << 2)
-                            | (reqFreeze ? (1u << 4) : 0u)
                             | (reqIirBug ? (1u << 5) : 0u)
                             | (reqWrapGlitch ? (1u << 6) : 0u)
                             | (reqGauss ? (1u << 7) : 0u)
-                            | (reqNToRev ? (1u << 8) : 0u)
                             | (reqPmonGlitch ? (1u << 9) : 0u);
 
     uint64_t offsetHash = 14695981039346656037ULL;
@@ -1337,6 +1343,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     fnvMix(regs[2]); // mBASE
     for (size_t ri = 13; ri <= 32; ++ri)
         fnvMix(regs[ri]);
+
+    const bool needTankClear = (reqClockMode != apClockMode)
+                            || (reqBitMode != apBitMode)
+                            || (reqWrapGlitch != apWrapGlitch)
+                            || (offsetHash != lastOffsetHash);
 
     auto applyRequestedModes = [&]() noexcept
     {
@@ -1353,16 +1364,23 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         lastOffsetHash = offsetHash;
     };
 
-    if (!modeInit || lastWetEnv < 1e-5)
+    // Never interrupt an active fade-out/fade-in even if lastWetEnv was reset during tank clear.
+    if (!modeInit || (clearState == 0 && modeFadeState == 0 && lastWetEnv < 1e-5))
     {
+        if (modeInit && needTankClear)
+            clearReverbBuffersNow();
         applyRequestedModes();
         modeInit = true;
         modeFadeState = 0;
+        modePhase = 1.0;
         modeGain = 1.0;
+        modeClearTank = false;
     }
     else if (clearState == 0 && (modeHash != lastModeHash || offsetHash != lastOffsetHash) && modeFadeState == 0)
     {
+        modeClearTank = needTankClear;
         modeFadeState = 1;
+        modePhase = 0.0;
     }
 
     // Update RAM telemetry atomics for the editor map.
@@ -1402,10 +1420,17 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smEnvBlend = envEnabled ? 1.0 : 0.0;
         smLowCutBlend = lowCutOn ? 1.0 : 0.0;
         smDampBlend = dampOn ? 1.0 : 0.0;
+        smPitchRatio = vxPitchToRatio(rawVxPitch);
+        smFreezeBlend = reqFreeze ? 1.0 : 0.0;
+        smNoiseToRev = reqNToRev ? 1.0 : 0.0;
+        smSweepDepth = sweepDepth;
         smRegsVol = targetVols;
         smoothInit = true;
     }
 
+    const double tPitchRatio = vxPitchToRatio(rawVxPitch);
+    const double tFreezeBlend = reqFreeze ? 1.0 : 0.0;
+    const double tNoiseToRev = reqNToRev ? 1.0 : 0.0;
     const double dMix = (tMix - smMix) * invN;
     const double dGain = (tOutGain - smOutGain) * invN;
     const double dAdpcm = (tAdpcmAmt - smAdpcmAmt) * invN;
@@ -1419,11 +1444,14 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double apfCoef = 1.0 - std::exp(-1.0 / (0.045 * sr));
     const double sizeCoef = 1.0 - std::exp(-1.0 / (0.055 * sr));
     const double blendCoef = 1.0 - std::exp(-1.0 / (0.015 * sr));
-    const double clearDownStep = 1.0 / std::max(1.0, 0.012 * sr);
-    const double clearUpStep = 1.0 / std::max(1.0, 0.020 * sr);
-    const double modeDownStep = 1.0 / std::max(1.0, 0.006 * sr);
-    const double modeUpStep = 1.0 / std::max(1.0, 0.012 * sr);
+    const double freezeCoef = 1.0 - std::exp(-1.0 / (0.025 * sr));
+    const double pitchCoef = 1.0 - std::exp(-1.0 / (0.015 * sr));
+    const double clearDownStep = 1.0 / std::max(1.0, 0.018 * sr);
+    const double clearUpStep = 1.0 / std::max(1.0, 0.025 * sr);
+    const double modeDownStep = 1.0 / std::max(1.0, 0.018 * sr);
+    const double modeUpStep = 1.0 / std::max(1.0, 0.025 * sr);
     const double apfXfadeStep = 1.0 / std::max(1.0, 0.022 * sr);
+    constexpr double kPi = 3.14159265358979323846;
     const double dcR = juce::jlimit(0.95, 0.9998, 1.0 - (kTwoPi * 8.0 / sr));
     const double tMonoBlend = monoOn ? 1.0 : 0.0;
     const double tEnvBlend = envEnabled ? 1.0 : 0.0;
@@ -1442,19 +1470,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double slowAtk = 1.0 - std::exp(-1.0 / (0.045 * sr));
     const double slowRel = 1.0 - std::exp(-1.0 / (0.220 * sr));
     const int retrigCoolSamples = std::max(1, static_cast<int>(std::llround(0.110 * sr)));
-    const double sweepHz = 0.08 + std::abs(sweepDepth) * 2.4;
 
     double blockPeak = 0.0;
     double lastEnvVal = envEnabled ? spuEnv.level : 1.0;
 
     for (int n = 0; n < numSamples; ++n)
     {
-        // Advance click-free tank clear & discrete mode crossfade envelopes
+        // Advance click-free cosine S-curve tank clear & discrete mode crossfade envelopes
         if (clearState == 1)
         {
-            clearGain -= clearDownStep;
-            if (clearGain <= 0.0)
+            clearPhase += clearDownStep;
+            if (clearPhase >= 1.0)
             {
+                clearPhase = 0.0;
                 clearGain = 0.0;
                 clearReverbBuffersNow();
                 applyRequestedModes();
@@ -1471,36 +1499,49 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 smSkew = skew;
                 clearState = 2;
             }
+            else
+            {
+                clearGain = 0.5 * (1.0 + std::cos(kPi * clearPhase));
+            }
         }
         else if (clearState == 2)
         {
-            clearGain += clearUpStep;
-            if (clearGain >= 1.0) { clearGain = 1.0; clearState = 0; }
+            clearPhase += clearUpStep;
+            if (clearPhase >= 1.0) { clearPhase = 1.0; clearGain = 1.0; clearState = 0; }
+            else { clearGain = 0.5 * (1.0 - std::cos(kPi * clearPhase)); }
         }
 
         if (modeFadeState == 1)
         {
-            modeGain -= modeDownStep;
-            if (modeGain <= 0.0)
+            modePhase += modeDownStep;
+            if (modePhase >= 1.0)
             {
+                modePhase = 0.0;
                 modeGain = 0.0;
+                if (modeClearTank)
+                    clearReverbBuffersNow();
                 applyRequestedModes();
+                modeClearTank = false;
                 modeFadeState = 2;
+            }
+            else
+            {
+                modeGain = 0.5 * (1.0 + std::cos(kPi * modePhase));
             }
         }
         else if (modeFadeState == 2)
         {
-            modeGain += modeUpStep;
-            if (modeGain >= 1.0) { modeGain = 1.0; modeFadeState = 0; }
+            modePhase += modeUpStep;
+            if (modePhase >= 1.0) { modePhase = 1.0; modeGain = 1.0; modeFadeState = 0; }
+            else { modeGain = 0.5 * (1.0 - std::cos(kPi * modePhase)); }
         }
 
         const int clockMode = apClockMode;
         const int bitMode = apBitMode;
-        const bool freezeOn = apFreeze;
+        const bool freezeOn = reqFreeze;
         const bool iirBugOn = apIirBug;
         const bool wrapGlitchOn = apWrapGlitch;
         const bool gaussEnabled = apGauss;
-        const bool nToRev = apNoiseToRev;
         const bool pmonGlitchOn = apPmonGlitch;
 
         const double revRate = (clockMode == 0) ? 22050.0
@@ -1568,6 +1609,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smEnvBlend += (tEnvBlend - smEnvBlend) * blendCoef;
         smLowCutBlend += (tLowCutBlend - smLowCutBlend) * blendCoef;
         smDampBlend += (tDampBlend - smDampBlend) * blendCoef;
+        smFreezeBlend += (tFreezeBlend - smFreezeBlend) * freezeCoef;
+        if (std::abs(tFreezeBlend - smFreezeBlend) < 1e-4) smFreezeBlend = tFreezeBlend;
+        smNoiseToRev += (tNoiseToRev - smNoiseToRev) * blendCoef;
+        if (std::abs(tNoiseToRev - smNoiseToRev) < 1e-4) smNoiseToRev = tNoiseToRev;
+        smSweepDepth += (sweepDepth - smSweepDepth) * blendCoef;
+        smPitchRatio += (tPitchRatio - smPitchRatio) * pitchCoef;
+        if (std::abs(tPitchRatio - smPitchRatio) < 1e-4) smPitchRatio = tPitchRatio;
 
         double inL = inDataL ? sanitize(static_cast<double>(inDataL[n])) : 0.0;
         double inR = inDataR ? sanitize(static_cast<double>(inDataR[n])) : inL;
@@ -1575,6 +1623,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         // Input envelope followers (for Noise Follow + ADSR gate & transient re-trigger)
         const double absIn = std::max(std::abs(inL), std::abs(inR));
         followEnv += (absIn - followEnv) * (absIn > followEnv ? followAtk : followRel);
+        pmonEnv += (absIn - pmonEnv) * (absIn > pmonEnv ? followAtk : followRel);
         envTrigEnv += (absIn - envTrigEnv) * (absIn > envTrigEnv ? followAtk : followRel);
         const bool isTransient = (envRetrigCool <= 0) && (absIn > 0.045) && (absIn > envSlowEnv * 1.65);
         envSlowEnv += (absIn - envSlowEnv) * (absIn > envSlowEnv ? slowAtk : slowRel);
@@ -1593,25 +1642,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             inR = stepAdpcm(adpcm[1], inR, smAdpcmAmt, adpcmShiftSel, adpcmFilterSel);
         }
 
-        // 2) Push into small ring for VxPitch / 4-point Gaussian / PMON stage
-        double dryL = inL;
-        double dryR = inR;
-        const bool pitchActive = gaussEnabled || (rawVxPitch != 0x1000) || (smPmonAmt > 1e-5);
-
-        // 3) Advance 44.1 kHz SPU sub-clock (Noise LFSR, ADSR, Pitch/Gauss)
+        // 2) Advance 44.1 kHz SPU sub-clock (Noise LFSR + ADSR)
         spuPhase += spuInc;
         double envGain = envEnabled ? spuEnv.level : 1.0;
-
-        // Store/accumulate input samples so high host rates (48k/96k/192k) never drop transients.
-        pitchCh[0].inAcc += inL;
-        pitchCh[1].inAcc += inR;
-        ++pitchCh[0].inCount;
-        ++pitchCh[1].inCount;
 
         while (spuPhase >= 1.0)
         {
             spuPhase -= 1.0;
-
             lastNoise = stepNoise44k(nShift, nStep);
 
             if (envEnabled)
@@ -1622,118 +1659,125 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 envGain = spuEnv.step44k(trig, doRetrig, envExpMode, envAtkShift, envDecShift, envSusIdx, envRelShift);
                 lastEnvVal = envGain;
             }
+        }
 
-            if (pitchActive)
+        // 3) Real dual-grain Hann-windowed pitch shifter (VxPITCH + PS1 4-pt Gaussian + PMON + SIGN! glitch)
+        double dryL = inL;
+        double dryR = inR;
+        const bool pitchBypass = (std::abs(smPitchRatio - 1.0) < 1e-4) && (smPmonAmt < 1e-4) && !gaussEnabled;
+
+        if (!pitchBuf[0].empty())
+        {
+            const size_t pCap = pitchBuf[0].size();
+            pitchBuf[0][pitchWritePos] = inL;
+            pitchBuf[1][pitchWritePos] = inR;
+
+            const double grainLen = juce::jlimit(256.0, 2800.0, 0.045 * sr);
+
+            // Envelope-normalized cross-channel modulator so PMON works cleanly at any level
+            const double normFloor = std::max(0.08, pmonEnv);
+            double modL = juce::jlimit(-1.0, 1.0, inR / normFloor);
+            double modR = juce::jlimit(-1.0, 1.0, inL / normFloor);
+            if (smNoiseMix > 0.01)
             {
-                double avgCh[2] {
-                    pitchCh[0].inCount > 0 ? (pitchCh[0].inAcc / pitchCh[0].inCount) : inL,
-                    pitchCh[1].inCount > 0 ? (pitchCh[1].inAcc / pitchCh[1].inCount) : inR
-                };
-                pitchCh[0].inAcc = pitchCh[1].inAcc = 0.0;
-                pitchCh[0].inCount = pitchCh[1].inCount = 0;
+                modL = juce::jlimit(-1.0, 1.0, modL * 0.72 + lastNoise * 0.55);
+                modR = juce::jlimit(-1.0, 1.0, modR * 0.72 + lastNoise * 0.55);
+            }
+            if (pmonGlitchOn)
+            {
+                // Authentic 16-bit signed wraparound fold on modulation depth (SIGN! glitch)
+                const int16_t wL = static_cast<int16_t>(static_cast<int32_t>(std::llround(modL * 32767.0 * 2.4)));
+                const int16_t wR = static_cast<int16_t>(static_cast<int32_t>(std::llround(modR * 32767.0 * 2.4)));
+                modL = static_cast<double>(wL) / 32768.0;
+                modR = static_cast<double>(wR) / 32768.0;
+            }
 
-                for (int ci = 0; ci < 2; ++ci)
+            const double avgMod = 0.5 * (modL + modR);
+            const double instRatio = juce::jlimit(0.20, 4.0, smPitchRatio * (1.0 + avgMod * smPmonAmt * 0.70));
+            const double phaseDelta = (1.0 - instRatio) / grainLen;
+
+            auto readPitchSample = [&](size_t ch, double delaySamp) noexcept -> double
+            {
+                const auto& buf = pitchBuf[ch];
+                const double d = juce::jlimit(3.0, static_cast<double>(pCap - 4), delaySamp);
+                const size_t i0 = static_cast<size_t>(std::floor(d));
+                const double frac = d - static_cast<double>(i0);
+                if (gaussEnabled)
                 {
-                    auto& pc = pitchCh[static_cast<size_t>(ci)];
-                    const auto& other = pitchCh[static_cast<size_t>(1 - ci)];
-                    int32_t step = rawVxPitch;
+                    const size_t gi = static_cast<size_t>(juce::jlimit(0, 255, static_cast<int>(frac * 256.0)));
+                    const double s0 = buf[(pitchWritePos + pCap - (i0 + 2)) % pCap];
+                    const double s1 = buf[(pitchWritePos + pCap - (i0 + 1)) % pCap];
+                    const double s2 = buf[(pitchWritePos + pCap - i0) % pCap];
+                    const double s3 = buf[(pitchWritePos + pCap - (i0 - 1)) % pCap];
+                    constexpr double kInvG = 1.0 / 32768.0;
+                    // As frac increases 0->1 (delay moves older i0 -> i0+1), peak weight 0x59B3 moves s2 -> s1.
+                    return (static_cast<double>(psxspu::kGaussTable[0x000 + gi]) * s0
+                          + static_cast<double>(psxspu::kGaussTable[0x100 + gi]) * s1
+                          + static_cast<double>(psxspu::kGaussTable[0x1FF - gi]) * s2
+                          + static_cast<double>(psxspu::kGaussTable[0x0FF - gi]) * s3) * kInvG;
+                }
+                const double s0 = buf[(pitchWritePos + pCap - i0) % pCap];
+                const double s1 = buf[(pitchWritePos + pCap - (i0 + 1)) % pCap];
+                return s0 + (s1 - s0) * frac;
+            };
 
-                    if (smPmonAmt > 1e-5)
-                    {
-                        const int32_t modSource = (smNoiseMix > 0.01)
-                            ? clamp16(static_cast<int32_t>(std::llround(
-                                (other.lastOut16 / 32768.0 * 0.65 + lastNoise * 0.35) * 32767.0)))
-                            : other.lastOut16;
-                        const int32_t factor = modSource + 0x8000; // 0..0xFFFF (0.00..1.99)
-                        int32_t rawStep = pmonGlitchOn ? static_cast<int32_t>(static_cast<int16_t>(step)) : step;
-                        int32_t modStep = static_cast<int32_t>((static_cast<int64_t>(rawStep) * factor) >> 15);
-                        if (pmonGlitchOn) modStep &= 0xFFFF;
-                        modStep = juce::jlimit(0, 0x4000, modStep);
-                        step = static_cast<int32_t>(std::llround(step + (modStep - step) * smPmonAmt));
-                    }
-                    else if (step > 0x4000)
-                    {
-                        step = 0x4000;
-                    }
+            // Advance dual offset grains (Hann windows sum identically to 1.0 everywhere)
+            for (size_t g = 0; g < 2; ++g)
+            {
+                grainPhase[g] += phaseDelta;
+                while (grainPhase[g] >= 1.0) grainPhase[g] -= 1.0;
+                while (grainPhase[g] < 0.0)  grainPhase[g] += 1.0;
+            }
 
-                    // Advance hardware pitch counter (0x1000 = 1.0 sample / 44.1k tick)
-                    const int32_t sample16 = clamp16(static_cast<int32_t>(std::llround(avgCh[ci] * 32767.0)));
-                    pc.counter += static_cast<uint32_t>(juce::jlimit(0, 0x4000, step));
-                    while (pc.counter >= 0x1000u)
+            if (!pitchBypass)
+            {
+                const bool onlyGauss = (std::abs(smPitchRatio - 1.0) < 1e-4) && (smPmonAmt < 1e-4) && gaussEnabled;
+                if (onlyGauss)
+                {
+                    // Gentle authentic PS1 Gaussian reconstruction filter with minimal latency
+                    dryL = readPitchSample(0, 4.5);
+                    dryR = readPitchSample(1, 4.5);
+                }
+                else
+                {
+                    double accL = 0.0, accR = 0.0;
+                    for (size_t g = 0; g < 2; ++g)
                     {
-                        pc.counter -= 0x1000u;
-                        pc.hist[0] = pc.hist[1];
-                        pc.hist[1] = pc.hist[2];
-                        pc.hist[2] = pc.hist[3];
-                        pc.hist[3] = sample16;
+                        const double p = grainPhase[g];
+                        const double w = 0.5 * (1.0 - std::cos(kTwoPi * p));
+                        const double d = 4.0 + p * grainLen;
+                        accL += readPitchSample(0, d) * w;
+                        accR += readPitchSample(1, d) * w;
                     }
-
-                    if (gaussEnabled)
-                    {
-                        const size_t i = static_cast<size_t>((pc.counter >> 4) & 0xFFu);
-                        int32_t out16 = (static_cast<int32_t>(psxspu::kGaussTable[0x0FF - i]) * pc.hist[0]) >> 15;
-                        out16 += (static_cast<int32_t>(psxspu::kGaussTable[0x1FF - i]) * pc.hist[1]) >> 15;
-                        out16 += (static_cast<int32_t>(psxspu::kGaussTable[0x100 + i]) * pc.hist[2]) >> 15;
-                        out16 += (static_cast<int32_t>(psxspu::kGaussTable[0x000 + i]) * pc.hist[3]) >> 15;
-                        pc.lastOut16 = clamp16(out16);
-                    }
-                    else
-                    {
-                        pc.lastOut16 = pc.hist[3];
-                    }
-                    pc.lastHeld = static_cast<double>(pc.lastOut16) / 32768.0;
+                    dryL = accL;
+                    dryR = accR;
                 }
             }
+
+            if (++pitchWritePos >= pCap) pitchWritePos = 0;
         }
 
-        if (pitchActive)
-        {
-            if (rawVxPitch == 0x1000 && smPmonAmt <= 1e-5 && !gaussEnabled)
-            {
-                dryL = inL;
-                dryR = inR;
-            }
-            else
-            {
-                dryL = pitchCh[0].lastHeld;
-                dryR = pitchCh[1].lastHeld;
-            }
-        }
+        // 4) Noise injection (musical envelope-following + ear-safe tapered level + smooth TO REV crossfade)
+        const double envFollowNorm = juce::jlimit(0.0, 1.0, std::pow(followEnv * 2.2, 1.4));
+        const double followGain = (1.0 - nFollow) + nFollow * envFollowNorm;
+        const double noiseTaper = std::pow(juce::jlimit(0.0, 1.0, smNoiseMix), 1.3) * 0.22;
+        const double noiseSig = lastNoise * noiseTaper * followGain;
+        const double noiseDry = noiseSig * (1.0 - smNoiseToRev);
+        const double noiseRev = noiseSig * smNoiseToRev;
+        dryL += noiseDry;
+        dryR += noiseDry;
 
-        // 4) Noise injection (scaled by Noise Follow envelope)
-        const double followGain = 1.0 - nFollow + nFollow * juce::jlimit(0.0, 2.0, followEnv * 4.5);
-        const double noiseSig = lastNoise * smNoiseMix * followGain * 0.45;
-        if (!nToRev)
-        {
-            dryL += noiseSig;
-            dryR += noiseSig;
-        }
-
-        // 5) ADSR & Sweep stereo volume shaping
-        double swL = 1.0;
-        double swR = 1.0;
-        if (std::abs(sweepDepth) > 1e-4)
-        {
-            sweepPhase += sweepHz / sr;
-            if (sweepPhase >= 1.0) sweepPhase -= 1.0;
-            const double tri = 1.0 - 4.0 * std::abs(sweepPhase - 0.5);
-            const double d = sweepDepth * tri;
-            swL = juce::jlimit(0.0, 1.0, 1.0 - std::max(0.0, d));
-            swR = juce::jlimit(0.0, 1.0, 1.0 + std::min(0.0, d));
-        }
-
+        // 5) ADSR volume shaping
         if (envEnabled || smEnvBlend > 1e-4)
         {
             const double eg = envEnabled ? envGain : 1.0;
             dryL *= 1.0 + (eg - 1.0) * smEnvBlend;
             dryR *= 1.0 + (eg - 1.0) * smEnvBlend;
         }
-        dryL *= swL;
-        dryR *= swR;
 
         // 6) Pre-Delay (0..250 ms) + Reverb feed (with anti-alias filter when downsampling)
-        double revFeedL = dryL + (nToRev ? noiseSig : 0.0);
-        double revFeedR = dryR + (nToRev ? noiseSig : 0.0);
+        double revFeedL = dryL + noiseRev;
+        double revFeedR = dryR + noiseRev;
 
         if (!preDelayBufL.empty())
         {
@@ -1754,6 +1798,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
             if (++preDelayPos >= pdLen) preDelayPos = 0;
         }
+
+        // Ramp tank feed alongside output fade so cleared tanks never launch a sharp wavefront.
+        const double tankFade = clearGain * modeGain;
+        revFeedL *= tankFade;
+        revFeedR *= tankFade;
 
         double wetL = 0.0;
         double wetR = 0.0;
@@ -1800,7 +1849,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         }
 
         // Apply click-free preset clear & discrete mode crossfade ramps to wet tank output.
-        const double tankFade = clearGain * modeGain;
         wetL *= tankFade;
         wetR *= tankFade;
 
@@ -1882,9 +1930,36 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             wetR = mid - side;
         }
 
-        // 7) Mix + Output gain + Mono TV folddown (smoothly crossfaded) + finite/dither safety
+        // 7) Mix + Output gain + Sweep Pan/Phase (both dry & wet!) + Mono TV folddown
         double outL = (dryL * (1.0 - smMix) + wetL * smMix) * smOutGain;
         double outR = (dryR * (1.0 - smMix) + wetR * smMix) * smOutGain;
+
+        if (std::abs(smSweepDepth) > 1e-4)
+        {
+            const double effSweepHz = 0.15 + std::abs(smSweepDepth) * 3.05;
+            sweepPhase += effSweepHz / sr;
+            if (sweepPhase >= 1.0) sweepPhase -= std::floor(sweepPhase);
+            const double lfo = std::sin(kTwoPi * sweepPhase);
+            if (smSweepDepth > 0.0)
+            {
+                // Smooth equal-power stereo auto-pan sweep (0% = center, +100% = full L<->R pan)
+                const double depth = juce::jlimit(0.0, 1.0, smSweepDepth);
+                const double pan = 0.5 + 0.5 * depth * lfo; // 0..1
+                const double gL = std::cos(pan * (kPi * 0.5)) * 1.41421356237;
+                const double gR = std::sin(pan * (kPi * 0.5)) * 1.41421356237;
+                outL *= 1.0 + (gL - 1.0) * depth;
+                outR *= 1.0 + (gR - 1.0) * depth;
+            }
+            else
+            {
+                // Authentic PS1 negative-volume stereo phase sweep: R sweeps smoothly +1 <-> -1!
+                const double depth = juce::jlimit(0.0, 1.0, -smSweepDepth);
+                const double gL = 1.0 - 0.35 * depth * (0.5 - 0.5 * lfo);
+                const double gR = 1.0 - depth * (1.0 - lfo); // at depth=1: sweeps +1 -> 0 -> -1!
+                outL *= gL;
+                outR *= gR;
+            }
+        }
 
         if (smMonoBlend > 1e-4)
         {
@@ -1893,12 +1968,25 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             outR += (m - outR) * smMonoBlend;
         }
 
-        outL = sanitize(outL) + ditherOffset(fpdL);
-        outR = sanitize(outR) + ditherOffset(fpdR);
+        outL = sanitize(outL);
+        outR = sanitize(outR);
 
-        // Soft safety ceiling against extreme raw-register resonance
-        outL = juce::jlimit(-4.0, 4.0, outL);
-        outR = juce::jlimit(-4.0, 4.0, outR);
+        // Stereo-linked hearing-protection soft limiter + brickwall ceiling (-0.45 dBFS).
+        // Linear and bit-clean below 0.70 (-3.1 dBFS); mathematically cannot exceed +/-0.95.
+        constexpr double kKnee = 0.70;
+        constexpr double kCeiling = 0.944; // -0.50 dBFS
+        constexpr double kSpan = kCeiling - kKnee;
+        const double linkPk = std::max(std::abs(outL), std::abs(outR));
+        if (linkPk > kKnee)
+        {
+            const double safePk = kKnee + kSpan * std::tanh((linkPk - kKnee) / kSpan);
+            const double atten = safePk / linkPk;
+            outL *= atten;
+            outR *= atten;
+        }
+
+        outL = juce::jlimit(-0.95, 0.95, outL + ditherOffset(fpdL));
+        outR = juce::jlimit(-0.95, 0.95, outR + ditherOffset(fpdR));
 
         const double pk = std::max(std::abs(outL), std::abs(outR));
         if (pk > blockPeak) blockPeak = pk;
@@ -2680,10 +2768,10 @@ private:
 
         addKnob(*mainPage, vxPitch, "VxPITCH", 30, 152, 108, 104, Knob::FlutedSilver,
                 [this](float) { return formatVxPitch(proc.pVxPitch->get()); },
-                "PS1 sample rate register (1000h = 44.1 kHz, 4000h = 176.4 kHz)");
+                "Dual-grain pitch shifter (-24 to +24 st, 1000h = unity, never mutes)");
         addKnob(*mainPage, pmonAmt, "PMON", 150, 160, 92, 92, Knob::PointerBlue,
                 [this](float) { return juce::String(juce::roundToInt(proc.pPmonAmt->get() * 100.0f)) + "%"; },
-                "Cross-channel Pitch Modulation (PMON)");
+                "Cross-channel envelope-normalized pitch modulation (vibrato / FM)");
 
         // --- Module 2: NOISE GEN (x=14..262, y=310..596) ---
         addKnob(*mainPage, noiseShift, "SHIFT", 32, 344, 96, 100, Knob::SilverRed,
@@ -2704,7 +2792,7 @@ private:
                 "Blend 16-bit LFSR noise into signal path");
         addKnob(*mainPage, noiseFollow, "FOLLOW", 148, 456, 84, 90, Knob::PointerBlue,
                 [this](float) { return juce::String(juce::roundToInt(proc.pNoiseFollow->get() * 100.0f)) + "%"; },
-                "Gate noise by input amplitude envelope");
+                "0% = constant floor · 100% = dynamic envelope gate (silent in pauses)");
 
         addLed(*mainPage, noiseToRev, "TO REV ONLY", 28, 550, 114, 20, -1, 2, juce::Colour(0xFF4CC384));
         addLed(*mainPage, noiseExt,   "EXT STEP",    152, 550, 96, 20, -1, 2, juce::Colour(0xFFD9953B));
@@ -2737,7 +2825,7 @@ private:
 
         addKnob(*mainPage, sweepAmt, "SWEEP PAN / PHASE", 312, 444, 118, 108, Knob::PointerBrown,
                 [this](float) { return juce::String::formatted("%+.0f%%", proc.pSweepAmt->get() * 100.0f); },
-                "Stereo Sweep Volume modulation (negative inverts phase)");
+                "+ = stereo auto-pan sweep · - = R polarity phase sweep (dry + wet)");
 
         // --- Module 4: REVERB CORE (x=536..870, y=4..596) ---
         mainRamMap = std::make_unique<RamMapWidget>(hardware(), proc);
@@ -2853,7 +2941,7 @@ private:
                    "Room / RAM size scaler (0.10x..8.00x — outer space beyond 512 KB!)");
         placeShape(2, revDecay, "DECAY", Knob::SilverRed,
                    [this](float) { return juce::String(juce::roundToInt(proc.pRevDecay->get() * 100.0f)) + "%"; },
-                   "Tail time scaler (100% = exact PS1 vWALL, up to 200% endless feedback)");
+                   "Tail time scaler (100% = preset vWALL, max 200% safe <=94% long tail)");
         placeShape(3, revLowCut, "LOW-CUT", Knob::PointerIvory,
                    [this](float)
                    {
@@ -2969,8 +3057,8 @@ private:
         const double hz = estimateNoiseHz(proc.pNoiseShift->get(), effStep);
         g.setColour(juce::Colour(0xFF9AD8B0));
         g.setFont(hardware().makeMediumFont(8.8f));
-        g.drawText(juce::String::formatted("LFSR ~%.0f Hz  (SHIFT %X / STEP %d)",
-                                           hz, proc.pNoiseShift->get(), effStep),
+        g.drawText(juce::String::formatted("LFSR ~%.0f Hz  (%s)",
+                                           hz, proc.pNoiseToRev->get() ? "-> REV" : "-> DRY+REV"),
                    noiseBox.toNearestInt(), juce::Justification::centred, false);
 
         // Sweep divider & Input Gate indicator lamp

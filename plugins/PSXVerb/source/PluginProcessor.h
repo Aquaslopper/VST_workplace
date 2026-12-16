@@ -293,6 +293,17 @@ private:
     double modPhase = 0.0;
     Biquad lowCutL, lowCutR, dampL, dampR;
 
+    // Real dual-grain Hann-windowed pitch-shifter delay buffer (supports VxPITCH, GAUSS, PMON, SIGN!)
+    static constexpr size_t kPitchBufLen = 8192;
+    std::array<std::vector<double>, 2> pitchBuf;
+    size_t pitchWritePos = 0;
+    std::array<double, 2> grainPhase { 0.0, 0.5 };
+    double smPitchRatio = 1.0;
+    double pmonEnv = 0.0;
+    double smFreezeBlend = 0.0;
+    double smNoiseToRev = 1.0;
+    double smSweepDepth = 0.0;
+
     // Smoothing & click-free transition state
     bool smoothInit = false;
     double smMix = 0.38;
@@ -317,18 +328,21 @@ private:
     // Order: vLOUT, vROUT, vIIR, vCOMB1..4, vWALL, vAPF1, vAPF2, vLIN, vRIN
     std::array<double, 12> smRegsVol {};
 
-    // Click-free preset / CLR RAM fade state (0=idle, 1=fading out, 2=fading in)
+    // Click-free preset / CLR RAM cosine S-curve fade state (0=idle, 1=fading out, 2=fading in)
     int clearState = 0;
+    double clearPhase = 1.0;
     double clearGain = 1.0;
     double lastWetEnv = 0.0;
 
-    // Click-free discrete mode-switch & integer register dip crossfade
+    // Click-free discrete mode-switch & integer register cosine S-curve crossfade
     bool modeInit = false;
     uint32_t lastModeHash = 0;
     uint64_t lastOffsetHash = 0;
     std::array<int32_t, 35> apRegs {};
     int modeFadeState = 0; // 0=idle, 1=fading out, 2=fading in
+    double modePhase = 1.0;
     double modeGain = 1.0;
+    bool modeClearTank = false;
     int apClockMode = 0;
     int apBitMode = 0;
     bool apFreeze = false;
