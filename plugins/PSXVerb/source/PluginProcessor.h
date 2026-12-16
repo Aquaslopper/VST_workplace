@@ -252,7 +252,7 @@ private:
     juce::AudioParameterFloat* pAdpcmAmt = nullptr;
     juce::AudioParameterInt* pAdpcmShift = nullptr;
     juce::AudioParameterFloat* pAdpcmClamp = nullptr;
-    juce::AudioParameterInt* pVxPitch = nullptr;
+    juce::AudioParameterFloat* pVxPitch = nullptr;
     juce::AudioParameterBool* pGaussOn = nullptr;
     juce::AudioParameterFloat* pPmonAmt = nullptr;
     juce::AudioParameterBool* pPmonGlitch = nullptr;

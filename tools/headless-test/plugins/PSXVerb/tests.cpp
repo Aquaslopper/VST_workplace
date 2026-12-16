@@ -4,9 +4,14 @@
 #include "PsxSpuTables.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -423,7 +428,7 @@ void suite4_blocksAndFuzz()
     h.setDefaults();
     h.setBool("adpcm_on", true);
     h.setNorm("adpcm_amt", 1.0f);
-    h.setInt("vx_pitch", 0x0800);
+    h.setFloat("vx_pitch", -12.0f);
     h.setBool("gauss_on", true);
     h.setNorm("pmon_amt", 0.7f);
     h.setBool("pmon_glitch", true);
@@ -1159,16 +1164,16 @@ void suite8_hearingSafetyAndControls()
     if (safeOk)
         pass("All 10 presets + extreme stress bounded <= 0.95 (-0.45 dBFS) and Chaos Echo decays (maxPk=" + std::to_string(globalMax) + ")");
 
-    // 2) VxPITCH shifts pitch across 0000h..4000h without muting
+    // 2) VxPITCH shifts pitch across -24..+24 st without muting (0.0 st centered at 0.50)
     bool pitchOk = true;
-    struct PitchCase { int vp; double expHz; };
-    const PitchCase pitchCases[] = { { 0x0000, 110.0 }, { 0x0800, 220.0 }, { 0x1000, 440.0 }, { 0x2000, 880.0 }, { 0x4000, 1760.0 } };
+    struct PitchCase { float st; double expHz; };
+    const PitchCase pitchCases[] = { { -24.0f, 110.0 }, { -12.0f, 220.0 }, { 0.0f, 440.0 }, { 12.0f, 880.0 }, { 24.0f, 1760.0 } };
     for (const auto& pc : pitchCases)
     {
         h.configure(48000.0, 256, 2);
         h.setDefaults();
         h.setNorm("mix", 0.0f);
-        h.setInt("vx_pitch", pc.vp);
+        h.setFloat("vx_pitch", pc.st);
         int zc = 0, cnt = 0; float prev = 0.0f; double rms = 0.0;
         for (int b = 0; b < 180; ++b)
         {
@@ -1190,11 +1195,11 @@ void suite8_hearingSafetyAndControls()
         const double estHz = static_cast<double>(zc) / (static_cast<double>(cnt) / 48000.0);
         if (std::sqrt(rms / cnt) < 0.08 || std::abs(estHz - pc.expHz) > pc.expHz * 0.08)
         {
-            fail("VxPitch mismatch at " + std::to_string(pc.vp) + " estHz=" + std::to_string(estHz));
+            fail("VxPitch mismatch at " + std::to_string(pc.st) + " st estHz=" + std::to_string(estHz));
             pitchOk = false;
         }
     }
-    if (pitchOk) pass("VxPITCH cleanly shifts 440 Hz across 0000h(110Hz)..4000h(1760Hz) without muting");
+    if (pitchOk) pass("VxPITCH cleanly shifts 440 Hz across -24 st (110 Hz)..+24 st (1760 Hz) without muting");
 
     // 3) PMON & SIGN! strongly modulate and wrap polarity
     auto runPmon = [&](float amt, bool sign) -> std::vector<float>
@@ -2010,11 +2015,971 @@ void suite11_redesignFixes()
     }
 }
 
+bool isPrintableAscii(const juce::String& s)
+{
+    if (s.isEmpty()) return false;
+    for (int i = 0; i < s.length(); ++i)
+    {
+        const auto ch = static_cast<uint32_t>(s[i]);
+        if (ch < 0x20u || ch > 0x7Eu) return false;
+    }
+    return true;
+}
+
+struct Rng
+{
+    uint32_t s = 0x51A7BEEFu;
+    uint32_t nextU32() noexcept
+    {
+        uint32_t x = s;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        s = x;
+        return x;
+    }
+    float next01() noexcept { return static_cast<float>(nextU32() & 0x00FFFFFFu) / 16777215.0f; }
+    float nextBi() noexcept { return next01() * 2.0f - 1.0f; }
+    int nextInt(int lo, int hi) noexcept { return lo + static_cast<int>(nextU32() % static_cast<uint32_t>(hi - lo + 1)); }
+};
+
+void suite12_all55ParamsAndCalibration()
+{
+    std::printf("[Suite 12] Exhaustive 55-param sweep, knob calibration, preset reachability & ASCII labels\n");
+    constexpr double kCeiling = 0.8925; // -1.0 dBFS (0.891251) + tiny float margin
+    juce::MidiBuffer midi;
+
+    // 1) Exhaustive sweep of all 55 parameters (discrete steps + 9 float stops + live ramp)
+    {
+        Host h;
+        h.configure(48000.0, 128, 2);
+        bool allOk = true;
+        int sweptParams = 0;
+        int sweptStops = 0;
+        double worstPk = 0.0;
+        int phase = 0;
+        auto runBlock = [&](const std::string& ctx)
+        {
+            juce::AudioBuffer<float> buf(2, 128);
+            for (int i = 0; i < 128; ++i)
+            {
+                const float t = static_cast<float>(phase++) / 48000.0f;
+                const float s = 0.25f * std::sin(2.0f * 3.14159265f * 330.0f * t)
+                              + 0.12f * std::sin(2.0f * 3.14159265f * 1320.0f * t);
+                buf.setSample(0, i, s);
+                buf.setSample(1, i, s * 0.9f);
+            }
+            h.proc.processBlock(buf, midi);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float* d = buf.getReadPointer(ch);
+                for (int i = 0; i < 128; ++i)
+                {
+                    const double y = static_cast<double>(d[i]);
+                    if (!isFiniteDouble(y))
+                    {
+                        fail("Sweep non-finite on " + ctx);
+                        allOk = false;
+                        return;
+                    }
+                    worstPk = std::max(worstPk, std::abs(y));
+                    if (std::abs(y) > kCeiling)
+                    {
+                        fail("Sweep exceeded -1.0 dBFS ceiling on " + ctx + " (" + std::to_string(y) + ")");
+                        allOk = false;
+                        return;
+                    }
+                }
+            }
+        };
+
+        for (auto& [id, p] : h.byId)
+        {
+            ++sweptParams;
+            h.setDefaults();
+            if (!isPrintableAscii(p->getName(64)))
+            {
+                fail("Non-ASCII/empty param name: " + id);
+                allOk = false;
+            }
+            const float defNorm = p->getDefaultValue();
+            if (!isFiniteDouble(defNorm) || defNorm < -1e-6f || defNorm > 1.0f + 1e-6f)
+            {
+                fail("Default norm out of [0,1]: " + id);
+                allOk = false;
+            }
+
+            if (auto* pf = dynamic_cast<juce::AudioParameterFloat*>(p))
+            {
+                float prevVal = -1e30f;
+                for (int s = 0; s <= 8; ++s)
+                {
+                    const float u = static_cast<float>(s) / 8.0f;
+                    const float v = pf->convertFrom0to1(u);
+                    if (v < prevVal - 1e-4f)
+                    {
+                        fail("Non-monotonic range on " + id);
+                        allOk = false;
+                    }
+                    prevVal = v;
+                    const float uBack = pf->convertTo0to1(v);
+                    if (std::abs(uBack - u) > 0.02f)
+                    {
+                        fail("Range round-trip drift on " + id + " u=" + std::to_string(u));
+                        allOk = false;
+                    }
+                    p->setValueNotifyingHost(u);
+                    if (!isPrintableAscii(p->getCurrentValueAsText()))
+                    {
+                        fail("Non-ASCII/empty text on " + id + " at u=" + std::to_string(u));
+                        allOk = false;
+                    }
+                    runBlock(id + "@" + std::to_string(s));
+                    ++sweptStops;
+                }
+                // Live continuous automation ramp 0 -> 1 -> 0
+                for (int b = 0; b < 16; ++b)
+                {
+                    const float u = b < 8 ? static_cast<float>(b) / 7.0f : static_cast<float>(15 - b) / 7.0f;
+                    p->setValueNotifyingHost(u);
+                    runBlock(id + " ramp");
+                }
+            }
+            else if (auto* pi = dynamic_cast<juce::AudioParameterInt*>(p))
+            {
+                const auto& r = pi->getNormalisableRange();
+                const int lo = static_cast<int>(std::lround(r.start));
+                const int hi = static_cast<int>(std::lround(r.end));
+                for (int v = lo; v <= hi; ++v)
+                {
+                    p->setValueNotifyingHost(pi->convertTo0to1(v));
+                    if (pi->get() != v)
+                    {
+                        fail("Int param mismatch on " + id + " expected " + std::to_string(v));
+                        allOk = false;
+                    }
+                    if (!isPrintableAscii(p->getCurrentValueAsText()))
+                    {
+                        fail("Non-ASCII/empty text on " + id + "=" + std::to_string(v));
+                        allOk = false;
+                    }
+                    runBlock(id + "=" + std::to_string(v));
+                    ++sweptStops;
+                }
+            }
+            else if (auto* pc = dynamic_cast<juce::AudioParameterChoice*>(p))
+            {
+                const int n = pc->choices.size();
+                for (int v = 0; v < n; ++v)
+                {
+                    p->setValueNotifyingHost(n > 1 ? static_cast<float>(v) / static_cast<float>(n - 1) : 0.0f);
+                    if (pc->getIndex() != v || !isPrintableAscii(p->getCurrentValueAsText()))
+                    {
+                        fail("Choice mismatch/non-ASCII on " + id + "=" + std::to_string(v));
+                        allOk = false;
+                    }
+                    runBlock(id + "=" + std::to_string(v));
+                    ++sweptStops;
+                }
+            }
+            else
+            {
+                for (float u : { 0.0f, 1.0f })
+                {
+                    p->setValueNotifyingHost(u);
+                    if (!isPrintableAscii(p->getCurrentValueAsText()))
+                    {
+                        fail("Bool non-ASCII/empty text on " + id);
+                        allOk = false;
+                    }
+                    runBlock(id + "=" + std::to_string(static_cast<int>(u)));
+                    ++sweptStops;
+                }
+            }
+        }
+        if (allOk && sweptParams == PluginProcessor::numParams)
+            pass("All " + std::to_string(sweptParams) + " params swept (" + std::to_string(sweptStops)
+                 + " stops + live ramps): finite, ASCII, monotonic, peak=" + std::to_string(worstPk) + " <= -1.0 dBFS");
+        else
+            fail("Exhaustive 55-param sweep failed (swept=" + std::to_string(sweptParams) + ")");
+    }
+
+    // 2) Knob calibration: 12-o'clock unity/neutral centering, no dead zone on vx_pitch, perceptual midpoints
+    {
+        Host h;
+        bool calOk = true;
+        auto checkMid = [&](const std::string& id, float expected, float tol)
+        {
+            auto* pf = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at(id));
+            if (!pf) { fail("Not float: " + id); calOk = false; return; }
+            const float mid = pf->convertFrom0to1(0.5f);
+            if (std::abs(mid - expected) > tol)
+            {
+                fail("Midpoint mismatch on " + id + ": got " + std::to_string(mid)
+                     + " expected " + std::to_string(expected) + " +/- " + std::to_string(tol));
+                calOk = false;
+            }
+        };
+        auto checkDefNorm = [&](const std::string& id, float expected, float tol)
+        {
+            const float dn = h.byId.at(id)->getDefaultValue();
+            if (std::abs(dn - expected) > tol)
+            {
+                fail("Default norm mismatch on " + id + ": got " + std::to_string(dn));
+                calOk = false;
+            }
+        };
+
+        // Unity / neutral values dead-center at 12 o'clock (0.50)
+        checkMid("vx_pitch", 0.0f, 0.02f);
+        checkDefNorm("vx_pitch", 0.5f, 0.002f);
+        checkMid("rev_size", 1.0f, 0.02f);
+        checkDefNorm("rev_size", 0.5f, 0.005f);
+        for (const char* unityId : { "rev_decay", "rev_width", "in_l", "in_r", "out_l", "out_r", "out_gain" })
+            checkMid(unityId, 1.0f, 0.01f);
+        for (const char* zeroId : { "vWALL", "vAPF1", "vAPF2", "sweep_amt", "rev_skew" })
+            checkMid(zeroId, 0.0f, 0.01f);
+
+        // Perceptual skewed midpoints
+        checkMid("comb_time1", 79.0f, 2.0f);
+        checkMid("comb_time2", 53.5f, 1.5f);
+        checkMid("dAPF1", 38.4f, 1.5f);
+        checkMid("dAPF2", 38.4f, 1.5f);
+        checkMid("vIIR", 0.32f, 0.02f);
+        checkMid("rev_pre_delay", 53.6f, 1.5f);
+        checkMid("rev_lowcut", 114.0f, 4.0f);
+        checkMid("rev_damping", 3900.0f, 150.0f);
+        checkMid("rev_mod_rate", 0.73f, 0.04f);
+        checkMid("pmon_amt", 0.315f, 0.015f);
+        checkMid("noise_mix", 0.344f, 0.015f);
+        checkMid("rev_mod_depth", 0.344f, 0.015f);
+
+        // vx_pitch extremes have zero dead zone (old 0..0x4000 had 0..1024 clamped at 0.25x)
+        auto* pPitch = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at("vx_pitch"));
+        if (!pPitch || pPitch->getCurrentValueAsText() != "0.0 st"
+            || std::abs(pPitch->convertFrom0to1(0.0f) - (-24.0f)) > 0.02f
+            || std::abs(pPitch->convertFrom0to1(1.0f) - 24.0f) > 0.02f
+            || std::abs(pPitch->convertFrom0to1(0.04f) - pPitch->convertFrom0to1(0.0f)) < 1.5f)
+        {
+            fail("vx_pitch range/dead-zone check failed");
+            calOk = false;
+        }
+
+        if (calOk)
+            pass("Knob calibration OK (unity/neutral at 12 o'clock, perceptual midpoints, vx_pitch dead-zone gone)");
+    }
+
+    // 3) All 10 hardware presets reachability across every preset-loaded reverb register
+    {
+        Host h;
+        bool reachOk = true;
+        for (int i = 0; i < 10; ++i)
+        {
+            h.proc.loadHardwarePreset(i);
+            const auto& pr = psxspu::kReverbPresets[static_cast<size_t>(i)];
+            const bool isOff = (i == 9);
+            auto checkReg = [&](const std::string& id, float target, float tol)
+            {
+                auto* pf = dynamic_cast<juce::AudioParameterFloat*>(h.byId.at(id));
+                if (!pf || std::abs(pf->get() - target) > tol)
+                {
+                    fail("Preset " + std::to_string(i) + " reg " + id + " got "
+                         + std::to_string(pf ? pf->get() : -999.0f) + " expected " + std::to_string(target));
+                    reachOk = false;
+                }
+            };
+            const float expViir = isOff ? 0.05f : static_cast<float>(psxspu::regSigned(pr.regs[psxspu::R_vIIR])) / 32768.0f;
+            checkReg("vIIR", expViir, 0.005f);
+            checkReg("vWALL", static_cast<float>(psxspu::regSigned(pr.regs[psxspu::R_vWALL])) / 32768.0f, 0.005f);
+            checkReg("vAPF1", static_cast<float>(psxspu::regSigned(pr.regs[psxspu::R_vAPF1])) / 32768.0f, 0.005f);
+            checkReg("vAPF2", static_cast<float>(psxspu::regSigned(pr.regs[psxspu::R_vAPF2])) / 32768.0f, 0.005f);
+            checkReg("dAPF1", static_cast<float>(pr.regs[psxspu::R_dAPF1]) * 4000.0f / 22050.0f, 0.25f);
+            checkReg("dAPF2", static_cast<float>(pr.regs[psxspu::R_dAPF2]) * 4000.0f / 22050.0f, 0.25f);
+
+            const char* cIds[4] { "comb_time1", "comb_time2", "comb_time3", "comb_time4" };
+            const psxspu::RevRegIdx wrIdx[4] { psxspu::R_mLSAME, psxspu::R_mLSAME, psxspu::R_mLDIFF, psxspu::R_mLDIFF };
+            const psxspu::RevRegIdx rdIdx[4] { psxspu::R_mLCOMB1, psxspu::R_mLCOMB2, psxspu::R_mLCOMB3, psxspu::R_mLCOMB4 };
+            for (int k = 0; k < 4; ++k)
+            {
+                const bool active = pr.regs[psxspu::R_vCOMB1 + k] != 0u;
+                if (active)
+                {
+                    const uint16_t wr = pr.regs[wrIdx[k]], rd = pr.regs[rdIdx[k]];
+                    const float expMs = (wr > rd ? static_cast<float>(wr - rd) : 0.0f) * 4000.0f / 22050.0f;
+                    checkReg(cIds[k], expMs, 0.25f);
+                }
+                else if (h.byId.at(cIds[k])->getCurrentValueAsText() != "OFF")
+                {
+                    fail("Preset " + std::to_string(i) + " inactive " + cIds[k] + " did not show OFF");
+                    reachOk = false;
+                }
+            }
+        }
+        if (reachOk)
+            pass("All 10 hardware presets match vIIR/vWALL/vAPF/dAPF & active C1-C4 TIME (inactive = OFF)");
+    }
+
+    // 4) noise_step EXT STEP cap label & audio behavior
+    {
+        Host h;
+        h.configure(48000.0, 256, 2);
+        h.setDefaults();
+        h.setBool("noise_ext", false);
+        h.setInt("noise_step", 7);
+        const auto t7Off = h.byId.at("noise_step")->getCurrentValueAsText();
+        h.setInt("noise_step", 12);
+        const auto t12Off = h.byId.at("noise_step")->getCurrentValueAsText();
+        h.setBool("noise_ext", true);
+        const auto t12On = h.byId.at("noise_step")->getCurrentValueAsText();
+
+        auto renderNoise = [&](bool ext, int step)
+        {
+            Host hn;
+            hn.configure(48000.0, 256, 2);
+            hn.setDefaults();
+            hn.setNorm("mix", 0.0f);
+            hn.setFloat("noise_mix", 0.8f);
+            hn.setFloat("noise_follow", 0.0f);
+            hn.setBool("noise_to_rev", false);
+            hn.setInt("noise_shift", 10);
+            hn.setBool("noise_ext", ext);
+            hn.setInt("noise_step", step);
+            juce::AudioBuffer<float> buf(2, 4096);
+            buf.clear();
+            hn.proc.processBlock(buf, midi);
+            std::vector<float> out(4096);
+            for (int i = 0; i < 4096; ++i) out[static_cast<size_t>(i)] = buf.getSample(0, i);
+            return out;
+        };
+        auto maxDiff = [](const std::vector<float>& a, const std::vector<float>& b)
+        {
+            float m = 0.0f;
+            for (size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+            return m;
+        };
+        const float dOff = maxDiff(renderNoise(false, 7), renderNoise(false, 15));
+        const float dOn = maxDiff(renderNoise(true, 7), renderNoise(true, 15));
+        if (t7Off == "7x" && t12Off == "7x CAP" && t12On == "12x" && dOff < 1e-6f && dOn > 1e-3f)
+            pass("noise_step EXT STEP cap verified (7x / 7x CAP / 12x; diff off="
+                 + std::to_string(dOff) + ", on=" + std::to_string(dOn) + ")");
+        else
+            fail("noise_step cap failed (" + t7Off.toStdString() + "/" + t12Off.toStdString()
+                 + "/" + t12On.toStdString() + " dOff=" + std::to_string(dOff) + " dOn=" + std::to_string(dOn) + ")");
+    }
+
+    // 5) Every single one of the 55 parameters produces a measurable audio delta in its active context
+    {
+        struct ParamEffectCase
+        {
+            const char* id;
+            float valA;
+            float valB;
+            std::function<void(Host&)> setup;
+            bool gatedBurst = false;
+            bool quietTail = false;
+            bool stereoDiff = false;
+            bool silentIn = false;
+        };
+        auto wetHall = [](Host& h) { h.setNorm("mix", 1.0f); };
+        auto dryOnly = [](Host& h) { h.setNorm("mix", 0.0f); };
+        auto adpcmCtx = [](Host& h) { h.setNorm("mix", 0.0f); h.setBool("adpcm_on", true); h.setFloat("adpcm_amt", 1.0f); };
+        auto noiseCtx = [](Host& h) { h.setNorm("mix", 0.0f); h.setFloat("noise_mix", 0.9f); h.setFloat("noise_follow", 0.0f); h.setBool("noise_to_rev", false); h.setInt("noise_shift", 10); };
+        auto envCtx = [](Host& h) { h.setNorm("mix", 0.0f); h.setBool("env_on", true); h.setInt("env_atk", 6); h.setInt("env_dec", 6); h.setInt("env_sus", 6); h.setInt("env_rel", 8); };
+
+        const std::vector<ParamEffectCase> cases {
+            { "rev_preset",    0.1f, 0.7f, [](Host& h) { h.setNorm("mix", 1.0f); h.setBool("rev_wrap_glitch", true); } },
+            { "adpcm_on",      0.0f, 1.0f, dryOnly },
+            { "adpcm_amt",     0.0f, 1.0f, adpcmCtx },
+            { "adpcm_shift",   0.0f, 1.0f, adpcmCtx },
+            { "adpcm_clamp",   0.0f, 1.0f, adpcmCtx },
+            { "vx_pitch",      0.25f, 0.75f, dryOnly },
+            { "gauss_on",      0.0f, 1.0f, [](Host& h) { h.setNorm("mix", 0.0f); h.setFloat("vx_pitch", -7.0f); } },
+            { "pmon_amt",      0.0f, 1.0f, dryOnly },
+            { "pmon_glitch",   0.0f, 1.0f, [](Host& h) { h.setNorm("mix", 0.0f); h.setFloat("pmon_amt", 1.0f); } },
+            { "noise_shift",   0.2f, 0.9f, noiseCtx, false, false, false, true },
+            { "noise_step",    0.0f, 1.0f, [&](Host& h) { noiseCtx(h); h.setBool("noise_ext", true); }, false, false, false, true },
+            { "noise_mix",     0.0f, 1.0f, noiseCtx, false, false, false, true },
+            { "noise_follow",  0.0f, 1.0f, [&](Host& h) { noiseCtx(h); }, true, false, false, false },
+            { "noise_to_rev",  0.0f, 1.0f, [&](Host& h) { noiseCtx(h); h.setNorm("mix", 0.5f); }, false, false, false, true },
+            { "noise_ext",     0.0f, 1.0f, [&](Host& h) { noiseCtx(h); h.setInt("noise_step", 15); }, false, false, false, true },
+            { "env_on",        0.0f, 1.0f, dryOnly, true },
+            { "env_exp",       0.0f, 1.0f, envCtx, true },
+            { "env_hold",      0.0f, 1.0f, envCtx, true },
+            { "env_atk",       0.0f, 0.8f, envCtx, true },
+            { "env_dec",       0.0f, 0.8f, envCtx, true },
+            { "env_sus",       0.0f, 1.0f, envCtx, true },
+            { "env_rel",       0.0f, 0.8f, envCtx, true, true },
+            { "sweep_amt",     0.5f, 1.0f, dryOnly, false, false, true },
+            { "rev_clock",     0.0f, 1.0f, wetHall },
+            { "rev_bits",      0.5f, 1.0f, wetHall },
+            { "rev_freeze",    0.0f, 1.0f, wetHall, true },
+            { "rev_wrap_glitch", 0.0f, 1.0f, wetHall },
+            { "vIIR",          0.0f, 1.0f, wetHall },
+            { "vWALL",         0.05f, 0.5f, wetHall },
+            { "rev_xfeed",     0.0f, 1.0f, wetHall, false, false, true },
+            { "comb_time1",    0.1f, 0.6f, wetHall },
+            { "comb_time2",    0.1f, 0.8f, wetHall },
+            { "comb_time3",    0.1f, 0.8f, wetHall },
+            { "comb_time4",    0.1f, 0.8f, wetHall },
+            { "vAPF1",         0.5f, 0.95f, wetHall },
+            { "vAPF2",         0.5f, 0.95f, wetHall },
+            { "dAPF1",         0.1f, 0.8f, wetHall },
+            { "dAPF2",         0.1f, 0.8f, wetHall },
+            { "rev_skew",      0.5f, 1.0f, wetHall },
+            { "rev_pre_delay", 0.0f, 0.9f, wetHall, true },
+            { "rev_size",      0.2f, 0.8f, wetHall },
+            { "rev_decay",     0.0f, 1.0f, wetHall },
+            { "rev_lowcut",    0.0f, 1.0f, wetHall },
+            { "rev_damping",   0.0f, 1.0f, wetHall },
+            { "rev_width",     0.0f, 1.0f, wetHall, false, false, true },
+            { "rev_diffusion", 0.0f, 1.0f, wetHall },
+            { "rev_mod_rate",  0.0f, 1.0f, [](Host& h) { h.setNorm("mix", 1.0f); h.setNorm("rev_mod_depth", 1.0f); } },
+            { "rev_mod_depth", 0.0f, 1.0f, [](Host& h) { h.setNorm("mix", 1.0f); h.setNorm("rev_mod_rate", 0.9f); } },
+            { "in_l",          0.0f, 0.5f, dryOnly },
+            { "in_r",          0.0f, 0.5f, dryOnly },
+            { "out_l",         0.0f, 0.5f, dryOnly },
+            { "out_r",         0.0f, 0.5f, dryOnly },
+            { "mix",           0.0f, 1.0f, [](Host&) {} },
+            { "out_gain",      0.0f, 0.5f, dryOnly },
+            { "mono_tv",       0.0f, 1.0f, dryOnly, false, false, true },
+        };
+
+        std::set<std::string> covered;
+        for (const auto& c : cases) covered.insert(c.id);
+        bool effOk = (static_cast<int>(covered.size()) == PluginProcessor::numParams);
+        if (!effOk)
+            fail("Effect-case table covers " + std::to_string(covered.size())
+                 + " params, expected " + std::to_string(PluginProcessor::numParams));
+
+        auto runCase = [&](const ParamEffectCase& c, float val)
+        {
+            Host h;
+            h.configure(48000.0, 256, 2);
+            h.setDefaults();
+            c.setup(h);
+            h.setNorm(c.id, val);
+            constexpr int kBlocks = 90;
+            std::vector<float> out(static_cast<size_t>(kBlocks * 256 * 2));
+            size_t wp = 0;
+            Rng rng { 0x13579BDFu };
+            for (int b = 0; b < kBlocks; ++b)
+            {
+                juce::AudioBuffer<float> buf(2, 256);
+                const bool active = !c.gatedBurst || (b >= 2 && b < 28);
+                for (int i = 0; i < 256; ++i)
+                {
+                    if (c.silentIn || (!active && !(c.quietTail && b >= 28)))
+                    {
+                        buf.setSample(0, i, 0.0f);
+                        buf.setSample(1, i, 0.0f);
+                    }
+                    else
+                    {
+                        const float t = static_cast<float>(b * 256 + i) / 48000.0f;
+                        const float gain = (!active && c.quietTail) ? 0.008f : 1.0f;
+                        const float sL = gain * (0.25f * std::sin(2.0f * 3.14159265f * 220.0f * t)
+                                               + 0.12f * std::sin(2.0f * 3.14159265f * 3100.0f * t)
+                                               + 0.08f * rng.nextBi());
+                        const float sR = c.stereoDiff ? -sL * 0.4f : sL * 0.85f;
+                        buf.setSample(0, i, sL);
+                        buf.setSample(1, i, sR);
+                    }
+                }
+                h.proc.processBlock(buf, midi);
+                for (int i = 0; i < 256; ++i)
+                {
+                    out[wp++] = buf.getSample(0, i);
+                    out[wp++] = buf.getSample(1, i);
+                }
+            }
+            return out;
+        };
+
+        double minDelta = 1e9;
+        std::string minId;
+        for (const auto& c : cases)
+        {
+            const auto a = runCase(c, c.valA);
+            const auto b = runCase(c, c.valB);
+            double md = 0.0;
+            for (size_t i = 0; i < a.size(); ++i)
+                md = std::max(md, std::abs(static_cast<double>(a[i] - b[i])));
+            if (md < minDelta) { minDelta = md; minId = c.id; }
+            if (md < 1e-4)
+            {
+                fail(std::string("Param ") + c.id + " produced no audible delta (maxDiff=" + std::to_string(md) + ")");
+                effOk = false;
+            }
+        }
+        if (effOk)
+            pass("All " + std::to_string(cases.size()) + " parameters verified live/non-dead (smallest delta="
+                 + std::to_string(minDelta) + " on " + minId + ")");
+    }
+}
+
+void suite13_trapsHostileLifecycleAndDeepFuzz(int fuzzRounds)
+{
+    std::printf("[Suite 13] Historical traps (CLAMP HF/TP/release/downstream), hostile I/O, lifecycle & %d-round fuzz\n",
+                fuzzRounds);
+    constexpr double kCeiling = 0.8925;
+    juce::MidiBuffer midi;
+
+    auto catmullRom = [](double p0, double p1, double p2, double p3, double t) noexcept
+    {
+        const double t2 = t * t, t3 = t2 * t;
+        return 0.5 * ((2.0 * p1) + (-p0 + p2) * t
+                      + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                      + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+    };
+
+    // 1) CLAMP spectral cleanliness (no HF fuzz), 4x true peak, manual SHIFT overshoot cap & click-free release
+    {
+        auto measureNoise = [&](bool brown, double targetPk, float clampNorm)
+        {
+            Host h;
+            h.configure(48000.0, 256, 2);
+            h.setDefaults();
+            h.setNorm("mix", 0.0f);
+            h.setBool("adpcm_on", true);
+            h.setFloat("adpcm_amt", 1.0f);
+            h.setInt("adpcm_shift", 13); // Shift 12
+            h.setNorm("adpcm_clamp", clampNorm);
+            Rng rng { 0xCAFEBABEu };
+            double b0 = 0, b1 = 0, b2 = 0, br = 0;
+            constexpr int kTotal = 48000;
+            std::vector<float> sig(kTotal);
+            double pkIn = 1e-9;
+            for (int i = 0; i < kTotal; ++i)
+            {
+                const double w = rng.nextBi();
+                double v = 0.0;
+                if (brown) { br = 0.99 * br + 0.05 * w; v = br; }
+                else { b0 = 0.997 * b0 + w * 0.029; b1 = 0.985 * b1 + w * 0.032; b2 = 0.95 * b2 + w * 0.048; v = b0 + b1 + b2 + w * 0.018; }
+                sig[static_cast<size_t>(i)] = static_cast<float>(v);
+                pkIn = std::max(pkIn, std::abs(v));
+            }
+            for (float& s : sig) s = static_cast<float>(s * (targetPk / pkIn));
+
+            // 1-pole HP at ~6 kHz to measure HF clipping harshness
+            const double alpha = std::exp(-2.0 * 3.14159265 * 6000.0 / 48000.0);
+            double hpPrevX = 0.0, hpPrevY = 0.0;
+            double outPk = 0.0, tpPk = 0.0, hiSq = 0.0;
+            double w0 = 0.0, w1 = 0.0, w2 = 0.0, w3 = 0.0;
+            int cnt = 0;
+            for (int pos = 0; pos + 256 <= kTotal; pos += 256)
+            {
+                juce::AudioBuffer<float> buf(2, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    buf.setSample(0, i, sig[static_cast<size_t>(pos + i)]);
+                    buf.setSample(1, i, sig[static_cast<size_t>(pos + i)]);
+                }
+                h.proc.processBlock(buf, midi);
+                if (pos >= 12000)
+                {
+                    for (int i = 0; i < 256; ++i)
+                    {
+                        const double y = static_cast<double>(buf.getSample(0, i));
+                        outPk = std::max(outPk, std::abs(y));
+                        w0 = w1; w1 = w2; w2 = w3; w3 = y;
+                        for (int k = 1; k <= 3; ++k)
+                            tpPk = std::max(tpPk, std::abs(catmullRom(w0, w1, w2, w3, k * 0.25)));
+                        const double hp = 0.5 * (1.0 + alpha) * (y - hpPrevX) + alpha * hpPrevY;
+                        hpPrevX = y; hpPrevY = hp;
+                        hiSq += hp * hp;
+                        ++cnt;
+                    }
+                }
+            }
+            struct Res { double pk, tp, hiRms; };
+            return Res { outPk, std::max(outPk, tpPk), std::sqrt(hiSq / std::max(1, cnt)) };
+        };
+
+        const auto brOff = measureNoise(true, 0.2512, 0.0f);   // -12 dBFS brown
+        const auto br100 = measureNoise(true, 0.2512, 1.0f);   // -36 dB clamp
+        const auto pkOff = measureNoise(false, 1.0, 0.0f);     // 0 dBFS pink
+        const auto pk50 = measureNoise(false, 1.0, 0.5f);      // -18 dB clamp
+
+        // Click-free CLAMP 100% -> 0% release
+        Host hr;
+        hr.configure(48000.0, 256, 2);
+        hr.setDefaults();
+        hr.setNorm("mix", 0.0f);
+        hr.setBool("adpcm_on", true);
+        hr.setNorm("adpcm_clamp", 1.0f);
+        double maxD2 = 0.0;
+        double p1 = 0.0, p2 = 0.0;
+        bool init = false;
+        for (int b = 0; b < 60; ++b)
+        {
+            if (b == 30) hr.setNorm("adpcm_clamp", 0.0f);
+            juce::AudioBuffer<float> buf(2, 256);
+            for (int i = 0; i < 256; ++i)
+            {
+                const float s = 0.5f * std::sin(2.0f * 3.14159265f * 220.0f * static_cast<float>(b * 256 + i) / 48000.0f);
+                buf.setSample(0, i, s); buf.setSample(1, i, s);
+            }
+            hr.proc.processBlock(buf, midi);
+            if (b >= 28)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    const double y = static_cast<double>(buf.getSample(0, i));
+                    if (init && b >= 29)
+                        maxD2 = std::max(maxD2, std::abs(y - 2.0 * p1 + p2));
+                    p2 = p1; p1 = y; init = true;
+                }
+            }
+        }
+
+        const bool ok = brOff.pk <= 0.260                  // SHIFT 12 overshoot capped near -12 dBFS
+                     && br100.pk <= 0.0165                 // -36 dB ceiling
+                     && br100.hiRms < brOff.hiRms * 0.25   // no HF fuzz burst under heavy clamp
+                     && pkOff.tp <= 0.96                   // 4x true peak <= -0.35 dBFS at OFF
+                     && pk50.tp <= 0.145                   // 4x true peak <= -16.8 dBFS at -18 dB
+                     && maxD2 < 0.02;                      // smooth release
+        if (ok)
+            pass("CLAMP SHIFT12 overshoot cap, HF cleanliness, 4x true peak & smooth release OK (brOff="
+                 + std::to_string(brOff.pk) + ", br100=" + std::to_string(br100.pk)
+                 + ", pkOffTp=" + std::to_string(pkOff.tp) + ", pk50Tp=" + std::to_string(pk50.tp)
+                 + ", relD2=" + std::to_string(maxD2) + ")");
+        else
+            fail("CLAMP HF/TP/overshoot/release check failed (brOff=" + std::to_string(brOff.pk)
+                 + ", br100=" + std::to_string(br100.pk) + ", hiOff=" + std::to_string(brOff.hiRms)
+                 + ", hi100=" + std::to_string(br100.hiRms) + ", pkOffTp=" + std::to_string(pkOff.tp)
+                 + ", pk50Tp=" + std::to_string(pk50.tp) + ", relD2=" + std::to_string(maxD2) + ")");
+    }
+
+    // 2) CLAMP worst-case hot downstream invariant across thresholds
+    {
+        bool invOk = true;
+        for (float cn : { 0.0f, 1.0f / 6.0f, 1.0f / 3.0f, 0.5f, 2.0f / 3.0f, 1.0f })
+        {
+            Host h;
+            h.configure(48000.0, 256, 2);
+            h.setDefaults();
+            h.setBool("adpcm_on", true);
+            h.setInt("adpcm_shift", 13);
+            h.setNorm("adpcm_clamp", cn);
+            h.setFloat("in_l", 4.0f); h.setFloat("in_r", 4.0f);
+            h.setFloat("out_l", 4.0f); h.setFloat("out_r", 4.0f);
+            h.setFloat("out_gain", 2.0f);
+            h.setNorm("mix", 0.5f);
+            h.setNorm("rev_decay", 1.0f);
+            h.setNorm("rev_width", 1.0f);
+            h.setNorm("noise_mix", 1.0f);
+            h.setNorm("noise_follow", 0.0f);
+            h.setBool("noise_to_rev", false);
+            h.setNorm("sweep_amt", 1.0f);
+            Rng rng { 0x99887766u };
+            double pk = 0.0;
+            for (int b = 0; b < 40; ++b)
+            {
+                juce::AudioBuffer<float> buf(2, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    buf.setSample(0, i, rng.nextBi());
+                    buf.setSample(1, i, rng.nextBi());
+                }
+                h.proc.processBlock(buf, midi);
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < 256; ++i)
+                        pk = std::max(pk, std::abs(static_cast<double>(buf.getSample(ch, i))));
+            }
+            const double ceilDb = (cn <= 1e-4f) ? -1.0 : std::min(-1.0, -36.0 * static_cast<double>(cn));
+            const double ceilLin = std::pow(10.0, ceilDb / 20.0) * 1.006; // +0.05 dB margin
+            if (!isFiniteDouble(pk) || pk > ceilLin)
+            {
+                fail("Hot downstream leak at clampNorm=" + std::to_string(cn)
+                     + ": pk=" + std::to_string(pk) + " > " + std::to_string(ceilLin));
+                invOk = false;
+            }
+        }
+        if (invOk)
+            pass("CLAMP invariant holds under worst-case +30 dB hot downstream (OFF..-36 dB)");
+    }
+
+    // 3) Hostile audio inputs (NaN, +/-Inf, +/-1e6, subnormals) & clean recovery (float + double)
+    {
+        bool hostOk = true;
+        auto testHostile = [&](int ch)
+        {
+            Host h;
+            h.configure(48000.0, 128, ch);
+            h.setDefaults();
+            h.setBool("adpcm_on", true);
+            h.setNorm("mix", 0.5f);
+
+            juce::AudioBuffer<float> bf(ch, 128);
+            const float badF[] {
+                std::numeric_limits<float>::quiet_NaN(),
+                std::numeric_limits<float>::infinity(),
+                -std::numeric_limits<float>::infinity(),
+                1e6f, -1e6f, 1e-42f, -1e-42f, 0.0f
+            };
+            for (int c = 0; c < ch; ++c)
+                for (int i = 0; i < 128; ++i)
+                    bf.setSample(c, i, badF[i % 8]);
+            h.proc.processBlock(bf, midi);
+            if (!h.checkFinite(bf, "hostile float")) hostOk = false;
+
+            juce::AudioBuffer<double> bd(ch, 128);
+            const double badD[] {
+                std::numeric_limits<double>::quiet_NaN(),
+                std::numeric_limits<double>::infinity(),
+                -std::numeric_limits<double>::infinity(),
+                1e12, -1e12, 1e-315, -1e-315, 0.0
+            };
+            for (int c = 0; c < ch; ++c)
+                for (int i = 0; i < 128; ++i)
+                    bd.setSample(c, i, badD[i % 8]);
+            h.proc.processBlock(bd, midi);
+            if (!h.checkFinite(bd, "hostile double")) hostOk = false;
+
+            // Recover with clean sine
+            double rms = 0.0, pk = 0.0;
+            for (int b = 0; b < 60; ++b)
+            {
+                juce::AudioBuffer<float> rec(ch, 128);
+                for (int c = 0; c < ch; ++c)
+                    for (int i = 0; i < 128; ++i)
+                        rec.setSample(c, i, 0.25f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * 128 + i) / 48000.0f));
+                h.proc.processBlock(rec, midi);
+                if (!h.checkFinite(rec, "hostile recovery")) hostOk = false;
+                for (int c = 0; c < ch; ++c)
+                    for (int i = 0; i < 128; ++i)
+                    {
+                        const double y = static_cast<double>(rec.getSample(c, i));
+                        pk = std::max(pk, std::abs(y));
+                        if (b >= 45) rms += y * y;
+                    }
+            }
+            rms = std::sqrt(rms / static_cast<double>(15 * 128 * ch));
+            if (pk > kCeiling || rms < 0.05)
+            {
+                fail("Hostile recovery failed (ch=" + std::to_string(ch)
+                     + ", pk=" + std::to_string(pk) + ", rms=" + std::to_string(rms) + ")");
+                hostOk = false;
+            }
+        };
+        testHostile(1);
+        testHostile(2);
+        if (hostOk)
+            pass("Hostile NaN/Inf/1e12/subnormal inputs rejected cleanly; DSP recovers (mono/stereo, float/double)");
+    }
+
+    // 4) Hostile / malformed state XML
+    {
+        Host h;
+        const char* badBlobs[] { "", "not-xml-at-all", "\x00\x01\x02\x03\x04\x05\x06\x07" };
+        for (const char* blob : badBlobs)
+            h.proc.setStateInformation(blob, 4);
+        juce::XmlElement wrongTag("otherplugin");
+        wrongTag.setAttribute("mix", 0.99);
+        juce::MemoryBlock mb;
+        h.proc.copyXmlToBinary(wrongTag, mb);
+        h.proc.setStateInformation(mb.getData(), static_cast<int>(mb.getSize()));
+
+        juce::XmlElement weird("psxverb");
+        weird.setAttribute("mix", "NaN");
+        weird.setAttribute("rev_size", "999999");
+        weird.setAttribute("vWALL", "-999999");
+        weird.setAttribute("vx_pitch", "inf");
+        weird.setAttribute("unknown_future_param", 0.5);
+        mb.reset();
+        h.proc.copyXmlToBinary(weird, mb);
+        h.proc.setStateInformation(mb.getData(), static_cast<int>(mb.getSize()));
+
+        bool stOk = true;
+        for (auto& [id, p] : h.byId)
+        {
+            const float v = p->getValue();
+            if (!isFiniteDouble(v) || v < 0.0f || v > 1.0f)
+            {
+                fail("Malformed XML corrupted " + id + "=" + std::to_string(v));
+                stOk = false;
+            }
+        }
+        if (stOk)
+            pass("Malformed/wrong-tag/NaN/out-of-range state XML handled safely");
+    }
+
+    // 5) Lifecycle churn: SRs, releaseResources, reset, mismatched block sizes, mono<->stereo, CLR RAM
+    {
+        Host h;
+        bool lcOk = true;
+        double maxPk = 0.0;
+        const double srs[] { 22050.0, 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 };
+        const int blocks[] { 0, 1, 7, 13, 255, 256, 513, 1024 };
+        for (double sr : srs)
+        {
+            for (int ch : { 1, 2 })
+            {
+                h.configure(sr, 256, ch);
+                h.setDefaults();
+                h.setNorm("mix", 0.6f);
+                h.setBool("adpcm_on", true);
+                h.proc.reset();
+                for (int bs : blocks)
+                {
+                    juce::AudioBuffer<float> bf(ch, bs);
+                    for (int c = 0; c < ch; ++c)
+                        for (int i = 0; i < bs; ++i)
+                            bf.setSample(c, i, 0.35f * std::sin(0.07f * static_cast<float>(i)));
+                    h.proc.processBlock(bf, midi);
+                    if (!h.checkFinite(bf, "lifecycle float")) lcOk = false;
+                    for (int c = 0; c < ch; ++c)
+                        for (int i = 0; i < bs; ++i)
+                            maxPk = std::max(maxPk, std::abs(static_cast<double>(bf.getSample(c, i))));
+                    if (bs == 13) h.proc.requestClearReverbBuffer();
+                }
+                h.proc.releaseResources();
+            }
+        }
+        if (lcOk && maxPk <= kCeiling)
+            pass("Lifecycle churn (22.05..192 kHz, blocks 0..1024, mono<->stereo, release/reset/CLR RAM) OK (maxPk="
+                 + std::to_string(maxPk) + ")");
+        else
+            fail("Lifecycle churn failed (maxPk=" + std::to_string(maxPk) + ")");
+    }
+
+    // 6) Seeded deep fuzz across all 55 params + rolling silence/NaN death detector
+    {
+        const int rounds = std::max(1, fuzzRounds);
+        Host h;
+        h.configure(48000.0, 512, 2);
+        std::vector<juce::AudioProcessorParameterWithID*> plist;
+        for (auto& [id, p] : h.byId) plist.push_back(p);
+
+        Rng rng { 0xD552F1FEu };
+        bool fuzzOk = true;
+        double globalPk = 0.0;
+        int totalBlocks = 0;
+        int totalSamples = 0;
+
+        for (int r = 0; r < rounds; ++r)
+        {
+            if (r % 4 == 0)
+            {
+                const double srs[] { 44100.0, 48000.0, 88200.0, 96000.0 };
+                const int ch = (r % 8 == 4) ? 1 : 2;
+                h.configure(srs[static_cast<size_t>(rng.nextInt(0, 3))], 512, ch);
+            }
+            const int ch = h.proc.getTotalNumOutputChannels();
+            double br = 0.0;
+            for (int b = 0; b < 80; ++b)
+            {
+                // Mutate 3..12 random parameters across all 55
+                const int nMut = rng.nextInt(3, 12);
+                for (int m = 0; m < nMut; ++m)
+                {
+                    auto* p = plist[static_cast<size_t>(rng.nextInt(0, static_cast<int>(plist.size()) - 1))];
+                    const int mode = rng.nextInt(0, 9);
+                    const float u = (mode == 0) ? 0.0f : (mode == 1 ? 1.0f : (mode == 2 ? p->getDefaultValue() : rng.next01()));
+                    p->setValueNotifyingHost(u);
+                }
+                if (rng.nextInt(0, 19) == 0)
+                    h.proc.loadHardwarePreset(rng.nextInt(0, 9));
+                if (rng.nextInt(0, 29) == 0)
+                    h.proc.requestClearReverbBuffer();
+
+                const int bs = rng.nextInt(1, 512);
+                const int sigKind = rng.nextInt(0, 6);
+                juce::AudioBuffer<float> buf(ch, bs);
+                for (int i = 0; i < bs; ++i)
+                {
+                    float s = 0.0f;
+                    switch (sigKind)
+                    {
+                        case 0: s = 0.0f; break;
+                        case 1: s = (i == 0) ? rng.nextBi() * 2.0f : 0.0f; break;
+                        case 2: s = 0.8f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f); break;
+                        case 3: s = (i % 40 < 20) ? 0.9f : -0.9f; break;
+                        case 4: br = 0.98 * br + 0.08 * rng.nextBi(); s = static_cast<float>(br * 2.0); break;
+                        case 5: s = rng.nextBi() * 1.5f; break;
+                        default: s = (i == 7) ? std::numeric_limits<float>::quiet_NaN() : rng.nextBi(); break;
+                    }
+                    for (int c = 0; c < ch; ++c)
+                        buf.setSample(c, i, c == 0 ? s : -s * 0.7f);
+                }
+                h.proc.processBlock(buf, midi);
+                ++totalBlocks;
+                totalSamples += bs * ch;
+                for (int c = 0; c < ch; ++c)
+                {
+                    const float* d = buf.getReadPointer(c);
+                    for (int i = 0; i < bs; ++i)
+                    {
+                        const double y = static_cast<double>(d[i]);
+                        if (!isFiniteDouble(y))
+                        {
+                            fail("Fuzz non-finite at round=" + std::to_string(r) + " block=" + std::to_string(b));
+                            fuzzOk = false;
+                            break;
+                        }
+                        globalPk = std::max(globalPk, std::abs(y));
+                        if (std::abs(y) > kCeiling)
+                        {
+                            fail("Fuzz ceiling breach at round=" + std::to_string(r)
+                                 + " block=" + std::to_string(b) + " y=" + std::to_string(y));
+                            fuzzOk = false;
+                            break;
+                        }
+                    }
+                    if (!fuzzOk) break;
+                }
+                if (!fuzzOk) break;
+            }
+            if (!fuzzOk) break;
+
+            // Rolling silence/NaN death detector: wait >= 0.6 s (scaled to SR so -36 dB limiter
+            // fully releases even at 96 kHz) and verify clean live output.
+            h.setDefaults();
+            h.setNorm("mix", 0.5f);
+            const double curSr = h.proc.getSampleRate();
+            const int recBlocks = std::max(60, static_cast<int>(curSr * 0.65 / 256.0));
+            const int measStart = recBlocks - 20;
+            double recSq = 0.0;
+            for (int b = 0; b < recBlocks; ++b)
+            {
+                juce::AudioBuffer<float> rec(ch, 256);
+                for (int c = 0; c < ch; ++c)
+                    for (int i = 0; i < 256; ++i)
+                        rec.setSample(c, i, 0.25f * std::sin(2.0 * 3.14159265 * 440.0 * static_cast<double>(b * 256 + i) / curSr));
+                h.proc.processBlock(rec, midi);
+                if (!h.checkFinite(rec, "fuzz recovery")) { fuzzOk = false; break; }
+                if (b >= measStart)
+                    for (int c = 0; c < ch; ++c)
+                        for (int i = 0; i < 256; ++i)
+                            recSq += static_cast<double>(rec.getSample(c, i)) * rec.getSample(c, i);
+            }
+            const double recRms = std::sqrt(recSq / static_cast<double>(20 * 256 * ch));
+            if (recRms < 0.06)
+            {
+                fail("Fuzz death detector: plugin stuck silent after round " + std::to_string(r)
+                     + " (sr=" + std::to_string(curSr) + ", rms=" + std::to_string(recRms) + ")");
+                fuzzOk = false;
+                break;
+            }
+        }
+        if (fuzzOk)
+            pass("Deep fuzz OK (" + std::to_string(rounds) + " rounds, " + std::to_string(totalBlocks)
+                 + " blocks, " + std::to_string(totalSamples) + " ch-samples): finite, maxPk="
+                 + std::to_string(globalPk) + " <= -1.0 dBFS, 0 death-detector trips");
+    }
+}
+
 } // namespace
 
-int main(int, char**)
+int main(int argc, char** argv)
 {
-    std::printf("=== PSXVerb Headless ASan+UBSan Test Suite ===\n");
+    int fuzzRounds = 1;
+    if (argc > 1)
+    {
+        const int parsed = std::atoi(argv[1]);
+        if (parsed > 0) fuzzRounds = parsed;
+    }
+    std::printf("=== PSXVerb Headless ASan+UBSan Test Suite (fuzzRounds=%d) ===\n", fuzzRounds);
     suite1_tables();
     suite2_paramsAndState();
     suite3_presetsAndClocks();
@@ -2026,6 +2991,8 @@ int main(int, char**)
     suite9_round3BugFixes();
     suite10_busSafetyAndPrePrepare();
     suite11_redesignFixes();
+    suite12_all55ParamsAndCalibration();
+    suite13_trapsHostileLifecycleAndDeepFuzz(fuzzRounds);
     std::printf("=== Result: %d failure(s) ===\n", failures);
     return failures == 0 ? 0 : 1;
 }
