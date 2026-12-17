@@ -46,6 +46,7 @@ protected:
                       Knob = Knob::Standard, const SwitchSpec* = nullptr, bool verticalFader = false);
     void setControlEnabled(juce::AudioProcessorParameter&, bool enabled, float disabledAlpha = 0.32f);
     void setControlDragSensitivity(juce::AudioProcessorParameter&, int pixels);
+    void setControlDangerAbove(juce::AudioProcessorParameter&, float threshold);
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return lookAndFeel; }
     void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);

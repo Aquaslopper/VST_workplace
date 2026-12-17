@@ -83,6 +83,7 @@ protected:
                       Knob = Knob::Standard, const SwitchSpec* = nullptr, bool = false) {}
     void setControlEnabled(juce::AudioProcessorParameter&, bool, float = 0.32f) {}
     void setControlDragSensitivity(juce::AudioProcessorParameter&, int) {}
+    void setControlDangerAbove(juce::AudioProcessorParameter&, float) {}
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return theme; }
     void showContextMenuForParameter(juce::AudioProcessorParameter&, juce::Component&) {}

@@ -889,6 +889,7 @@ void PluginProcessor::updateSampleRateCoeffs() noexcept
     maxSizeStep = 1.40 / sr;
     blendCoef = 1.0 - std::exp(-1.0 / (0.015 * sr));
     freezeCoef = 1.0 - std::exp(-1.0 / (0.025 * sr));
+    panicCoef = 1.0 - std::exp(-1.0 / (0.010 * sr));
     pitchCoef = 1.0 - std::exp(-1.0 / (0.015 * sr));
     fadeDownStep = 1.0 / std::max(1.0, 0.018 * sr);
     fadeUpStep = 1.0 / std::max(1.0, 0.025 * sr);
@@ -920,6 +921,8 @@ void PluginProcessor::clearReverbBuffersNow() noexcept
     revPrevOutL = revPrevOutR = 0.0;
     revCurOutL = revCurOutR = 0.0;
     aaLpL = aaLpR = 0.0;
+    wrapLp1L = wrapLp2L = 0.0;
+    wrapLp1R = wrapLp2R = 0.0;
     dcX1L = dcY1L = 0.0;
     dcX1R = dcY1R = 0.0;
     lenDipPhase = 1.0;
@@ -990,6 +993,8 @@ void PluginProcessor::resetDspState() noexcept
     clearGain = 1.0;
     clearHoldRemaining = 0.0;
     clearHoldTarget = 0.0;
+    panicActive.store(false, std::memory_order_relaxed);
+    panicGain = 1.0;
     modeInit = false;
     lastModeHash = 0;
     apPreset = psxspu::kDefaultPresetIndex;
@@ -1572,6 +1577,32 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     // and the WRAP GLT brickwall lives on the final output (see render()).
     double rawOutL = sanitize(lOut * vLOUT * kInv32k);
     double rawOutR = sanitize(rOut * vROUT * kInv32k);
+
+    // WRAP GLT HF shelf: shared-RAM collisions inject aliasing grit that
+    // grows dangerous above 50%. A cascaded one-pole lowpass on the tank
+    // output drops its cutoff log-wise from ~0.42*revRate at 50% (nearly
+    // transparent) to ~0.07*revRate at 100%, stripping highs as the amount
+    // dials in. Below 50% the filter tracks the signal so re-engagement
+    // above 50% is click-free.
+    if (wrapAmt > 0.5)
+    {
+        const double t = (wrapAmt - 0.5) * 2.0;
+        const double hiHz = 0.42 * revRate;
+        const double loHz = 0.07 * revRate;
+        const double cutoffHz = hiHz * std::pow(loHz / hiHz, t);
+        const double c = 1.0 - std::exp(-kTwoPi * cutoffHz / revRate);
+        wrapLp1L += (rawOutL - wrapLp1L) * c;
+        wrapLp2L += (wrapLp1L - wrapLp2L) * c;
+        wrapLp1R += (rawOutR - wrapLp1R) * c;
+        wrapLp2R += (wrapLp1R - wrapLp2R) * c;
+        rawOutL = wrapLp2L;
+        rawOutR = wrapLp2R;
+    }
+    else
+    {
+        wrapLp1L = wrapLp2L = rawOutL;
+        wrapLp1R = wrapLp2R = rawOutR;
+    }
     if (lenDipActive)
     {
         lenDipPhase += 1.0 / std::max(1.0, 0.014 * revRate);
@@ -1685,6 +1716,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double xfeed = static_cast<double>(pRevXfeed->get());
     const double skew = static_cast<double>(pRevSkew->get());
     const bool reqFreeze = pRevFreeze->get();
+    const bool reqPanic = panicActive.load(std::memory_order_relaxed);
     const double reqWrapAmt = static_cast<double>(pRevWrapGlitch->get());
     const bool monoOn = pMonoTv->get();
     const double tMix = static_cast<double>(pMix->get());
@@ -2276,7 +2308,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             if (++preDelayPos >= pdLen) preDelayPos = 0;
         }
 
-        const double tankFade = clearGain * modeGain;
+        panicGain += ((reqPanic ? 0.0 : 1.0) - panicGain) * panicCoef;
+        const double tankFade = clearGain * modeGain * panicGain;
         revFeedL *= tankFade;
         revFeedR *= tankFade;
 
@@ -2591,7 +2624,7 @@ public:
             return raw;
         };
 
-        // Top row: 10 named preset LEDs + CLR RAM (directly on panel, no custom rack)
+        // Top row: 10 named preset LEDs + PANIC (directly on panel, no custom rack)
         constexpr int numPresets = static_cast<int>(psxspu::kReverbPresets.size());
         for (int i = 0; i < numPresets; ++i)
         {
@@ -2599,13 +2632,16 @@ public:
                    18 + i * 91, 50, 88, 22, i, numPresets, juce::Colour(kLedRed),
                    [this, i] { proc.loadHardwarePreset(i); });
         }
-        clearBtn = addLed(nullptr, "CLR RAM", 960, 50, 84, 22, -1, 2, juce::Colour(kLedAmber),
+        // PANIC: same manual-clear mechanism as the old CLR RAM, but latched —
+        // clears the tank RAM and turns the reverb off until clicked again.
+        panicBtn = addLed(nullptr, "PANIC", 948, 44, 100, 32, -1, 2, juce::Colour(kLedRed),
                           [this]
                           {
+                              proc.togglePanic();
                               proc.requestClearReverbBuffer(true);
                               clearFlashTicks = 8;
                           },
-                          [this] { return clearFlashTicks > 0; });
+                          [this] { return proc.isPanicActive() || clearFlashTicks > 0; });
 
         // Column 1 (top): ADPCM & PITCH
         addLed(proc.allParams[adpcmOn],    "ADPCM", 24,  108, 72, 20);
@@ -2699,6 +2735,9 @@ public:
         // Visual knob sizes on screen are unchanged.
         for (int i = 0; i < PluginProcessor::numParams; ++i)
             setControlDragSensitivity(*proc.allParams[i], kStandardKnobDragPx);
+
+        // WRAP GLT danger zone: value numbers turn red above 50%.
+        setControlDangerAbove(*proc.allParams[revWrapGlitch], 0.5f);
     }
 
     void paint(juce::Graphics& g) override
@@ -2775,7 +2814,7 @@ private:
         void paint(juce::Graphics& g) override
         {
             const auto b = getLocalBounds().toFloat();
-            const float ledSz = std::min(16.0f, b.getHeight() - 2.0f);
+            const float ledSz = std::min(b.getHeight() >= 30.0f ? 20.0f : 16.0f, b.getHeight() - 2.0f);
             const juce::Rectangle<float> ledRect(b.getX() + 1.0f, b.getCentreY() - ledSz * 0.5f, ledSz, ledSz);
             const bool active = isActive();
             const bool hover = isMouseOverOrDragging();
@@ -2784,7 +2823,7 @@ private:
             g.setColour(active ? juce::Colour(0xFFE5E0D5)
                                : hover ? juce::Colour(0xFFE3A145)
                                        : juce::Colour(0xFFB8B3A6));
-            g.setFont(editor.hardware().makeMediumFont(9.5f));
+            g.setFont(editor.hardware().makeMediumFont(b.getHeight() >= 30.0f ? 11.5f : 9.5f));
             g.drawFittedText(label, b.withLeft(ledRect.getRight() + 4.0f).toNearestInt(),
                              juce::Justification::centredLeft, 1, 0.80f);
         }
@@ -2982,8 +3021,8 @@ private:
         if (clearFlashTicks > 0)
         {
             --clearFlashTicks;
-            if (clearBtn != nullptr && clearFlashTicks == 0)
-                clearBtn->repaint();
+            if (panicBtn != nullptr && clearFlashTicks == 0)
+                panicBtn->repaint();
         }
 
         const float vu = proc.vuLevel.load(std::memory_order_relaxed);
@@ -3005,7 +3044,7 @@ private:
 
     PluginProcessor& proc;
     std::vector<std::unique_ptr<LedButton>> leds;
-    LedButton* clearBtn = nullptr;
+    LedButton* panicBtn = nullptr;
     std::unique_ptr<AdsrWidget> adsrWidget;
     int clearFlashTicks = 0;
     float shownVu = 0.0f;

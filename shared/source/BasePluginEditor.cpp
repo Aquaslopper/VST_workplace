@@ -234,6 +234,12 @@ public:
             slider.setMouseDragSensitivity(juce::jmax(1, pixels));
     }
 
+    void setDangerAbove(float threshold)
+    {
+        dangerAbove = threshold;
+        updateValueColour();
+    }
+
     void refreshDisplay() { syncFromParam(); }
 
 private:
@@ -310,11 +316,15 @@ private:
     void refreshValueText()
     {
         valueLabel.setText(param.getCurrentValueAsText(), juce::dontSendNotification);
+        updateValueColour();
     }
 
     void updateValueColour()
     {
-        valueLabel.setColour(juce::Label::textColourId, (isHovered || isDragging) ? kValueHoverColour : kValueColour);
+        const bool danger = dangerAbove >= 0.0f && param.getValue() > dangerAbove;
+        valueLabel.setColour(juce::Label::textColourId,
+                             danger ? kWarningLabelColour
+                                    : (isHovered || isDragging) ? kValueHoverColour : kValueColour);
     }
 
     BasePluginEditor& editor;
@@ -329,6 +339,7 @@ private:
     bool isLamp = false;
     bool isDragging = false;
     bool isHovered = false;
+    float dangerAbove = -1.0f; // >= 0: value label turns warning-red above this normalised value
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ParameterControl)
 };
@@ -818,6 +829,13 @@ void BasePluginEditor::setControlDragSensitivity(juce::AudioProcessorParameter& 
     for (auto& ctrl : panelControls)
         if (ctrl->matchesParameter(param))
             ctrl->setDragSensitivity(pixels);
+}
+
+void BasePluginEditor::setControlDangerAbove(juce::AudioProcessorParameter& param, float threshold)
+{
+    for (auto& ctrl : panelControls)
+        if (ctrl->matchesParameter(param))
+            ctrl->setDangerAbove(threshold);
 }
 
 BasePluginEditor::~BasePluginEditor()

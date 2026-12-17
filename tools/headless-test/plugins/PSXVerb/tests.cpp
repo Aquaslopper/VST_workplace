@@ -390,6 +390,14 @@ void testWrapMorph()
         }
     }
     if (h.windowLevel() < 1.0e-5) fail("wrap morph: silent back at 0%");
+
+    // PANIC latch: must mute the (100% wet) reverb, then resume on release.
+    h.proc.togglePanic();
+    for (int i = 0; i < 20; ++i) h.run(512);
+    if (h.windowLevel() > 1.0e-4) fail("panic: reverb did not turn off");
+    h.proc.togglePanic();
+    for (int i = 0; i < 40; ++i) h.run(512);
+    if (h.windowLevel() < 1.0e-5) fail("panic release: reverb did not resume");
 }
 
 void testFuzz(const char* name, unsigned seed, int iterations)

@@ -58,6 +58,13 @@ public:
         clearManualHold.store(manualFlush, std::memory_order_relaxed);
         clearRevRequest.store(true, std::memory_order_release);
     }
+    bool togglePanic() noexcept
+    {
+        const bool nowOn = !panicActive.load(std::memory_order_relaxed);
+        panicActive.store(nowOn, std::memory_order_relaxed);
+        return nowOn;
+    }
+    bool isPanicActive() const noexcept { return panicActive.load(std::memory_order_relaxed); }
     float getVuLevel() const noexcept { return vuLevel.load(std::memory_order_relaxed); }
     float getPeakFlag() const noexcept { return peakFlag.load(std::memory_order_relaxed); }
 
@@ -341,6 +348,8 @@ private:
     double revPrevOutL = 0.0, revPrevOutR = 0.0;
     double revCurOutL = 0.0, revCurOutR = 0.0;
     double aaLpL = 0.0, aaLpR = 0.0;
+    double wrapLp1L = 0.0, wrapLp2L = 0.0; // cascaded WRAP GLT HF-shelf states (tank output)
+    double wrapLp1R = 0.0, wrapLp2R = 0.0;
     double dcX1L = 0.0, dcY1L = 0.0;
     double dcX1R = 0.0, dcY1R = 0.0;
     double lenDipPhase = 1.0;
@@ -423,6 +432,9 @@ private:
     double clearHoldRemaining = 0.0;
     double clearHoldTarget = 0.0;
     double lastWetEnv = 0.0;
+    std::atomic<bool> panicActive { false }; // PANIC button: reverb off + tank feed stopped
+    double panicGain = 1.0;                  // smoothed multiplier on tank feed/wet (click-free)
+    double panicCoef = 0.0;                  // ~10 ms one-pole toward the panic target
 
     bool modeInit = false;
     uint32_t lastModeHash = 0;
