@@ -77,12 +77,12 @@ int main()
     }
     for (int i = 0; i < buffer.getNumSamples(); ++i)
         if (std::abs(buffer.getSample(0, i) - 0.3f) > 1.0e-4f ||
-            std::abs(buffer.getSample(1, i)) > 1.0e-4f)
+            std::abs(buffer.getSample(1, i) - 0.3f) > 1.0e-4f)
         {
-            std::printf("mono-at-100 should fold to left: L=%f R=%f\n",
+            std::printf("mono-at-100 should produce equal stereo channels: L=%f R=%f\n",
                         buffer.getSample(0, i), buffer.getSample(1, i));
             return 5;
         }
-    std::printf("PSXVerb headless routing smoke test passed (clean dry, finite output, mono-to-left).\n");
+    std::printf("PSXVerb headless routing smoke test passed (clean dry, finite output, mono blend).\n");
     return 0;
 }

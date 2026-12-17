@@ -2240,7 +2240,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         {
             const double m = 0.5 * (outL + outR);
             outL += (m - outL) * smMonoBlend;
-            outR *= (1.0 - smMonoBlend);
+            outR += (m - outR) * smMonoBlend;
         }
 
         outL *= smOutGain;
@@ -2472,8 +2472,8 @@ public:
         knob(outGainR, "OUT R",    952, 288, 82, 70, Knob::SilverRed);
         knob(dryLevel, "DRY",      860, 362, 88, 84, Knob::FlutedSilver);
         knob(wetLevel, "WET",      952, 362, 88, 84, Knob::FlutedSilver);
-        knob(outGain,  "OUT GAIN", 860, 450, 88, 78, Knob::FlutedSilver);
-        knob(monoTv,   "MONO",     952, 450, 88, 78, Knob::FlutedSilver);
+        knob(monoTv,   "MONO",     860, 450, 88, 78, Knob::FlutedSilver);
+        knob(outGain,  "OUT GAIN", 952, 450, 88, 78, Knob::FlutedSilver);
 
         // Bottom deck: REVERB SHAPING
         struct ShapeItem { Param p; const char* label; Knob style; };
