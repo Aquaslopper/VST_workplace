@@ -227,7 +227,7 @@ private:
     void stepReverbTick(double inL, double inR,
                         int presetIdx, int clockMode, int bitMode,
                         double sizeScale, double decayMacro, double xfeed, double skew,
-                        bool wrapGlitch,
+                        double wrapAmt,
                         double revRate,
                         double dApf1F, double dApf2F,
                         const std::array<double, 4>& combMs,
@@ -270,7 +270,7 @@ private:
     juce::AudioParameterChoice* pRevClock = nullptr;
     juce::AudioParameterChoice* pRevBits = nullptr;
     juce::AudioParameterBool* pRevFreeze = nullptr;
-    juce::AudioParameterBool* pRevWrapGlitch = nullptr;
+    juce::AudioParameterFloat* pRevWrapGlitch = nullptr;
     juce::AudioParameterFloat* pRevXfeed = nullptr;
     juce::AudioParameterFloat* pRevSkew = nullptr;
     juce::AudioParameterBool* pMonoTv = nullptr;
@@ -303,8 +303,6 @@ private:
     // Sample-rate & precomputed coefficients
     double currentSampleRate = 44100.0;
     std::array<double, 3> aaCoefs {};
-    std::array<double, 3> wrapLpCoefs {};
-    std::array<double, 3> wrapLimRelCoefs {};
     double regCoef = 0.0;
     double apfCoef = 0.0;
     double sizeCoef = 0.0;
@@ -332,7 +330,8 @@ private:
     double cachedCompViir = 0.0;
 
     // Runtime DSP buffers & state
-    std::vector<double> revBuf;
+    std::vector<double> revBuf;      // shared-RAM tank (hardware topology)
+    std::vector<double> revBufPriv;  // private tank RAM: never aliases revBuf
     std::array<std::vector<double>, 4> combBuf;
     size_t combPos = 0;
     std::array<std::vector<double>, 4> apfBuf;
@@ -343,14 +342,23 @@ private:
     double revPrevOutL = 0.0, revPrevOutR = 0.0;
     double revCurOutL = 0.0, revCurOutR = 0.0;
     double aaLpL = 0.0, aaLpR = 0.0;
-    double wrapLpL = 0.0, wrapLpR = 0.0;
-    double wrapLimEnv = 0.0;
+    // WRAP GLT tone shaping: cascaded one-pole LP on the shared-RAM tank output
+    // only (the private tank is never filtered, so 0% is untouched).
+    double wrapLp1L = 0.0, wrapLp2L = 0.0;
+    double wrapLp1R = 0.0, wrapLp2R = 0.0;
+    double wrapLpCoef = 1.0;        // cached coefficient for the current amount
+    double wrapLpCoefAmt = -1.0;    // amount the cached coefficient was built for
+    double wrapLimRate = -1.0;      // tank rate the limiter timings were built for
+    int wrapLimHold = 1;            // hold in tank ticks (~3 ms at revRate)
+    double wrapLimRel = 0.999;      // release coefficient per tank tick (~65 ms)
     double dcX1L = 0.0, dcY1L = 0.0;
     double dcX1R = 0.0, dcY1R = 0.0;
     double lenDipPhase = 1.0;
     bool lenDipActive = false;
     std::array<size_t, 4> lastWrIdx { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
     std::array<double, 4> lastWrVal { 0.0, 0.0, 0.0, 0.0 };
+    std::array<size_t, 4> lastWrIdxShrd { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
+    std::array<double, 4> lastWrValShrd { 0.0, 0.0, 0.0, 0.0 };
     int lastPresetLenIdx = -1;
 
     double spuPhase = 0.0;
@@ -420,6 +428,7 @@ private:
     double clampKneeEndLin = 1.0;
     PeakLimiter adpcmLimiter;
     PeakLimiter masterLimiter;
+    PeakLimiter wrapLimiter; // WRAP GLT brickwall: shared-RAM tank output only
 
     int clearState = 0; // 0=idle, 1=fade out, 2=hold zero, 3=fade in
     double clearPhase = 1.0;
@@ -437,7 +446,7 @@ private:
     bool modeClearTank = false;
     int apClockMode = 0;
     int apBitMode = 0;
-    bool apWrapGlitch = false;
+    double apWrapAmt = 0.0; // smoothed WRAP GLT amount: 0 = private clean tank, 1 = shared-RAM tank
     bool apGauss = true;
     bool apPmonGlitch = false;
 

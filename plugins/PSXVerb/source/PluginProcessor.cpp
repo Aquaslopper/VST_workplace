@@ -18,7 +18,11 @@ constexpr double kTwoPi = 6.28318530717958647692;
 constexpr double kLn10 = 2.30258509299404568402;
 constexpr double kDbToLn = kLn10 / 20.0;
 constexpr uint32_t kSpuRamBytes = 0x80000u; // 512 KB
-constexpr double kWrapCeiling = 0.30;       // ~-10.5 dBFS hard brickwall ceiling on WRAP GLT
+// WRAP GLT wet-only brickwall (never on the dry path, never moving with the knob).
+constexpr double kWrapCeiling = 0.30;                  // linear = -10.46 dBFS
+constexpr double kWrapCeilingDb = -10.457574905606752; // 20*log10(kWrapCeiling)
+constexpr double kWrapKneeDb = 1.5;                    // soft knee before the hard clamp
+constexpr double kWrapKneeStartLin = 0.2751827806169339; // -11.21 dBFS, knee start
 constexpr double kClampMinDb = -36.0;       // CLAMP 100% ceiling (0% = OFF)
 constexpr double kClampMaxKneeDb = 12.0;    // Soft-to-hard knee width (always strictly <= ceiling)
 constexpr double kMasterCeilingDb = -1.0;   // -1.0 dBFS always-on output safety ceiling
@@ -717,8 +721,10 @@ PluginProcessor::PluginProcessor()
             juce::StringArray{ "16-bit PCM", "8-bit PCM", "32-bit Float" }, 0));
         pRevFreeze = addTo(*group, revFreeze, std::make_unique<juce::AudioParameterBool>(
             juce::ParameterID("rev_freeze", 1), "Reverb Freeze", false));
-        pRevWrapGlitch = addTo(*group, revWrapGlitch, std::make_unique<juce::AudioParameterBool>(
-            juce::ParameterID("rev_wrap_glitch", 1), "Shared-RAM Wrap Glitch", false));
+        pRevWrapGlitch = addTo(*group, revWrapGlitch, std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("rev_wrap_glitch", 1), "Wrap Glitch",
+            pctRange, 0.0f,
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pVIir = addTo(*group, reg_vIIR, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vIIR", 1), "Tank Tone",
             makeTankToneRange(), presetTankTone(hall),
@@ -742,12 +748,7 @@ PluginProcessor::PluginProcessor()
                     juce::ParameterID(combIds[k], 1), combNames[k],
                     (k == 0) ? comb1Range : combSubRange, presetCombMs(hall, k),
                     juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-                        [this](float v, int)
-                        {
-                            if (pRevWrapGlitch != nullptr && pRevWrapGlitch->get())
-                                return juce::String("RAM");
-                            return formatMs(v);
-                        })));
+                        [](float v, int) { return formatMs(v); })));
         }
         const juce::NormalisableRange<float> apfGainRange(0.0f, 1.0f, 0.001f);
         pVApf1 = addTo(*group, reg_vAPF1, std::make_unique<juce::AudioParameterFloat>(
@@ -878,10 +879,10 @@ void PluginProcessor::updateSampleRateCoeffs() noexcept
     {
         const double aaCut = (i == 2) ? (0.45 * sr) : std::min(0.42 * revRates[i], 0.45 * sr);
         aaCoefs[i] = 1.0 - std::exp(-kTwoPi * aaCut / sr);
-        wrapLpCoefs[i] = 1.0 - std::exp(-kTwoPi * 5200.0 / std::max(1000.0, revRates[i]));
-        wrapLimRelCoefs[i] = 1.0 - std::exp(-1.0 / (0.060 * std::max(1000.0, revRates[i])));
     }
 
+    wrapLpCoefAmt = -1.0; // tank-rate dependent: rebuild on next tick
+    wrapLimRate = -1.0;
     regCoef = 1.0 - std::exp(-1.0 / (0.025 * sr));
     apfCoef = 1.0 - std::exp(-1.0 / (0.045 * sr));
     sizeCoef = 1.0 - std::exp(-1.0 / (0.110 * sr));
@@ -911,6 +912,7 @@ void PluginProcessor::updateSampleRateCoeffs() noexcept
 void PluginProcessor::clearReverbBuffersNow() noexcept
 {
     std::fill(revBuf.begin(), revBuf.end(), 0.0);
+    std::fill(revBufPriv.begin(), revBufPriv.end(), 0.0);
     for (auto& b : combBuf) std::fill(b.begin(), b.end(), 0.0);
     for (auto& b : apfBuf) std::fill(b.begin(), b.end(), 0.0);
     revPos = 0;
@@ -919,14 +921,19 @@ void PluginProcessor::clearReverbBuffersNow() noexcept
     revPrevOutL = revPrevOutR = 0.0;
     revCurOutL = revCurOutR = 0.0;
     aaLpL = aaLpR = 0.0;
-    wrapLpL = wrapLpR = 0.0;
-    wrapLimEnv = 0.0;
+    wrapLp1L = wrapLp2L = 0.0;
+    wrapLp1R = wrapLp2R = 0.0;
+    wrapLpCoefAmt = -1.0;
+    wrapLimRate = -1.0;
+    wrapLimiter.reset();
     dcX1L = dcY1L = 0.0;
     dcX1R = dcY1R = 0.0;
     lenDipPhase = 1.0;
     lenDipActive = false;
     lastWrIdx.fill(SIZE_MAX);
     lastWrVal.fill(0.0);
+    lastWrIdxShrd.fill(SIZE_MAX);
+    lastWrValShrd.fill(0.0);
     std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
     std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
     preDelayPos = 0;
@@ -974,6 +981,7 @@ void PluginProcessor::resetDspState() noexcept
     cachedClampAmt = -1.0;
     adpcmLimiter.reset();
     masterLimiter.reset();
+    wrapLimiter.reset();
     smSizeScale = 1.0;
     smDecayMacro = 1.0;
     smXfeed = 0.0;
@@ -1000,7 +1008,7 @@ void PluginProcessor::resetDspState() noexcept
     modeClearTank = false;
     apClockMode = 0;
     apBitMode = 0;
-    apWrapGlitch = false;
+    apWrapAmt = 0.0;
     apGauss = true;
     apPmonGlitch = false;
     curDapf = { 0x01A5, 0x0139 };
@@ -1034,6 +1042,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
     currentSampleRate = 44100.0 * overallscale;
 
     ensureZeroed(revBuf, kMaxReverbBufLen);
+    ensureZeroed(revBufPriv, kMaxReverbBufLen);
     for (auto& b : combBuf) ensureZeroed(b, kMaxCombBufLen);
     for (auto& b : apfBuf) ensureZeroed(b, kMaxApfBufLen);
     for (auto& pb : pitchBuf) ensureZeroed(pb, kPitchBufLen);
@@ -1206,7 +1215,7 @@ double PluginProcessor::quantizeBufSample(double v, int bitMode) const noexcept
 void PluginProcessor::stepReverbTick(double inL, double inR,
                                      int presetIdx, int clockMode, int bitMode,
                                      double sizeScale, double decayMacro, double xfeed, double skew,
-                                     bool wrapGlitch,
+                                     double wrapAmt,
                                      double revRate,
                                      double dApf1F, double dApf2F,
                                      const std::array<double, 4>& combMs,
@@ -1226,9 +1235,9 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const double hwSamples = static_cast<double>(hwSizeBytes / 2u);
     const double totalScale = sizeScale * (revRate / kRevRateBase);
 
+    wrapAmt = juce::jlimit(0.0, 1.0, wrapAmt);
+    // No wrap-length shrink: shared-RAM wrap is the natural modulo at full preset length.
     double targetLenF = std::max(8.0, hwSamples * totalScale);
-    if (wrapGlitch)
-        targetLenF = std::max(8.0, targetLenF * 0.63);
 
     const size_t newLen = juce::jlimit<size_t>(8, revBuf.size(), static_cast<size_t>(std::llround(targetLenF)));
     if (newLen != revActiveLen)
@@ -1249,19 +1258,21 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
 
     const bool apfIsExact = !apfXfadeActive[0] && !apfXfadeActive[1];
     const bool exactHwMode = (clockMode == 0 && std::abs(sizeScale - 1.0) < 1e-6 && std::abs(skew) < 1e-6 && apfIsExact);
-    const double effSkew = wrapGlitch ? (skew * 0.25) : skew;
 
     auto mapOffF = [&](double regValF, double skewSide) noexcept -> double
     {
         if (exactHwMode)
             return static_cast<double>(static_cast<int64_t>(std::llround(regValF)) * 4);
-        const double factor = std::max(0.15, 1.0 + effSkew * 0.18 * skewSide);
+        const double factor = std::max(0.15, 1.0 + skew * 0.18 * skewSide);
         return regValF * 4.0 * totalScale * factor;
     };
 
     const size_t len = revActiveLen;
     const int64_t cur = static_cast<int64_t>(revPos);
 
+    // Shared-RAM reads (hardware topology). The private tank has its own RAM
+    // (revBufPriv) so the two topologies can run in parallel without either one
+    // ever reading the other's state.
     auto rd = [&](double offF) noexcept -> double
     {
         if (exactHwMode)
@@ -1273,47 +1284,78 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         return s0 + (s1 - s0) * frac;
     };
 
+    auto rdPriv = [&](double offF) noexcept -> double
+    {
+        if (exactHwMode)
+            return revBufPriv[wrapIndex(cur + static_cast<int64_t>(offF), len)];
+        const int64_t i0 = static_cast<int64_t>(std::floor(offF));
+        const double frac = offF - static_cast<double>(i0);
+        const double s0 = revBufPriv[wrapIndex(cur + i0, len)];
+        const double s1 = revBufPriv[wrapIndex(cur + i0 + 1, len)];
+        return s0 + (s1 - s0) * frac;
+    };
+
     const double writeGain = juce::jlimit(0.0, 1.0, 1.0 - smFreezeBlend);
-    auto wr = [&](double offF, double val) noexcept
+
+    // One write helper, invoked once per RAM. The private tank and the shared-RAM
+    // tank each own their state slots and their own write cursor, so a write in
+    // one can never land in the other's memory.
+    auto writeLane = [&](std::vector<double>& buf, std::array<size_t, 4>& lastIdx,
+                         std::array<double, 4>& lastVal, size_t lane,
+                         double offF, double val) noexcept
+    {
+        if (writeGain <= 1e-6) { lastIdx[lane] = SIZE_MAX; return; }
+        const size_t wi = wrapIndex(cur + (exactHwMode ? static_cast<int64_t>(offF) : static_cast<int64_t>(std::llround(offF))), len);
+        const double q = quantizeBufSample(val, bitMode);
+        auto store = [&](size_t idx, double s) noexcept
+        {
+            if (writeGain >= 0.999999) buf[idx] = s;
+            else buf[idx] += (s - buf[idx]) * writeGain;
+        };
+        if (!exactHwMode && lastIdx[lane] < len)
+        {
+            const size_t prev = lastIdx[lane];
+            const int64_t fwd = static_cast<int64_t>((wi + len - prev) % len);
+            const int64_t bwd = static_cast<int64_t>((prev + len - wi) % len);
+            if (fwd > 1 && fwd <= 16)
+            {
+                const double pv = lastVal[lane];
+                for (int64_t k = 1; k < fwd; ++k)
+                    store((prev + static_cast<size_t>(k)) % len, pv + (q - pv) * (static_cast<double>(k) / static_cast<double>(fwd)));
+            }
+            else if (bwd > 1 && bwd <= 16)
+            {
+                const double pv = lastVal[lane];
+                for (int64_t k = 1; k < bwd; ++k)
+                    store((prev + len - static_cast<size_t>(k)) % len, pv + (q - pv) * (static_cast<double>(k) / static_cast<double>(bwd)));
+            }
+        }
+        store(wi, q);
+        lastIdx[lane] = wi;
+        lastVal[lane] = q;
+    };
+
+    auto wrLane = [&](size_t lane, double offF, double val) noexcept
+    {
+        writeLane(revBufPriv, lastWrIdx, lastWrVal, lane, offF, val);
+    };
+
+    // Shared-RAM slot write: the hardware tank's own state slot, written at the
+    // hardware address. Never blended by the WRAP GLT amount - the amount only
+    // crossfades the two tank outputs, so it can never alter a tank's feedback.
+    auto wrShared = [&](size_t lane, double offF, double val) noexcept
+    {
+        writeLane(revBuf, lastWrIdxShrd, lastWrValShrd, lane, offF, val);
+    };
+
+    // Single-slot write for the shared APF delay lines (one slot per tick).
+    auto wrSharedSlot = [&](double offF, double val) noexcept
     {
         if (writeGain <= 1e-6) return;
         const size_t wi = wrapIndex(cur + (exactHwMode ? static_cast<int64_t>(offF) : static_cast<int64_t>(std::llround(offF))), len);
         const double q = quantizeBufSample(val, bitMode);
         if (writeGain >= 0.999999) revBuf[wi] = q;
         else revBuf[wi] += (q - revBuf[wi]) * writeGain;
-    };
-
-    auto wrLane = [&](size_t lane, double offF, double val) noexcept
-    {
-        if (writeGain <= 1e-6) { lastWrIdx[lane] = SIZE_MAX; return; }
-        const size_t wi = wrapIndex(cur + (exactHwMode ? static_cast<int64_t>(offF) : static_cast<int64_t>(std::llround(offF))), len);
-        const double q = quantizeBufSample(val, bitMode);
-        auto store = [&](size_t idx, double s) noexcept
-        {
-            if (writeGain >= 0.999999) revBuf[idx] = s;
-            else revBuf[idx] += (s - revBuf[idx]) * writeGain;
-        };
-        if (!exactHwMode && !wrapGlitch && lastWrIdx[lane] < len)
-        {
-            const size_t prev = lastWrIdx[lane];
-            const int64_t fwd = static_cast<int64_t>((wi + len - prev) % len);
-            const int64_t bwd = static_cast<int64_t>((prev + len - wi) % len);
-            if (fwd > 1 && fwd <= 16)
-            {
-                const double pv = lastWrVal[lane];
-                for (int64_t k = 1; k < fwd; ++k)
-                    store((prev + static_cast<size_t>(k)) % len, pv + (q - pv) * (static_cast<double>(k) / static_cast<double>(fwd)));
-            }
-            else if (bwd > 1 && bwd <= 16)
-            {
-                const double pv = lastWrVal[lane];
-                for (int64_t k = 1; k < bwd; ++k)
-                    store((prev + len - static_cast<size_t>(k)) % len, pv + (q - pv) * (static_cast<double>(k) / static_cast<double>(bwd)));
-            }
-        }
-        store(wi, q);
-        lastWrIdx[lane] = wi;
-        lastWrVal[lane] = q;
     };
 
     constexpr double kInv32k = 1.0 / 32768.0;
@@ -1339,7 +1381,7 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
             vWALL = baseSign * std::min(0.94, std::abs(vWALL) + (0.94 - std::abs(vWALL)) * push);
         }
     }
-    const double wallLimit = wrapGlitch ? 0.72 : ((decayMacro > 1.01) ? 0.94 : 0.88);
+    const double wallLimit = (decayMacro > 1.01) ? 0.94 : 0.88;
     vWALL = juce::jlimit(-wallLimit, wallLimit, vWALL);
     const double vAPF1 = juce::jlimit(0.0, 1.0, vols[8]);
     const double vAPF2 = juce::jlimit(0.0, 1.0, vols[9]);
@@ -1359,8 +1401,10 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     }
 
     const auto& r = preset.regs;
-    const double dAPF1   = mapOffF(dApf1F, 0.0);
+    const double dAPF1   = mapOffF(dApf1F, 0.0); // shared-RAM APF delays (direct knob value)
     const double dAPF2   = mapOffF(dApf2F, 0.0);
+    const double dAPF1Priv = mapOffF(curDapf[0], 0.0); // private APF delays (crossfaded state)
+    const double dAPF2Priv = mapOffF(curDapf[1], 0.0);
     const double mLSAME  = mapOffF(static_cast<double>(r[psxspu::R_mLSAME]), -1.0);
     const double mRSAME  = mapOffF(static_cast<double>(r[psxspu::R_mRSAME]),  1.0);
     const double mLCOMB1 = mapOffF(static_cast<double>(r[psxspu::R_mLCOMB1]), -1.0);
@@ -1388,26 +1432,43 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const double lin = vLIN * (dryL16 * (1.0 - 0.5 * xf) + dryR16 * (0.5 * xf));
     const double rin = vRIN * (dryR16 * (1.0 - 0.5 * xf) + dryL16 * (0.5 * xf));
 
+    // Both tanks run the same four state equations on their own RAM. The shared
+    // tank writes the identical hardware addresses, so it is a complete,
+    // self-sufficient tank rather than something fed by the private one.
     double lSameOut = 0.0, rSameOut = 0.0, lDiffOut = 0.0, rDiffOut = 0.0;
     if (writeGain > 1e-6)
     {
-        const double lSamePrev = rd(mLSAME - 1.0);
-        const double rSamePrev = rd(mRSAME - 1.0);
-        double lSameVal = (lin + rd(dLSAME) * vWALL - lSamePrev) * vIIR + lSamePrev;
-        double rSameVal = (rin + rd(dRSAME) * vWALL - rSamePrev) * vIIR + rSamePrev;
+        const double lSamePrev = rdPriv(mLSAME - 1.0);
+        const double rSamePrev = rdPriv(mRSAME - 1.0);
+        const double lSameVal = (lin + rdPriv(dLSAME) * vWALL - lSamePrev) * vIIR + lSamePrev;
+        const double rSameVal = (rin + rdPriv(dRSAME) * vWALL - rSamePrev) * vIIR + rSamePrev;
         wrLane(0, mLSAME, lSameVal);
         wrLane(1, mRSAME, rSameVal);
         lSameOut = lSameVal;
         rSameOut = rSameVal;
 
-        const double lDiffPrev = rd(mLDIFF - 1.0);
-        const double rDiffPrev = rd(mRDIFF - 1.0);
-        double lDiffVal = (lin + rd(dRDIFF) * vWALL - lDiffPrev) * vIIR + lDiffPrev;
-        double rDiffVal = (rin + rd(dLDIFF) * vWALL - rDiffPrev) * vIIR + rDiffPrev;
+        const double lDiffPrev = rdPriv(mLDIFF - 1.0);
+        const double rDiffPrev = rdPriv(mRDIFF - 1.0);
+        const double lDiffVal = (lin + rdPriv(dRDIFF) * vWALL - lDiffPrev) * vIIR + lDiffPrev;
+        const double rDiffVal = (rin + rdPriv(dLDIFF) * vWALL - rDiffPrev) * vIIR + rDiffPrev;
         wrLane(2, mLDIFF, lDiffVal);
         wrLane(3, mRDIFF, rDiffVal);
         lDiffOut = lDiffVal;
         rDiffOut = rDiffVal;
+
+        const double lSamePrevS = rd(mLSAME - 1.0);
+        const double rSamePrevS = rd(mRSAME - 1.0);
+        const double lSameValS = (lin + rd(dLSAME) * vWALL - lSamePrevS) * vIIR + lSamePrevS;
+        const double rSameValS = (rin + rd(dRSAME) * vWALL - rSamePrevS) * vIIR + rSamePrevS;
+        wrShared(0, mLSAME, lSameValS);
+        wrShared(1, mRSAME, rSameValS);
+
+        const double lDiffPrevS = rd(mLDIFF - 1.0);
+        const double rDiffPrevS = rd(mRDIFF - 1.0);
+        const double lDiffValS = (lin + rd(dRDIFF) * vWALL - lDiffPrevS) * vIIR + lDiffPrevS;
+        const double rDiffValS = (rin + rd(dLDIFF) * vWALL - rDiffPrevS) * vIIR + rDiffPrevS;
+        wrShared(2, mLDIFF, lDiffValS);
+        wrShared(3, mRDIFF, rDiffValS);
     }
 
     if (!combBuf[0].empty())
@@ -1421,10 +1482,10 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         }
         else
         {
-            combBuf[0][combPos] = rd(mLSAME);
-            combBuf[1][combPos] = rd(mRSAME);
-            combBuf[2][combPos] = rd(mLDIFF);
-            combBuf[3][combPos] = rd(mRDIFF);
+            combBuf[0][combPos] = rdPriv(mLSAME);
+            combBuf[1][combPos] = rdPriv(mRSAME);
+            combBuf[2][combPos] = rdPriv(mLDIFF);
+            combBuf[3][combPos] = rdPriv(mRDIFF);
         }
     }
 
@@ -1481,13 +1542,14 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         return buf[r0] + (buf[r1] - buf[r0]) * frac;
     };
 
-    double lOut = 0.0;
-    double rOut = 0.0;
-    if (!wrapGlitch && !combBuf[0].empty())
+    // Private comb (clean snapshots) and shared-RAM comb run in parallel;
+    // WRAP GLT crossfades between their APF outputs below.
+    double lCombPriv = 0.0, rCombPriv = 0.0;
+    if (!combBuf[0].empty())
     {
         const double vCombs[4] = { vCOMB1, vCOMB2, vCOMB3, vCOMB4 };
-        const double factorL = exactHwMode ? 1.0 : std::max(0.15, 1.0 - effSkew * 0.18);
-        const double factorR = exactHwMode ? 1.0 : std::max(0.15, 1.0 + effSkew * 0.18);
+        const double factorL = exactHwMode ? 1.0 : std::max(0.15, 1.0 - skew * 0.18);
+        const double factorR = exactHwMode ? 1.0 : std::max(0.15, 1.0 + skew * 0.18);
         auto combDelaySamples = [&](size_t k, double msVal, double& dL, double& dR) noexcept
         {
             const double baseL = static_cast<double>(presetCombDiffRegs(preset, k, false)) * 4.0;
@@ -1523,66 +1585,90 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
                 tapL += ((dLB > 0.0 ? readComb(laneL, dLB) : 0.0) - tapL) * xm;
                 tapR += ((dRB > 0.0 ? readComb(laneR, dRB) : 0.0) - tapR) * xm;
             }
-            lOut += vCombs[k] * tapL;
-            rOut += vCombs[k] * tapR;
+            lCombPriv += vCombs[k] * tapL;
+            rCombPriv += vCombs[k] * tapR;
         }
     }
-    else
+    const double lCombShrd = vCOMB1 * rd(mLCOMB1) + vCOMB2 * rd(mLCOMB2) + vCOMB3 * rd(mLCOMB3) + vCOMB4 * rd(mLCOMB4);
+    const double rCombShrd = vCOMB1 * rd(mRCOMB1) + vCOMB2 * rd(mRCOMB2) + vCOMB3 * rd(mRCOMB3) + vCOMB4 * rd(mRCOMB4);
+
+    // Private APFs (clean delay lines, crossfaded knob moves) fed by the private comb.
+    double lApfPriv = lCombPriv, rApfPriv = rCombPriv;
+    if (!apfBuf[0].empty())
     {
-        lOut = vCOMB1 * rd(mLCOMB1) + vCOMB2 * rd(mLCOMB2) + vCOMB3 * rd(mLCOMB3) + vCOMB4 * rd(mLCOMB4);
-        rOut = vCOMB1 * rd(mRCOMB1) + vCOMB2 * rd(mRCOMB2) + vCOMB3 * rd(mRCOMB3) + vCOMB4 * rd(mRCOMB4);
+        lApfPriv = runPrivateApf(0, lCombPriv, vAPF1, dAPF1Priv, dAPF1B, apfMix1);
+        rApfPriv = runPrivateApf(1, rCombPriv, vAPF1, dAPF1Priv, dAPF1B, apfMix1);
+        lApfPriv = runPrivateApf(2, lApfPriv, vAPF2, dAPF2Priv, dAPF2B, apfMix2);
+        rApfPriv = runPrivateApf(3, rApfPriv, vAPF2, dAPF2Priv, dAPF2B, apfMix2);
     }
 
-    if (!wrapGlitch && !apfBuf[0].empty())
-    {
-        lOut = runPrivateApf(0, lOut, vAPF1, dAPF1, dAPF1B, apfMix1);
-        rOut = runPrivateApf(1, rOut, vAPF1, dAPF1, dAPF1B, apfMix1);
-        lOut = runPrivateApf(2, lOut, vAPF2, dAPF2, dAPF2B, apfMix2);
-        rOut = runPrivateApf(3, rOut, vAPF2, dAPF2, dAPF2B, apfMix2);
-    }
-    else
-    {
-        const double lApf1Del = rd(mLAPF1 - dAPF1);
-        const double rApf1Del = rd(mRAPF1 - dAPF1);
-        const double lApf1New = lOut - vAPF1 * lApf1Del;
-        const double rApf1New = rOut - vAPF1 * rApf1Del;
-        wr(mLAPF1, lApf1New);
-        wr(mRAPF1, rApf1New);
-        lOut = (writeGain <= 1e-6 ? rd(mLAPF1) : quantizeBufSample(lApf1New, bitMode)) * vAPF1 + lApf1Del;
-        rOut = (writeGain <= 1e-6 ? rd(mRAPF1) : quantizeBufSample(rApf1New, bitMode)) * vAPF1 + rApf1Del;
+    // Shared-RAM APFs (hardware slots in revBuf) fed by the shared comb.
+    // At g == 0 this returns the delayed tap, exactly like hardware.
+    const double lApf1Del = rd(mLAPF1 - dAPF1);
+    const double rApf1Del = rd(mRAPF1 - dAPF1);
+    const double lApf1New = lCombShrd - vAPF1 * lApf1Del;
+    const double rApf1New = rCombShrd - vAPF1 * rApf1Del;
+    wrSharedSlot(mLAPF1, lApf1New);
+    wrSharedSlot(mRAPF1, rApf1New);
+    const double lApf1Out = quantizeBufSample(lApf1New, bitMode) * vAPF1 + lApf1Del;
+    const double rApf1Out = quantizeBufSample(rApf1New, bitMode) * vAPF1 + rApf1Del;
 
-        const double lApf2Del = rd(mLAPF2 - dAPF2);
-        const double rApf2Del = rd(mRAPF2 - dAPF2);
-        const double lApf2New = lOut - vAPF2 * lApf2Del;
-        const double rApf2New = rOut - vAPF2 * rApf2Del;
-        wr(mLAPF2, lApf2New);
-        wr(mRAPF2, rApf2New);
-        lOut = (writeGain <= 1e-6 ? rd(mLAPF2) : quantizeBufSample(lApf2New, bitMode)) * vAPF2 + lApf2Del;
-        rOut = (writeGain <= 1e-6 ? rd(mRAPF2) : quantizeBufSample(rApf2New, bitMode)) * vAPF2 + rApf2Del;
-    }
+    const double lApf2Del = rd(mLAPF2 - dAPF2);
+    const double rApf2Del = rd(mRAPF2 - dAPF2);
+    const double lApf2New = lApf1Out - vAPF2 * lApf2Del;
+    const double rApf2New = rApf1Out - vAPF2 * rApf2Del;
+    wrSharedSlot(mLAPF2, lApf2New);
+    wrSharedSlot(mRAPF2, rApf2New);
+    const double lApfShrd = quantizeBufSample(lApf2New, bitMode) * vAPF2 + lApf2Del;
+    const double rApfShrd = quantizeBufSample(rApf2New, bitMode) * vAPF2 + rApf2Del;
 
-    double rawOutL = sanitize(lOut * vLOUT * kInv32k);
-    double rawOutR = sanitize(rOut * vROUT * kInv32k);
-    if (wrapGlitch)
+    const double lPrivOut = sanitize(lApfPriv * vLOUT * kInv32k);
+    const double rPrivOut = sanitize(rApfPriv * vROUT * kInv32k);
+    double lShrdOut = sanitize(lApfShrd * vLOUT * kInv32k);
+    double rShrdOut = sanitize(rApfShrd * vROUT * kInv32k);
+
+    // --- WRAP GLT conditioning: applied to the shared-RAM tank ONLY ---------
+    // 1) High-frequency control. The shared-RAM topology produces dense,
+    //    inharmonic high-frequency content; without control that is harsh and
+    //    it is also the part that gets closest to the ceiling. A 2-pole
+    //    lowpass glides log-wise from 0.45*revRate (transparent) at 0% to
+    //    0.065*revRate at 100%, in step with the amount, so the tone change is
+    //    proportional to the knob instead of jumping in above some threshold.
+    if (std::abs(wrapLpCoefAmt - wrapAmt) > 1e-4)
     {
-        const size_t ci = static_cast<size_t>(juce::jlimit(0, 2, clockMode));
-        wrapLpL += (rawOutL - wrapLpL) * wrapLpCoefs[ci];
-        wrapLpR += (rawOutR - wrapLpR) * wrapLpCoefs[ci];
-        rawOutL = wrapLpL * 0.58;
-        rawOutR = wrapLpR * 0.58;
-
-        // Stereo-linked hard brickwall limiter so no WRAP GLT peak can escape.
-        const double wPk = std::max(std::abs(rawOutL), std::abs(rawOutR));
-        wrapLimEnv = (wPk > wrapLimEnv) ? wPk : (wrapLimEnv + (wPk - wrapLimEnv) * wrapLimRelCoefs[ci]);
-        if (wrapLimEnv > kWrapCeiling)
-        {
-            const double g = kWrapCeiling / wrapLimEnv;
-            rawOutL *= g;
-            rawOutR *= g;
-        }
-        rawOutL = juce::jlimit(-kWrapCeiling, kWrapCeiling, rawOutL);
-        rawOutR = juce::jlimit(-kWrapCeiling, kWrapCeiling, rawOutR);
+        wrapLpCoefAmt = wrapAmt;
+        const double hiHz = 0.45 * revRate;
+        const double loHz = 0.065 * revRate;
+        const double cutoffHz = hiHz * std::pow(loHz / hiHz, juce::jlimit(0.0, 1.0, wrapAmt));
+        wrapLpCoef = 1.0 - std::exp(-kTwoPi * cutoffHz / std::max(1.0, revRate));
     }
+    wrapLp1L += (lShrdOut - wrapLp1L) * wrapLpCoef;
+    wrapLp2L += (wrapLp1L - wrapLp2L) * wrapLpCoef;
+    wrapLp1R += (rShrdOut - wrapLp1R) * wrapLpCoef;
+    wrapLp2R += (wrapLp1R - wrapLp2R) * wrapLpCoef;
+    lShrdOut = wrapLp2L;
+    rShrdOut = wrapLp2R;
+
+    // 2) Fixed brickwall on the shared-RAM tank. The ceiling is a constant
+    //    (-10.46 dBFS) and never moves with the knob, so there is no threshold
+    //    step to jump when the amount is turned down - it is a safety net for
+    //    the wrapped tank, not a level control. PeakLimiter has instant attack,
+    //    a short hold and a 65 ms release, then hard-clamps as a last resort.
+    if (wrapLimRate != revRate)
+    {
+        wrapLimRate = revRate;
+        wrapLimHold = std::max(1, static_cast<int>(std::llround(0.003 * revRate)));
+        wrapLimRel = std::exp(-1.0 / std::max(1.0, 0.065 * revRate));
+    }
+    wrapLimiter.process(lShrdOut, rShrdOut, kWrapCeilingDb, kWrapKneeDb,
+                        kWrapCeiling, kWrapKneeStartLin, kWrapCeiling,
+                        wrapLimHold, wrapLimRel);
+
+    // 3) Morph. At 0% this is exactly the private tank (bit-identical to the
+    //    non-wrapped engine); both tanks are always valid, so the crossfade has
+    //    nothing to fade in or clear.
+    double rawOutL = lPrivOut + (lShrdOut - lPrivOut) * wrapAmt;
+    double rawOutR = rPrivOut + (rShrdOut - rPrivOut) * wrapAmt;
     if (lenDipActive)
     {
         lenDipPhase += 1.0 / std::max(1.0, 0.014 * revRate);
@@ -1598,6 +1684,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
             rawOutR *= dip;
         }
     }
+    // Tank soft saturation, always on: the wrapped tank is already conditioned
+    // above, and there is never an unbounded / raw path to the mix.
     outL = 0.96 * std::tanh(rawOutL / 0.96);
     outR = 0.96 * std::tanh(rawOutR / 0.96);
 
@@ -1616,31 +1704,38 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     const auto* outBus = getBus(false, 0);
     const auto* inBus = getBus(true, 0);
-    const int reqChannels = juce::jmax(getChannelCountOfBus(true, 0), getChannelCountOfBus(false, 0));
-    if (!outBus || !inBus || !(outBus->isEnabled() && inBus->isEnabled()) || buffer.getNumChannels() < reqChannels)
+    if (!outBus || !inBus || !(outBus->isEnabled() && inBus->isEnabled()))
     {
         buffer.clear();
         return;
     }
 
     const int numSamples = buffer.getNumSamples();
-    if (numSamples <= 0)
+    if (numSamples <= 0 || buffer.getNumChannels() <= 0)
         return;
 
-    const int totalIn = getTotalNumInputChannels();
-    const int totalOut = juce::jmin(getTotalNumOutputChannels(), buffer.getNumChannels());
-    for (int ch = totalIn; ch < totalOut; ++ch)
+    // Short host buffers (fewer channels than the layout claims) must still
+    // render the channels that are present (AGENTS.md §5) — never emit
+    // silence, and never let JUCE's getBusBuffer() read past the host
+    // buffer's channel array. Address raw channel pointers directly and
+    // clamp the working channel count to what is actually in the buffer.
+    const int bufCh = buffer.getNumChannels();
+    const int inOff = getChannelIndexInProcessBlockBuffer(true, 0, 0);
+    const int outOff = getChannelIndexInProcessBlockBuffer(false, 0, 0);
+    // The headless partial AudioProcessor can report -1 offsets for a layout
+    // it has not fully established; when the process block is an ordinary
+    // interleaved main buffer, bus 0 inputs and outputs both start at 0.
+    const int mainInOff = (inOff >= 0) ? inOff : 0;
+    const int mainOutOff = (outOff >= 0) ? outOff : 0;
+    if (mainInOff >= bufCh || mainOutOff >= bufCh)
+        return;
+    const int numIn = juce::jmin(getChannelCountOfBus(true, 0), juce::jmax(0, bufCh - mainInOff));
+    const int numOut = juce::jmin(getChannelCountOfBus(false, 0), juce::jmax(0, bufCh - mainOutOff));
+    if (numOut <= 0)
+        return;
+
+    for (int ch = mainInOff + numIn; ch < mainOutOff + numOut; ++ch)
         buffer.clear(ch, 0, numSamples);
-
-    auto mainOutput = getBusBuffer(buffer, false, 0);
-    auto mainInput = getBusBuffer(buffer, true, 0);
-    const int numIn = mainInput.getNumChannels();
-    const int numOut = mainOutput.getNumChannels();
-    if (numIn <= 0 || numOut <= 0)
-    {
-        if (numOut > 0) mainOutput.clear();
-        return;
-    }
 
     const double sr = currentSampleRate;
     const double invN = 1.0 / static_cast<double>(numSamples);
@@ -1685,7 +1780,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double xfeed = static_cast<double>(pRevXfeed->get());
     const double skew = static_cast<double>(pRevSkew->get());
     const bool reqFreeze = pRevFreeze->get();
-    const bool reqWrapGlitch = false;
+    const double reqWrapAmt = static_cast<double>(pRevWrapGlitch->get());
     const bool monoOn = pMonoTv->get();
     const double tMix = static_cast<double>(pMix->get());
     const double tOutGain = dbToLinearGain(pOutGain->get());
@@ -1785,18 +1880,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         }
     }
 
+    // WRAP GLT amount is deliberately excluded from modeHash/tank-clear:
+    // it morphs continuously (both topologies always run), so dialing it
+    // must never fade or clear the tank.
     const uint32_t modeHash = (static_cast<uint32_t>(reqClockMode) & 0x3u)
-                            | (reqWrapGlitch ? (1u << 6) : 0u)
                             | (reqGauss ? (1u << 7) : 0u)
                             | (reqPmonGlitch ? (1u << 9) : 0u);
     const bool presetChanged = (reqPreset != apPreset);
-    const bool needTankClear = (reqClockMode != apClockMode) || (reqWrapGlitch != apWrapGlitch) || presetChanged;
+    const bool needTankClear = (reqClockMode != apClockMode) || presetChanged;
 
     auto applyRequestedModes = [&]() noexcept
     {
         apClockMode = reqClockMode;
         apBitMode = reqBitMode;
-        apWrapGlitch = reqWrapGlitch;
         apGauss = reqGauss;
         apPmonGlitch = reqPmonGlitch;
         apPreset = reqPreset;
@@ -1860,6 +1956,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smDampBlend = dampOn ? 1.0 : 0.0;
         smPitchRatio = vxPitchToRatio(vxPitchSt);
         smFreezeBlend = reqFreeze ? 1.0 : 0.0;
+        apWrapAmt = reqWrapAmt;
         smNoiseToRev = reqNToRev ? 1.0 : 0.0;
         smSweepDepth = sweepDepth;
         smRegsVol = targetVols;
@@ -1885,10 +1982,10 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double dMod = (tModDepth - smModDepth) * invN;
 
     const bool stereo = numOut >= 2;
-    T* outDataL = mainOutput.getWritePointer(0);
-    T* outDataR = stereo ? mainOutput.getWritePointer(1) : nullptr;
-    const T* inDataL = numIn >= 1 ? mainInput.getReadPointer(0) : nullptr;
-    const T* inDataR = numIn >= 2 ? mainInput.getReadPointer(1) : inDataL;
+    T* outDataL = buffer.getWritePointer(mainOutOff);
+    T* outDataR = stereo ? buffer.getWritePointer(mainOutOff + 1) : nullptr;
+    const T* inDataL = numIn >= 1 ? buffer.getReadPointer(mainInOff) : nullptr;
+    const T* inDataR = numIn >= 2 ? buffer.getReadPointer(mainInOff + 1) : inDataL;
 
     const double spuInc = kSpuRate / sr;
     const double invSr = 1.0 / sr;
@@ -2087,6 +2184,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smDampBlend += (tDampBlend - smDampBlend) * blendCoef;
         smFreezeBlend += (tFreezeBlend - smFreezeBlend) * freezeCoef;
         if (std::abs(tFreezeBlend - smFreezeBlend) < 1e-4) smFreezeBlend = tFreezeBlend;
+        apWrapAmt += (reqWrapAmt - apWrapAmt) * freezeCoef;
+        if (std::abs(reqWrapAmt - apWrapAmt) < 1e-4) apWrapAmt = reqWrapAmt;
         smNoiseToRev += (tNoiseToRev - smNoiseToRev) * blendCoef;
         if (std::abs(tNoiseToRev - smNoiseToRev) < 1e-4) smNoiseToRev = tNoiseToRev;
         smSweepDepth += (sweepDepth - smSweepDepth) * blendCoef;
@@ -2278,13 +2377,15 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
         double wetL = 0.0;
         double wetR = 0.0;
-        const double activeDapf1 = apWrapGlitch ? smDapf1 : curDapf[0];
-        const double activeDapf2 = apWrapGlitch ? smDapf2 : curDapf[1];
+        // Shared-RAM APFs always take the direct (instant) knob value;
+        // the private APFs read the crossfaded curDapf state inside the tick.
+        const double activeDapf1 = smDapf1;
+        const double activeDapf2 = smDapf2;
         if (clockMode == 2)
         {
             stepReverbTick(revFeedL, revFeedR, apPreset, clockMode, apBitMode,
                            smSizeScale, smDecayMacro, smXfeed, smSkew,
-                           apWrapGlitch, revRate,
+                           apWrapAmt, revRate,
                            activeDapf1, activeDapf2, curComb,
                            smRegsVol, wetL, wetR);
         }
@@ -2300,7 +2401,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 revPrevOutR = revCurOutR;
                 stepReverbTick(aaLpL, aaLpR, apPreset, clockMode, apBitMode,
                                smSizeScale, smDecayMacro, smXfeed, smSkew,
-                               apWrapGlitch, revRate,
+                               apWrapAmt, revRate,
                                activeDapf1, activeDapf2, curComb,
                                smRegsVol, revCurOutL, revCurOutR);
             }
@@ -2316,12 +2417,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             wetL = dcY1L * tankFade;
             wetR = dcY1R * tankFade;
         }
-        if (apWrapGlitch)
-        {
-            wetL = juce::jlimit(-kWrapCeiling, kWrapCeiling, wetL);
-            wetR = juce::jlimit(-kWrapCeiling, kWrapCeiling, wetR);
-        }
-
         const double absWet = std::max(std::abs(wetL), std::abs(wetR));
         lastWetEnv = absWet > lastWetEnv ? absWet : (lastWetEnv * wetEnvRel);
 
@@ -2383,11 +2478,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             const double side = 0.5 * (wetL - wetR) * smWidth;
             wetL = mid + side;
             wetR = mid - side;
-        }
-        if (apWrapGlitch)
-        {
-            wetL = juce::jlimit(-kWrapCeiling, kWrapCeiling, wetL);
-            wetR = juce::jlimit(-kWrapCeiling, kWrapCeiling, wetR);
         }
 
         double outL = (dryL * (1.0 - smMix) + wetL * smMix) * smOutGain;
@@ -2567,7 +2657,7 @@ public:
             return raw;
         };
 
-        // Top row: 10 named preset LEDs + CLR RAM (directly on panel, no custom rack)
+        // Top row: 10 named preset LEDs + PANIC (directly on panel, no custom rack)
         constexpr int numPresets = static_cast<int>(psxspu::kReverbPresets.size());
         for (int i = 0; i < numPresets; ++i)
         {
@@ -2628,11 +2718,10 @@ public:
         addLed(proc.allParams[revBits],  "FLT",  786, 108, 50, 20, 2, 3);
 
         addLed(proc.allParams[revFreeze],     "FREEZE",   578, 136, 90, 20);
-        // addLed(proc.allParams[revWrapGlitch], "WRAP GLT", 684, 136, 98, 20);
 
         knob(reg_vIIR,  "TANK TONE",   532, 168, 92, 84, Knob::PointerBrown);
         knob(reg_vWALL, "WALL FB",     630, 168, 92, 84, Knob::PointerBrown);
-        knob(revXfeed,  "XFEED",       728, 168, 92, 84, Knob::PointerBlue);
+        knob(revWrapGlitch, "WRAP GLT", 728, 168, 92, 84, Knob::SilverRed);
         knob(combTime1, "C1 TIME",     516, 262, 78, 78, Knob::PointerIvory);
         knob(combTime2, "C2 TIME",     597, 262, 78, 78, Knob::PointerIvory);
         knob(combTime3, "C3 TIME",     678, 262, 78, 78, Knob::PointerIvory);
@@ -2642,6 +2731,7 @@ public:
         knob(reg_dAPF1, "APF1 TIME",   678, 350, 78, 78, Knob::PointerBlue);
         knob(reg_dAPF2, "APF2 TIME",   759, 350, 78, 78, Knob::PointerBlue);
         knob(revSkew,   "STEREO SKEW", 616, 438, 120, 80, Knob::PointerBrown);
+        knob(revXfeed,  "XFEED",       746, 438, 92, 80, Knob::PointerBlue);
 
         // Column 4: I/O & OUTPUT
         knob(inGainL,  "IN L",     866, 216, 82, 76, Knob::PointerBlue);
@@ -2675,6 +2765,7 @@ public:
         // Visual knob sizes on screen are unchanged.
         for (int i = 0; i < PluginProcessor::numParams; ++i)
             setControlDragSensitivity(*proc.allParams[i], kStandardKnobDragPx);
+
     }
 
     void paint(juce::Graphics& g) override
