@@ -21,11 +21,8 @@ constexpr uint32_t kSpuRamBytes = 0x80000u; // 512 KB
 constexpr double kWrapCeiling = 0.30;       // ~-10.5 dBFS hard brickwall ceiling on WRAP GLT
 constexpr double kClampMinDb = -36.0;       // CLAMP 100% ceiling (0% = OFF)
 constexpr double kClampMaxKneeDb = 12.0;    // Soft-to-hard knee width (always strictly <= ceiling)
-constexpr double kMasterCeilingDb = -1.0;   // -1.0 dBFS always-on output safety ceiling
-constexpr double kMasterKneeDb = 1.5;       // Transparent below -1.75 dBFS
-constexpr double kMasterCeilingLin = 0.8912509381337456;
-constexpr double kMasterKneeStartLin = 0.8175230379436498;
-constexpr double kMasterKneeEndLin = 0.9716279515771061;
+constexpr double kSafetyCeil = 2.0;         // +6 dBFS — AGENTS.md 7.4 final output guard
+constexpr double kApfMaxG = 0.95;           // AGENTS.md 7.2 non-self-oscillating APF feedback bound
 
 inline bool finiteValue(double x) noexcept
 {
@@ -41,6 +38,31 @@ inline double sanitize(double x) noexcept
 inline int32_t clamp16(int32_t v) noexcept
 {
     return v < -32768 ? -32768 : (v > 32767 ? 32767 : v);
+}
+
+// AGENTS.md 7.2: soft-clipper/saturator INSIDE the tank APF feedback loops.
+// Transparent below 0.75 of the 16-bit tank scale, tanh knee above, so the
+// loop state is soft-bounded at the 16-bit ceiling: resonant state can never
+// grow unbounded or bang the hard quantize clamp (which crackles).
+inline double satTankState(double v) noexcept
+{
+    constexpr double kKnee = 24576.0;  // 0.75 * 32768
+    constexpr double kSpan = 8192.0;   // asymptote 32768 = 16-bit tank ceiling
+    if (v > kKnee)  return kKnee + kSpan * std::tanh((v - kKnee) / kSpan);
+    if (v < -kKnee) return -kKnee - kSpan * std::tanh((-v - kKnee) / kSpan);
+    return v;
+}
+
+// AGENTS.md 7.4: soft saturation into the +6 dBFS output safety guard. Flat
+// (transparent) below +/-1.5, tanh knee into +/-2.0; the hard clamp that
+// follows is a last resort against math bugs, never a limiter on real material.
+inline double satSafety(double v) noexcept
+{
+    constexpr double kKnee = 1.5;
+    constexpr double kSpan = 0.5;
+    if (v > kKnee)  return kKnee + kSpan * std::tanh((v - kKnee) / kSpan);
+    if (v < -kKnee) return -kKnee - kSpan * std::tanh((-v - kKnee) / kSpan);
+    return v;
 }
 
 inline size_t wrapIndex(int64_t idx, size_t len) noexcept
@@ -973,7 +995,6 @@ void PluginProcessor::resetDspState() noexcept
     smAdpcmClamp = 0.0;
     cachedClampAmt = -1.0;
     adpcmLimiter.reset();
-    masterLimiter.reset();
     smSizeScale = 1.0;
     smDecayMacro = 1.0;
     smXfeed = 0.0;
@@ -1341,8 +1362,12 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     }
     const double wallLimit = wrapGlitch ? 0.72 : ((decayMacro > 1.01) ? 0.94 : 0.88);
     vWALL = juce::jlimit(-wallLimit, wallLimit, vWALL);
-    const double vAPF1 = juce::jlimit(0.0, 1.0, vols[8]);
-    const double vAPF2 = juce::jlimit(0.0, 1.0, vols[9]);
+    // AGENTS.md 7.2: cap feedback gains to safe, non-self-oscillating bounds.
+    // g = 1.0 puts the allpass poles exactly on the unit circle (lossless:
+    // resonant states never decay). Hardware presets top out at 0.75, so this
+    // only tames the extension range above them.
+    const double vAPF1 = juce::jlimit(0.0, kApfMaxG, vols[8]);
+    const double vAPF2 = juce::jlimit(0.0, kApfMaxG, vols[9]);
     const double vLIN  = vols[10];
     const double vRIN  = vols[11];
 
@@ -1461,7 +1486,10 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         }
         const double a = (dA < 1.0) ? 0.0 : readPrivateApf(lane, dA);
         const double delayed = (xmix <= 1e-6) ? a : (a + (((dB < 1.0) ? 0.0 : readPrivateApf(lane, dB)) - a) * xmix);
-        const double q = quantizeBufSample(x - g * delayed, bitMode);
+        // AGENTS.md 7.2: soft-clipper INSIDE the feedback loop — the state
+        // written to the delay line goes through satTankState so the loop is
+        // unconditionally bounded.
+        const double q = quantizeBufSample(satTankState(x - g * delayed), bitMode);
         apfBuf[lane][apfPos] = q;
         return q * g + delayed;
     };
@@ -1544,8 +1572,11 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     {
         const double lApf1Del = rd(mLAPF1 - dAPF1);
         const double rApf1Del = rd(mRAPF1 - dAPF1);
-        const double lApf1New = lOut - vAPF1 * lApf1Del;
-        const double rApf1New = rOut - vAPF1 * rApf1Del;
+        // AGENTS.md 7.2: soft-clipper INSIDE the shared-tank APF feedback loops
+        // as well (saturate the loop state at its definition, so the RAM write
+        // and the output tap both see the same bounded value).
+        const double lApf1New = satTankState(lOut - vAPF1 * lApf1Del);
+        const double rApf1New = satTankState(rOut - vAPF1 * rApf1Del);
         wr(mLAPF1, lApf1New);
         wr(mRAPF1, rApf1New);
         lOut = (writeGain <= 1e-6 ? rd(mLAPF1) : quantizeBufSample(lApf1New, bitMode)) * vAPF1 + lApf1Del;
@@ -1553,8 +1584,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
 
         const double lApf2Del = rd(mLAPF2 - dAPF2);
         const double rApf2Del = rd(mRAPF2 - dAPF2);
-        const double lApf2New = lOut - vAPF2 * lApf2Del;
-        const double rApf2New = rOut - vAPF2 * rApf2Del;
+        const double lApf2New = satTankState(lOut - vAPF2 * lApf2Del);
+        const double rApf2New = satTankState(rOut - vAPF2 * rApf2Del);
         wr(mLAPF2, lApf2New);
         wr(mRAPF2, rApf2New);
         lOut = (writeGain <= 1e-6 ? rd(mLAPF2) : quantizeBufSample(lApf2New, bitMode)) * vAPF2 + lApf2Del;
@@ -1897,7 +1928,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     double blockPeak = 0.0;
     double preLimitPeak = 0.0;
     double blockMaxGrDb = 0.0;
-    double blockCeilLin = kMasterCeilingLin;
     double blockSumSq = 0.0;
 
     for (int n = 0; n < numSamples; ++n)
@@ -2428,26 +2458,18 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         outL = sanitize(outL);
         outR = sanitize(outR);
 
-        // Stereo-linked envelope brickwall output limiter (-1.0 dBFS safety ceiling, or hard-knee
-        // at the user's CLAMP ceiling when lower so no downstream stage can leak a peak past it
-        // without double-applying the soft knee already shaped at the ADPCM stage).
-        const bool useClampCeil = clampActive && (clampThreshDb < kMasterCeilingDb);
-        const double outThreshDb = useClampCeil ? clampThreshDb : kMasterCeilingDb;
-        const double outKneeDb = useClampCeil ? 0.0 : kMasterKneeDb;
-        const double outThreshLin = useClampCeil ? clampThreshLin : kMasterCeilingLin;
-        const double outKneeStartLin = useClampCeil ? clampThreshLin : kMasterKneeStartLin;
-        const double outKneeEndLin = useClampCeil ? clampThreshLin : kMasterKneeEndLin;
-
+        // AGENTS.md 7.4: final per-sample output safety guard — soft saturation
+        // into +/-2.0 (+6 dBFS) with a hard clamp as the last resort, so a math
+        // bug can never blast the DAW master bus. This is a safety net, not a
+        // limiter: it is fully transparent below the knee and must never shape
+        // normal material (the CLAMP stage does that upstream, on request).
         const double linkPk = std::max(std::abs(outL), std::abs(outR));
         if (linkPk > preLimitPeak) preLimitPeak = linkPk;
-        const double grDb = masterLimiter.process(outL, outR, outThreshDb, outKneeDb,
-                                                  outThreshLin, outKneeStartLin, outKneeEndLin,
-                                                  limHoldSamples, limRelCoef);
-        if (grDb > blockMaxGrDb) blockMaxGrDb = grDb;
-        blockCeilLin = std::min(blockCeilLin, outThreshLin);
+        outL = satSafety(outL);
+        outR = satSafety(outR);
 
-        outL = juce::jlimit(-outThreshLin, outThreshLin, outL + ditherOffset<T>(fpdL));
-        outR = juce::jlimit(-outThreshLin, outThreshLin, outR + ditherOffset<T>(fpdR));
+        outL = juce::jlimit(-kSafetyCeil, kSafetyCeil, outL + ditherOffset<T>(fpdL));
+        outR = juce::jlimit(-kSafetyCeil, kSafetyCeil, outR + ditherOffset<T>(fpdR));
 
         const double pk = std::max(std::abs(outL), std::abs(outR));
         if (pk > blockPeak) blockPeak = pk;
@@ -2482,7 +2504,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     vuBallistic += (juce::jlimit(0.0, 1.0, targetVu) - vuBallistic) * vuCoef;
     vuLevel.store(static_cast<float>(vuBallistic), std::memory_order_relaxed);
 
-    if (blockMaxGrDb > 0.05 || preLimitPeak >= blockCeilLin * 0.98)
+    if (blockMaxGrDb > 0.05 || preLimitPeak >= kSafetyCeil * 0.98)
         uiPeakHoldSec = 0.45;
     else if (uiPeakHoldSec > 0.0)
         uiPeakHoldSec = std::max(0.0, uiPeakHoldSec - blockDt);
