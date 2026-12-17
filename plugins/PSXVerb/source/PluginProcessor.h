@@ -76,7 +76,7 @@ public:
         envOn, envExp, envHold, envAtk, envDec, envSus, envRel, sweepAmt,
 
         // Reverb Core (21 RAM-offset regs + 4 comb gains + 4 tank trims stay internal per preset)
-        revClock, revBits, revFreeze, revWrapGlitch,
+        revClock, revBits, revFreeze,
         reg_vIIR, reg_vWALL, revXfeed,
         combTime1, combTime2, combTime3, combTime4,
         reg_vAPF1, reg_vAPF2, reg_dAPF1, reg_dAPF2,
@@ -98,7 +98,6 @@ private:
 
     static constexpr double kSpuRate = 44100.0;
     static constexpr double kRevRateBase = 22050.0;
-    static constexpr size_t kMaxReverbBufLen = 1048576;
     static constexpr size_t kMaxCombBufLen = 262144;
     static constexpr size_t kMaxApfBufLen = 131072;
     static constexpr size_t kPitchBufLen = 8192;
@@ -227,7 +226,6 @@ private:
     void stepReverbTick(double inL, double inR,
                         int presetIdx, int clockMode, int bitMode,
                         double sizeScale, double decayMacro, double xfeed, double skew,
-                        bool wrapGlitch,
                         double revRate,
                         double dApf1F, double dApf2F,
                         const std::array<double, 4>& combMs,
@@ -270,7 +268,6 @@ private:
     juce::AudioParameterChoice* pRevClock = nullptr;
     juce::AudioParameterChoice* pRevBits = nullptr;
     juce::AudioParameterBool* pRevFreeze = nullptr;
-    juce::AudioParameterBool* pRevWrapGlitch = nullptr;
     juce::AudioParameterFloat* pRevXfeed = nullptr;
     juce::AudioParameterFloat* pRevSkew = nullptr;
     juce::AudioParameterBool* pMonoTv = nullptr;
@@ -303,8 +300,6 @@ private:
     // Sample-rate & precomputed coefficients
     double currentSampleRate = 44100.0;
     std::array<double, 3> aaCoefs {};
-    std::array<double, 3> wrapLpCoefs {};
-    std::array<double, 3> wrapLimRelCoefs {};
     double regCoef = 0.0;
     double apfCoef = 0.0;
     double sizeCoef = 0.0;
@@ -331,27 +326,17 @@ private:
     double lastCompViir = -2.0;
     double cachedCompViir = 0.0;
 
-    // Runtime DSP buffers & state
-    std::vector<double> revBuf;
+    // Runtime DSP buffers & state (4 independent wall lanes eliminate shared-RAM overlap)
     std::array<std::vector<double>, 4> combBuf;
     size_t combPos = 0;
     std::array<std::vector<double>, 4> apfBuf;
     size_t apfPos = 0;
-    size_t revActiveLen = 22256;
-    size_t revPos = 0;
     double revPhase = 0.0;
     double revPrevOutL = 0.0, revPrevOutR = 0.0;
     double revCurOutL = 0.0, revCurOutR = 0.0;
     double aaLpL = 0.0, aaLpR = 0.0;
-    double wrapLpL = 0.0, wrapLpR = 0.0;
-    double wrapLimEnv = 0.0;
     double dcX1L = 0.0, dcY1L = 0.0;
     double dcX1R = 0.0, dcY1R = 0.0;
-    double lenDipPhase = 1.0;
-    bool lenDipActive = false;
-    std::array<size_t, 4> lastWrIdx { SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX };
-    std::array<double, 4> lastWrVal { 0.0, 0.0, 0.0, 0.0 };
-    int lastPresetLenIdx = -1;
 
     double spuPhase = 0.0;
     int32_t noiseTimer = 0;
@@ -397,8 +382,6 @@ private:
     double smDecayMacro = 1.0;
     double smXfeed = 0.0;
     double smSkew = 0.0;
-    double smDapf1 = 0x01A5;
-    double smDapf2 = 0x0139;
     double smWidth = 1.0;
     double smDiffusion = 0.0;
     double smModDepth = 0.0;
@@ -437,7 +420,6 @@ private:
     bool modeClearTank = false;
     int apClockMode = 0;
     int apBitMode = 0;
-    bool apWrapGlitch = false;
     bool apGauss = true;
     bool apPmonGlitch = false;
 
