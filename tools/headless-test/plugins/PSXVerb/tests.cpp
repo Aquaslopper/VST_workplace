@@ -59,6 +59,7 @@ struct Host
     std::vector<float> window;   // rolling output window for silence detection
     int windowPos = 0;
     int samplesSinceCheck = 0;
+    std::vector<float> lastOut;   // channel 0 of the most recent block
 
     std::map<std::string, juce::AudioProcessorParameter*> byId;
     std::vector<juce::AudioProcessorParameter*> params;
@@ -153,6 +154,8 @@ struct Host
                     buf.setSample(inCh + c, i, static_cast<T>(kAmp * std::sin(6.283185307179586 * phK)));
         }
 
+        lastOut.assign((size_t) n, 0.0f);
+
         proc.processBlock(buf, midi);
 
         BlockResult r;
@@ -169,6 +172,7 @@ struct Host
                 const double x = static_cast<double>(d[i]);
                 if (c == 0)
                 {
+                    lastOut[(size_t) i] = d[i];
                     const int sg = (x > 1.0e-12) ? 1 : ((x < -1.0e-12) ? -1 : 0);
                     if (sg != 0) { if (prevSign != 0 && sg != prevSign) ++r.crossings; prevSign = sg; }
                 }
@@ -374,121 +378,186 @@ void testParamSweep()
 }
 
 
-// WRAP GLT amount morph: sweep 0 -> 100% and back on a live tank. The shared
-// topology must not glitch, silence, or lose finite output mid-dial.
-void testWrapMorph()
+// Goertzel magnitude of one bin, normalised by block length.
+double bandEnergy(const std::vector<float>& x, double f, double sr)
 {
-    std::printf("[test] wrap glitch morph 0->100->0\n");
-    Host h;
-    h.indexParams();
-    h.configure(44100.0, 512, false);
-    h.setWetProbe();
-    for (int i = 0; i < 40; ++i) h.run(512); // tank full
-
-    for (int step = 0; step <= 20; ++step)
+    if (x.empty() || sr <= 0.0) return 0.0;
+    const double w = 6.283185307179586 * f / sr;
+    const double coeff = 2.0 * std::cos(w);
+    double s1 = 0.0, s2 = 0.0;
+    for (float v : x)
     {
-        h.setNorm("rev_wrap_glitch", step / 20.0f);
-        for (int i = 0; i < 8; ++i)
-        {
-            const auto r = h.run(512);
-            if (!r.finite) { fail("wrap morph up: non-finite output"); return; }
-        }
+        const double s0 = static_cast<double>(v) + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
     }
-    if (h.windowLevel() < 1.0e-5) { fail("wrap morph: silent at 100%"); return; }
-    for (int step = 20; step >= 0; --step)
-    {
-        h.setNorm("rev_wrap_glitch", step / 20.0f);
-        for (int i = 0; i < 8; ++i)
-        {
-            const auto r = h.run(512);
-            if (!r.finite) { fail("wrap morph down: non-finite output"); return; }
-        }
-    }
-    if (h.windowLevel() < 1.0e-5) fail("wrap morph: silent back at 0%");
-
-    // The amount must be able to go back down without ever pushing the output
-    // past the -1.0 dBFS master ceiling (the old build moved the ceiling with
-    // the knob, so dropping it exposed the hot tank).
-    double peakDown = 0.0;
-    for (int rep = 0; rep < 4; ++rep)
-    {
-        h.setNorm("rev_wrap_glitch", 1.0f);
-        for (int i = 0; i < 20; ++i) h.run(512);
-        h.setNorm("rev_wrap_glitch", 0.0f);
-        for (int i = 0; i < 20; ++i)
-        {
-            const auto r = h.run(512);
-            peakDown = std::max(peakDown, r.peak);
-        }
-    }
-    if (!(peakDown <= 0.90))
-        fail("wrap morph: dropping the amount exceeded the output ceiling (peak "
-             + std::to_string(peakDown) + ")");
+    const double p = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    return std::sqrt(std::max(0.0, p)) / static_cast<double>(x.size());
 }
 
-// WRAP GLT must not touch anything but the wet path: at 0% mix the output has to
-// be bit-for-bit the same whatever the knob says, and goosing other parameters
-// while the knob is up must not create an unsafe level when it comes back down.
-void testWrapIsolation()
+// GATE 1 — GTL off changes nothing. At 0% feed the stage must be a pass-through,
+// so the other two knobs cannot alter a single sample. Anything else means the
+// knobs are coupled, which the old morph did.
+void testGtlInert()
 {
-    std::printf("[test] wrap glitch isolation: dry path + parameter independence\n");
+    std::printf("[test] GTL 0%%: TIME and PITCH must be completely inert\n");
 
-    struct Render { std::vector<float> peakAt0, peakAt1; double rms = 0.0; };
-
-    auto renderDry = [](bool wrapFull) -> std::vector<float>
+    auto render = [](float timeNorm, float pitchNorm) -> std::vector<float>
     {
         Host h;
         h.indexParams();
         h.configure(44100.0, 512, false);
-        h.setAllDefaults();
-        h.setNorm("mix", 0.0f);                    // dry only
-        h.setNorm("rev_wrap_glitch", wrapFull ? 1.0f : 0.0f);
+        h.setWetProbe();
+        h.setNorm("rev_wrap_glitch", 0.0f);
+        h.setNorm("gtl_time_ms", timeNorm);
+        h.setNorm("gtl_pitch_oct", pitchNorm);
+        for (int i = 0; i < 40; ++i) h.run(512);
         std::vector<float> out;
-        for (int i = 0; i < 80; ++i)
+        for (int i = 0; i < 8; ++i)
         {
-            const auto r = h.run(512);
-            if (!r.finite) { fail("wrap isolation: non-finite dry output"); break; }
-            out.push_back((float) r.rms);
+            h.run(512);
+            out.insert(out.end(), h.lastOut.begin(), h.lastOut.end());
         }
         return out;
     };
 
-    const auto dry0 = renderDry(false);
-    const auto dry1 = renderDry(true);
-    const size_t n = std::min(dry0.size(), dry1.size());
-    for (size_t i = 0; i < n; ++i)
-        if (std::abs(dry0[i] - dry1[i]) > 1.0e-6)
-        {
-            fail("wrap isolation: WRAP GLT changed the 0% mix (dry) output");
-            break;
-        }
+    const auto base = render(0.0f, 0.5f);   // shortest time, 0 octaves
+    const auto far_ = render(1.0f, 0.0f);   // longest time, -12 octaves
 
-    // Goosing other controls at full wrap, then dropping the amount, must stay
-    // inside the master ceiling.
-    const char* stress[] { "vWALL", "rev_decay", "rev_size", "vAPF1", "vAPF2",
-                           "rev_skew", "rev_xfeed", "out_gain" };
-    for (const char* id : stress)
+    double rms = 0.0;
+    for (float v : base) rms += static_cast<double>(v) * v;
+    rms = std::sqrt(rms / std::max<size_t>(1, base.size()));
+    if (rms < 1.0e-6) { fail("GTL inert: wet path silent, comparison would be vacuous"); return; }
+
+    if (base.size() != far_.size()) { fail("GTL inert: length mismatch"); return; }
+    for (size_t i = 0; i < base.size(); ++i)
+        if (base[i] != far_[i])
+        {
+            fail("GTL inert: TIME/PITCH changed the output at 0% feed (sample "
+                 + std::to_string(i) + ")");
+            return;
+        }
+    note("GTL inert: identical sample-for-sample with the other knobs at both ends");
+}
+
+// GATES 2 + 4 — with the stack fully engaged the output must stay bounded and
+// free of DC, and the tail must decay instead of holding or growing. Runs the
+// whole extreme envelope: 100% feed, shortest and longest spacing, and the full
+// pitch travel in both directions.
+void testGtlExtremes()
+{
+    std::printf("[test] GTL extremes: bounded peak, no DC, decaying tail\n");
+
+    struct Case { float time; float pitch; const char* tag; };
+    const Case cases[] {
+        { 0.0f, 0.5f, "time 0 ms, 0 oct" },
+        { 0.0f, 1.0f, "time 0 ms, +12 oct" },
+        { 0.0f, 0.0f, "time 0 ms, -12 oct" },
+        { 0.02f, 1.0f, "short time, +12 oct" },
+        { 1.0f, 1.0f, "500 ms, +12 oct" },
+        { 1.0f, 0.0f, "500 ms, -12 oct" },
+    };
+
+    for (const auto& c : cases)
     {
         Host h;
         h.indexParams();
         h.configure(44100.0, 512, false);
-        h.setAllDefaults();
-        h.setNorm("mix", 1.0f);
+        h.setWetProbe();
         h.setNorm("rev_wrap_glitch", 1.0f);
-        h.setNorm(id, 1.0f);
-        for (int i = 0; i < 24; ++i) h.run(512);
-        h.setNorm("rev_wrap_glitch", 0.0f);
-        double pk = 0.0;
-        for (int i = 0; i < 24; ++i)
+        h.setNorm("gtl_time_ms", c.time);
+        h.setNorm("gtl_pitch_oct", c.pitch);
+
+        bool fin = true;
+        double peak = 0.0;
+        double sum = 0.0, sumSq = 0.0, count = 0.0;
+        for (int i = 0; i < 172; ++i)           // ~2 s of tone
         {
             const auto r = h.run(512);
-            if (!r.finite) { fail(std::string("wrap isolation: non-finite with ") + id); break; }
-            pk = std::max(pk, r.peak);
+            fin = fin && r.finite;
+            peak = std::max(peak, r.peak);
+            for (float v : h.lastOut) { sum += static_cast<double>(v); sumSq += static_cast<double>(v) * static_cast<double>(v); count += 1.0; }
         }
-        if (!(pk <= 0.90))
-            fail(std::string("wrap isolation: ") + id + " at full wrap then down peaked at "
-                 + std::to_string(pk));
+        const double rms = count > 0.0 ? std::sqrt(sumSq / count) : 0.0;
+        // DC as a fraction of signal level: a partial-cycle measurement window
+        // always leaves a little residue, a real DC offset does not stay at 1%.
+        const double mean = (rms > 1.0e-9) ? std::abs(sum / count) / rms : 0.0;
+
+        double env[12] {};
+        for (int w = 0; w < 12; ++w)
+        {
+            double pk = 0.0;
+            for (int i = 0; i < 87; ++i)        // 12 s of silence
+            {
+                const auto r = h.runSilent(512);
+                fin = fin && r.finite;
+                pk = std::max(pk, r.peak);
+            }
+            env[w] = pk;
+        }
+
+        double early = 0.0, late = 0.0;
+        for (int w = 0; w < 6; ++w) early = std::max(early, env[w]);
+        for (int w = 6; w < 12; ++w) late = std::max(late, env[w]);
+
+        std::printf("  [gtl] %-22s peak %.3f dc %.1e early %.1e late %.1e\n",
+                    c.tag, peak, mean, early, late);
+
+        if (!fin) { fail(std::string("GTL extremes: non-finite - ") + c.tag); continue; }
+        if (!(peak <= 1.0))
+            fail(std::string("GTL extremes: peak ") + std::to_string(peak)
+                 + " above full scale - " + c.tag);
+        if (!(mean <= 0.02))
+            fail(std::string("GTL extremes: DC offset ") + std::to_string(mean)
+                 + " of signal level - " + c.tag);
+        if (early < 1.0e-4)
+            fail(std::string("GTL extremes: never excited, assertion vacuous - ") + c.tag);
+        else if (!(late <= early))
+            fail(std::string("GTL extremes: tail GREW - ") + c.tag);
+        else if (!(env[11] <= early * 0.1))
+            fail(std::string("GTL extremes: tail did not decay 20 dB in 12 s - ") + c.tag);
     }
+}
+
+// GATE 5 — the pitch knob must actually transpose. A 440 Hz tone into the wet
+// path must gain energy at 880 Hz with +1 octave and at 220 Hz with -1 octave,
+// relative to the same settings at 0 octaves.
+void testGtlPitch()
+{
+    std::printf("[test] GTL pitch: +1 oct moves energy up, -1 oct moves it down\n");
+
+    auto energy = [](float pitchNorm) -> std::pair<double, double>
+    {
+        Host h;
+        h.indexParams();
+        h.configure(44100.0, 512, false);
+        h.setWetProbe();
+        h.setNorm("rev_wrap_glitch", 0.35f);     // layer 1 dominates the sum here
+        h.setNorm("gtl_time_ms", 0.0f);          // 0 ms: pure transposition
+        h.setNorm("gtl_pitch_oct", pitchNorm);
+        for (int i = 0; i < 43; ++i) h.run(512);
+        std::vector<float> out;
+        for (int i = 0; i < 8; ++i)
+        {
+            h.run(512);
+            out.insert(out.end(), h.lastOut.begin(), h.lastOut.end());
+        }
+        return { bandEnergy(out, 880.0, 44100.0), bandEnergy(out, 220.0, 44100.0) };
+    };
+
+    // The knob spans -12..+12 whole octaves, so one octave is 1/24 of travel.
+    const auto flat = energy(0.5f);                   // 0 oct
+    const auto up   = energy(0.5f + 1.0f / 24.0f);    // +1 oct
+    const auto down = energy(0.5f - 1.0f / 24.0f);    // -1 oct
+
+    std::printf("  [pitch] 880 Hz: flat %.2e up %.2e | 220 Hz: flat %.2e down %.2e\n",
+                flat.first, up.first, flat.second, down.second);
+
+    if (!(up.first > flat.first * 4.0))
+        fail("GTL pitch: +1 octave did not raise 880 Hz energy");
+    if (!(down.second > flat.second * 4.0))
+        fail("GTL pitch: -1 octave did not raise 220 Hz energy");
+    if (up.first > 1.0) fail("GTL pitch: unscaled 880 Hz energy");
 }
 
 // Two contracts, both of which a reverb must satisfy no matter what the knobs
@@ -897,8 +966,9 @@ int main(int argc, char** argv)
     std::printf("PSXVerb headless harness, rounds=%d\n", rounds);
 
     testSmoke();
-    testWrapMorph();
-    testWrapIsolation();
+    testGtlInert();
+    testGtlPitch();
+    testGtlExtremes();
     testWrapSilence();
     testParamSweep();
     testLifecycle();

@@ -76,7 +76,7 @@ public:
         envOn, envExp, envHold, envAtk, envDec, envSus, envRel, sweepAmt,
 
         // Reverb Core (21 RAM-offset regs + 4 comb gains + 4 tank trims stay internal per preset)
-        revClock, revBits, revFreeze, revWrapGlitch,
+        revClock, revBits, revFreeze, revWrapGlitch, gtlTimeMs, gtlPitchOct,
         reg_vIIR, reg_vWALL, revXfeed,
         combTime1, combTime2, combTime3, combTime4,
         reg_vAPF1, reg_vAPF2, reg_dAPF1, reg_dAPF2,
@@ -270,7 +270,9 @@ private:
     juce::AudioParameterChoice* pRevClock = nullptr;
     juce::AudioParameterChoice* pRevBits = nullptr;
     juce::AudioParameterBool* pRevFreeze = nullptr;
-    juce::AudioParameterFloat* pRevWrapGlitch = nullptr;
+    juce::AudioParameterFloat* pRevWrapGlitch = nullptr; // WRAP GLT: feedback amount (FEED)
+    juce::AudioParameterFloat* pGtlTimeMs = nullptr;     // WRAP GLT: spacing between stacked layers
+    juce::AudioParameterFloat* pGtlPitchOct = nullptr;   // WRAP GLT: whole octaves per repeat
     juce::AudioParameterFloat* pRevXfeed = nullptr;
     juce::AudioParameterFloat* pRevSkew = nullptr;
     juce::AudioParameterBool* pMonoTv = nullptr;
@@ -446,7 +448,26 @@ private:
     bool modeClearTank = false;
     int apClockMode = 0;
     int apBitMode = 0;
-    double apWrapAmt = 0.0; // smoothed WRAP GLT amount: 0 = private clean tank, 1 = shared-RAM tank
+    double apWrapAmt = 0.0; // retired: the shared-RAM wrap morph is no longer routed to the output
+
+    // ---- WRAP GLT: 8-tap octave delay stack (AGENTS.md §7) ----------------
+    // Eight taps on the reverb wet, spaced by gtl_time_ms, each shifted one
+    // whole octave further than the last, weighted by the geometric feedback
+    // series. Sum of weights is 1-g^8 <= 1, so the stack cannot add gain, and
+    // there is no recursion: a finite tap set is bounded by construction.
+    static constexpr int kGtlLayers = 8;      // SPU reverb has 8 write destinations
+    static constexpr int kGtlGainN = 512;     // raised-cosine crossfade table
+    static constexpr double kGtlWindow = 1024.0; // shifter head travel, samples
+    std::vector<double> gtlBufL, gtlBufR;
+    size_t gtlPos = 0;
+    std::array<double, kGtlLayers> gtlSweep {};        // per-layer head phase, samples
+    std::array<double, kGtlGainN> gtlGainTable {};     // 0.5-0.5cos(2*pi*i/N)
+    double smGtlFeed = 0.0;
+    double smGtlTimeMs = 5.0;
+    double smGtlPitchOct = 0.0;
+    double gtlAaLpL = 0.0, gtlAaLpR = 0.0;             // anti-alias LP ahead of the heads
+    double gtlDcX1L = 0.0, gtlDcY1L = 0.0;             // DC blocker after the heads
+    double gtlDcX1R = 0.0, gtlDcY1R = 0.0;
     bool apGauss = true;
     bool apPmonGlitch = false;
 

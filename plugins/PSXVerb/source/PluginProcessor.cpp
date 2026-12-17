@@ -19,6 +19,7 @@ constexpr double kLn10 = 2.30258509299404568402;
 constexpr double kDbToLn = kLn10 / 20.0;
 constexpr uint32_t kSpuRamBytes = 0x80000u; // 512 KB
 // WRAP GLT wet-only brickwall (never on the dry path, never moving with the knob).
+constexpr double kGtlMaxFeed = 0.95;                   // feedback stays below unity, always
 constexpr double kWrapCeiling = 0.30;                  // linear = -10.46 dBFS
 constexpr double kWrapCeilingDb = -10.457574905606752; // 20*log10(kWrapCeiling)
 constexpr double kWrapKneeDb = 1.5;                    // soft knee before the hard clamp
@@ -721,10 +722,27 @@ PluginProcessor::PluginProcessor()
             juce::StringArray{ "16-bit PCM", "8-bit PCM", "32-bit Float" }, 0));
         pRevFreeze = addTo(*group, revFreeze, std::make_unique<juce::AudioParameterBool>(
             juce::ParameterID("rev_freeze", 1), "Reverb Freeze", false));
+        // WRAP GLT: a delay stack, not a wrap morph. "rev_wrap_glitch" keeps its
+        // ID and float type (AGENTS.md §4) and now means FEED.
         pRevWrapGlitch = addTo(*group, revWrapGlitch, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("rev_wrap_glitch", 1), "Wrap Glitch",
+            juce::ParameterID("rev_wrap_glitch", 1), "GTL Feed",
             pctRange, 0.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
+        pGtlTimeMs = addTo(*group, gtlTimeMs, std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("gtl_time_ms", 1), "GTL Time",
+            makeShiftedLogRange(500.0f, 5.0f, 0.1f), 5.0f,
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+                [](float v, int) { return v < 10.0f ? (juce::String(v, 1) + " ms")
+                                                   : (juce::String(juce::roundToInt(v)) + " ms"); })));
+        pGtlPitchOct = addTo(*group, gtlPitchOct, std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("gtl_pitch_oct", 1), "GTL Pitch",
+            juce::NormalisableRange<float>(-12.0f, 12.0f, 1.0f), 0.0f,
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+                [](float v, int)
+                {
+                    const int oct = juce::roundToInt(v);
+                    return (oct > 0 ? juce::String("+") : juce::String()) + juce::String(oct) + " oct";
+                })));
         pVIir = addTo(*group, reg_vIIR, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vIIR", 1), "Tank Tone",
             makeTankToneRange(), presetTankTone(hall),
@@ -926,6 +944,16 @@ void PluginProcessor::clearReverbBuffersNow() noexcept
     wrapLpCoefAmt = -1.0;
     wrapLimRate = -1.0;
     wrapLimiter.reset();
+    std::fill(gtlBufL.begin(), gtlBufL.end(), 0.0);
+    std::fill(gtlBufR.begin(), gtlBufR.end(), 0.0);
+    gtlPos = 0;
+    gtlSweep.fill(0.0);
+    gtlAaLpL = gtlAaLpR = 0.0;
+    gtlDcX1L = gtlDcY1L = 0.0;
+    gtlDcX1R = gtlDcY1R = 0.0;
+    smGtlFeed = 0.0;
+    smGtlTimeMs = 5.0;
+    smGtlPitchOct = 0.0;
     dcX1L = dcY1L = 0.0;
     dcX1R = dcY1R = 0.0;
     lenDipPhase = 1.0;
@@ -1046,6 +1074,19 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
     for (auto& b : combBuf) ensureZeroed(b, kMaxCombBufLen);
     for (auto& b : apfBuf) ensureZeroed(b, kMaxApfBufLen);
     for (auto& pb : pitchBuf) ensureZeroed(pb, kPitchBufLen);
+
+    // GTL stack buffer: 8 layers at up to 500 ms spacing each, plus one shifter
+    // window of head travel.
+    const size_t gtlLen = static_cast<size_t>(std::ceil((static_cast<double>(kGtlLayers) * 0.5 + 0.05) * currentSampleRate))
+                        + static_cast<size_t>(kGtlWindow) + 8;
+    ensureZeroed(gtlBufL, gtlLen);
+    ensureZeroed(gtlBufR, gtlLen);
+    for (int i = 0; i < kGtlGainN; ++i)
+        gtlGainTable[static_cast<size_t>(i)] = 0.5 - 0.5 * std::cos(kTwoPi * static_cast<double>(i) / static_cast<double>(kGtlGainN));
+    gtlPos = 0;
+    gtlSweep.fill(0.0);
+    gtlAaLpL = 0.0;
+    gtlAaLpR = 0.0;
 
     const size_t maxPd = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.510 * currentSampleRate)));
     ensureZeroed(preDelayBufL, maxPd);
@@ -1780,7 +1821,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double xfeed = static_cast<double>(pRevXfeed->get());
     const double skew = static_cast<double>(pRevSkew->get());
     const bool reqFreeze = pRevFreeze->get();
-    const double reqWrapAmt = static_cast<double>(pRevWrapGlitch->get());
+    // The shared-RAM wrap morph is retired: WRAP GLT is now its own delay stack.
+    const double reqWrapAmt = 0.0;
+    const double tGtlFeed = static_cast<double>(pRevWrapGlitch->get());
+    const double tGtlTimeMs = static_cast<double>(pGtlTimeMs->get());
+    const double tGtlPitchOct = static_cast<double>(pGtlPitchOct->get());
     const bool monoOn = pMonoTv->get();
     const double tMix = static_cast<double>(pMix->get());
     const double tOutGain = dbToLinearGain(pOutGain->get());
@@ -1957,6 +2002,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smPitchRatio = vxPitchToRatio(vxPitchSt);
         smFreezeBlend = reqFreeze ? 1.0 : 0.0;
         apWrapAmt = reqWrapAmt;
+        smGtlFeed = tGtlFeed;
+        smGtlTimeMs = tGtlTimeMs;
+        smGtlPitchOct = tGtlPitchOct;
         smNoiseToRev = reqNToRev ? 1.0 : 0.0;
         smSweepDepth = sweepDepth;
         smRegsVol = targetVols;
@@ -1980,6 +2028,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double dWidth = (tWidth - smWidth) * invN;
     const double dDiff = (tDiffusion - smDiffusion) * invN;
     const double dMod = (tModDepth - smModDepth) * invN;
+    const double dGtlFeed = (tGtlFeed - smGtlFeed) * invN;
+    const double dGtlTime = (tGtlTimeMs - smGtlTimeMs) * invN;
+    const double dGtlPitch = (tGtlPitchOct - smGtlPitchOct) * invN;
 
     const bool stereo = numOut >= 2;
     T* outDataL = buffer.getWritePointer(mainOutOff);
@@ -1990,6 +2041,30 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double spuInc = kSpuRate / sr;
     const double invSr = 1.0 / sr;
     const double grainLen = juce::jlimit(256.0, 2800.0, 0.045 * sr);
+
+    const double gtlMsToSamples = sr * 0.001;
+    const double gtlAaCoef = 1.0 - std::exp(-kTwoPi * 0.35);
+    auto gtlWrapPhase = [](double ph) noexcept -> double
+    {
+        if (!(ph >= -1.0e12 && ph <= 1.0e12)) return 0.0;
+        return ph - kGtlWindow * std::floor(ph / kGtlWindow);   // wraps either sign
+    };
+    auto gtlGainAt = [this](double ph) noexcept -> double
+    {
+        int i = static_cast<int>(ph / kGtlWindow * static_cast<double>(kGtlGainN));
+        i = juce::jlimit(0, kGtlGainN - 1, i);
+        return gtlGainTable[static_cast<size_t>(i)];
+    };
+    auto gtlRead = [this](const std::vector<double>& b, double d) noexcept -> double
+    {
+        const size_t cap = b.size();
+        const double dc = juce::jlimit(0.0, static_cast<double>(cap - 2), d);
+        const size_t i0 = static_cast<size_t>(dc);
+        const double f = dc - static_cast<double>(i0);
+        const size_t r0 = (gtlPos + cap - i0) % cap;
+        const size_t r1 = (r0 + cap - 1) % cap;
+        return b[r0] + (b[r1] - b[r0]) * f;
+    };
 
     double blockPeak = 0.0;
     double preLimitPeak = 0.0;
@@ -2104,6 +2179,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         if (std::abs(tAdpcmClamp - smAdpcmClamp) < 1e-5) smAdpcmClamp = tAdpcmClamp;
         smMix += dMix;
         smOutGain += dGain;
+        smGtlFeed += dGtlFeed;
+        smGtlTimeMs += dGtlTime;
+        smGtlPitchOct += dGtlPitch;
         smAdpcmAmt += dAdpcm;
         smNoiseMix += dNoise;
         smPmonAmt += dPmon;
@@ -2417,6 +2495,75 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             wetL = dcY1L * tankFade;
             wetR = dcY1R * tankFade;
         }
+
+        // ---- WRAP GLT: 8-tap octave delay stack, wet path only --------------
+        // GTL Feed  = level returning each pass (0 = off, and then this block
+        //             is a pure pass-through: bit-identical to the old engine)
+        // GTL Time  = spacing between stacked layers, 0-500 ms
+        // GTL Pitch = whole octaves added per repeat, -12..+12
+        // Weights w_n = (1-g)*g^(n-1) sum to 1-g^8 <= 1, so the stack cannot add
+        // gain (AGENTS.md §7). There is no recursion: eight finite taps read the
+        // tank wet, so the structure is bounded by construction, and the whole
+        // stage sits on the wet path only - the dry signal never passes through
+        // it and no other knob changes meaning.
+        if (!gtlBufL.empty())
+        {
+            gtlAaLpL += (wetL - gtlAaLpL) * gtlAaCoef;
+            gtlAaLpR += (wetR - gtlAaLpR) * gtlAaCoef;
+
+            const double feed = juce::jlimit(0.0, kGtlMaxFeed, smGtlFeed);
+            const double oct = juce::jlimit(-12.0, 12.0, smGtlPitchOct);
+            const bool shifting = std::abs(oct) > 1e-9;
+            const double tMs = juce::jlimit(0.0, 500.0, smGtlTimeMs);
+
+            // Anti-alias low-pass ahead of the shifter heads, and the DC blocker
+            // after them: a pitch shift cannot move DC, so DC would otherwise
+            // recirculate at the loop's highest gain.
+            gtlBufL[gtlPos] = shifting ? gtlAaLpL : wetL;
+            gtlBufR[gtlPos] = shifting ? gtlAaLpR : wetR;
+
+            if (feed > 1e-6)
+            {
+                double w = 1.0 - feed;
+                double accL = 0.0, accR = 0.0;
+                for (int n = 0; n < kGtlLayers; ++n)
+                {
+                    const double dBase = static_cast<double>(n + 1) * tMs * gtlMsToSamples;
+                    if (! shifting)
+                    {
+                        accL += w * gtlRead(gtlBufL, dBase);
+                        accR += w * gtlRead(gtlBufR, dBase);
+                    }
+                    else
+                    {
+                        const double ratio = std::exp2(static_cast<double>(n + 1) * oct);
+                        double& ph = gtlSweep[static_cast<size_t>(n)];
+                        // Read index advances by `ratio` per output sample, so the
+                        // head's delay offset must move by (1 - ratio): negative for
+                        // an upshift, positive for a downshift.
+                        ph += (1.0 - ratio);
+                        if (!(ph >= -1.0e12 && ph <= 1.0e12)) ph = 0.0;   // magnitude guard, /fp:fast
+                        ph -= kGtlWindow * std::floor(ph / kGtlWindow);   // wraps either sign
+                        const double phB = gtlWrapPhase(ph + kGtlWindow * 0.5);
+                        const double gA = gtlGainAt(ph);
+                        accL += w * (gA * gtlRead(gtlBufL, dBase + ph) + (1.0 - gA) * gtlRead(gtlBufL, dBase + phB));
+                        accR += w * (gA * gtlRead(gtlBufR, dBase + ph) + (1.0 - gA) * gtlRead(gtlBufR, dBase + phB));
+                    }
+                    w *= feed;
+                }
+                // DC blocker after the shifter heads: a transposition cannot move
+                // DC, and folded high-ratio content lands at DC, so without this
+                // the offset would sit in the wet path at the stack's full weight.
+                const double yL = accL - gtlDcX1L + dcR * gtlDcY1L;
+                const double yR = accR - gtlDcX1R + dcR * gtlDcY1R;
+                gtlDcX1L = accL; gtlDcY1L = sanitize(yL);
+                gtlDcX1R = accR; gtlDcY1R = sanitize(yR);
+                wetL = 0.98 * std::tanh(gtlDcY1L / 0.98);
+                wetR = 0.98 * std::tanh(gtlDcY1R / 0.98);
+            }
+
+            if (++gtlPos >= gtlBufL.size()) gtlPos = 0;
+        }
         const double absWet = std::max(std::abs(wetL), std::abs(wetR));
         lastWetEnv = absWet > lastWetEnv ? absWet : (lastWetEnv * wetEnvRel);
 
@@ -2721,7 +2868,11 @@ public:
 
         knob(reg_vIIR,  "TANK TONE",   532, 168, 92, 84, Knob::PointerBrown);
         knob(reg_vWALL, "WALL FB",     630, 168, 92, 84, Knob::PointerBrown);
-        knob(revWrapGlitch, "WRAP GLT", 728, 168, 92, 84, Knob::SilverRed);
+        // WRAP GLT: GTL on top, TIME and PITCH under it, in a triangle where the
+        // single morph knob used to sit.
+        knob(revWrapGlitch, "GTL",   752, 134, 56, 60, Knob::SilverRed);
+        knob(gtlTimeMs,     "TIME",  722, 192, 56, 60, Knob::PointerIvory);
+        knob(gtlPitchOct,   "PITCH", 784, 192, 56, 60, Knob::PointerBlue);
         knob(combTime1, "C1 TIME",     516, 262, 78, 78, Knob::PointerIvory);
         knob(combTime2, "C2 TIME",     597, 262, 78, 78, Knob::PointerIvory);
         knob(combTime3, "C3 TIME",     678, 262, 78, 78, Knob::PointerIvory);
