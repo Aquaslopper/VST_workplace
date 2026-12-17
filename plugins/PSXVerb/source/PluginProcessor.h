@@ -227,7 +227,7 @@ private:
     void stepReverbTick(double inL, double inR,
                         int presetIdx, int clockMode, int bitMode,
                         double sizeScale, double decayMacro, double xfeed, double skew,
-                        bool wrapGlitch,
+                        double wrapAmt,
                         double revRate,
                         double dApf1F, double dApf2F,
                         const std::array<double, 4>& combMs,
@@ -270,7 +270,7 @@ private:
     juce::AudioParameterChoice* pRevClock = nullptr;
     juce::AudioParameterChoice* pRevBits = nullptr;
     juce::AudioParameterBool* pRevFreeze = nullptr;
-    juce::AudioParameterBool* pRevWrapGlitch = nullptr;
+    juce::AudioParameterFloat* pRevWrapGlitch = nullptr;
     juce::AudioParameterFloat* pRevXfeed = nullptr;
     juce::AudioParameterFloat* pRevSkew = nullptr;
     juce::AudioParameterBool* pMonoTv = nullptr;
@@ -303,8 +303,6 @@ private:
     // Sample-rate & precomputed coefficients
     double currentSampleRate = 44100.0;
     std::array<double, 3> aaCoefs {};
-    std::array<double, 3> wrapLpCoefs {};
-    std::array<double, 3> wrapLimRelCoefs {};
     double regCoef = 0.0;
     double apfCoef = 0.0;
     double sizeCoef = 0.0;
@@ -343,8 +341,6 @@ private:
     double revPrevOutL = 0.0, revPrevOutR = 0.0;
     double revCurOutL = 0.0, revCurOutR = 0.0;
     double aaLpL = 0.0, aaLpR = 0.0;
-    double wrapLpL = 0.0, wrapLpR = 0.0;
-    double wrapLimEnv = 0.0;
     double dcX1L = 0.0, dcY1L = 0.0;
     double dcX1R = 0.0, dcY1R = 0.0;
     double lenDipPhase = 1.0;
@@ -437,7 +433,7 @@ private:
     bool modeClearTank = false;
     int apClockMode = 0;
     int apBitMode = 0;
-    bool apWrapGlitch = false;
+    double apWrapAmt = 0.0; // smoothed WRAP GLT amount: 0 = private clean tank, 1 = shared-RAM tank
     bool apGauss = true;
     bool apPmonGlitch = false;
 
