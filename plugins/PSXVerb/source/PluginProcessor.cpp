@@ -584,7 +584,7 @@ double PluginProcessor::SpuEnv::step44k(bool trigger, bool retrigger, bool expMo
 }
 
 // =============================================================================
-// Constructor & Grouped Parameter Registration (54 parameters, Hall default)
+// Constructor & Grouped Parameter Registration (55 parameters, Hall default)
 // =============================================================================
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties()
@@ -835,13 +835,17 @@ PluginProcessor::PluginProcessor()
             juce::ParameterID("out_l", 1), "Output L", consoleDbRange, 0.0f, dbAttrs));
         pOutR = addTo(*group, outGainR, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("out_r", 1), "Output R", consoleDbRange, 0.0f, dbAttrs));
-        pMix = addTo(*group, mix, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("mix", 1), "Dry/Wet Mix", pctRange, 0.38f,
+        pDryLevel = addTo(*group, dryLevel, std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("dry_level", 1), "Dry Level", pctRange, 1.0f,
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
+        pWetLevel = addTo(*group, wetLevel, std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("wet_level", 1), "Wet Level", pctRange, 1.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pOutGain = addTo(*group, outGain, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("out_gain", 1), "Output Gain", consoleDbRange, 0.0f, dbAttrs));
-        pMonoTv = addTo(*group, monoTv, std::make_unique<juce::AudioParameterBool>(
-            juce::ParameterID("mono_tv", 1), "Mono Folddown", false));
+        pMonoTv = addTo(*group, monoTv, std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID("mono_tv", 1), "Mono", pctRange, 0.0f,
+            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         addParameterGroup(std::move(group));
     }
 
@@ -1512,8 +1516,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double xfeed = static_cast<double>(pRevXfeed->get());
     const double skew = static_cast<double>(pRevSkew->get());
     const bool reqFreeze = pRevFreeze->get();
-    const bool monoOn = pMonoTv->get();
-    const double tMix = static_cast<double>(pMix->get());
+    const double tMono = static_cast<double>(pMonoTv->get());
+    const double tDryLevel = static_cast<double>(pDryLevel->get());
+    const double tWetLevel = static_cast<double>(pWetLevel->get());
     const double tOutGain = dbToLinearGain(pOutGain->get());
 
     const double tPreDelayMs = static_cast<double>(pRevPreDelay->get());
@@ -1651,7 +1656,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smInR = tInR;
         smOutL = tOutL;
         smOutR = tOutR;
-        smMix = tMix;
+        smDryLevel = tDryLevel;
+        smWetLevel = tWetLevel;
         smOutGain = tOutGain;
         smAdpcmAmt = tAdpcmAmt;
         smAdpcmClamp = tAdpcmClamp;
@@ -1674,7 +1680,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smWidth = tWidth;
         smDiffusion = tDiffusion;
         smModDepth = tModDepth;
-        smMonoBlend = monoOn ? 1.0 : 0.0;
+        smMonoBlend = tMono;
         smEnvBlend = envEnabled ? 1.0 : 0.0;
         smLowCutBlend = lowCutOn ? 1.0 : 0.0;
         smDampBlend = dampOn ? 1.0 : 0.0;
@@ -1689,12 +1695,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double tPitchRatio = vxPitchToRatio(vxPitchSt);
     const double tFreezeBlend = reqFreeze ? 1.0 : 0.0;
     const double tNoiseToRev = reqNToRev ? 1.0 : 0.0;
-    const double tMonoBlend = monoOn ? 1.0 : 0.0;
+    const double tMonoBlend = tMono;
     const double tEnvBlend = envEnabled ? 1.0 : 0.0;
     const double tLowCutBlend = lowCutOn ? 1.0 : 0.0;
     const double tDampBlend = dampOn ? 1.0 : 0.0;
 
-    const double dMix = (tMix - smMix) * invN;
+    const double dDry = (tDryLevel - smDryLevel) * invN;
+    const double dWet = (tWetLevel - smWetLevel) * invN;
     const double dGain = (tOutGain - smOutGain) * invN;
     const double dAdpcm = (tAdpcmAmt - smAdpcmAmt) * invN;
     const double dNoise = (tNoiseMix - smNoiseMix) * invN;
@@ -1823,7 +1830,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         if (std::abs(tOutR - smOutR) < 1e-5) smOutR = tOutR;
         smAdpcmClamp += (tAdpcmClamp - smAdpcmClamp) * blendCoef;
         if (std::abs(tAdpcmClamp - smAdpcmClamp) < 1e-5) smAdpcmClamp = tAdpcmClamp;
-        smMix += dMix;
+        smDryLevel += dDry;
+        smWetLevel += dWet;
         smOutGain += dGain;
         smAdpcmAmt += dAdpcm;
         smNoiseMix += dNoise;
@@ -1926,10 +1934,18 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             envRetrigCool = retrigCoolSamples;
         }
 
+        // Parallel routing: dry is the clean input (input trim only). Every
+        // effect below lives on the wet chain: ADPCM -> pitch -> LFSR noise ->
+        // reverb -> env & sweep, summed back at DRY/WET levels.
+        double dryL = inL;
+        double dryR = inR;
+        double wetL = inL;
+        double wetR = inR;
+
         if (smAdpcmAmt > 1e-5)
         {
-            inL = stepAdpcm(adpcm[0], inL, smAdpcmAmt, adpcmShiftSel);
-            inR = stepAdpcm(adpcm[1], inR, smAdpcmAmt, adpcmShiftSel);
+            wetL = stepAdpcm(adpcm[0], wetL, smAdpcmAmt, adpcmShiftSel);
+            wetR = stepAdpcm(adpcm[1], wetR, smAdpcmAmt, adpcmShiftSel);
         }
 
         const bool clampActive = (smAdpcmClamp > 1e-4);
@@ -1946,14 +1962,14 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 clampKneeEndLin = std::exp((clampThreshDb + 0.5 * clampKneeDb) * kDbToLn);
                 cachedClampAmt = c;
             }
-            const double aGr = adpcmLimiter.process(inL, inR, clampThreshDb, clampKneeDb,
+            const double aGr = adpcmLimiter.process(wetL, wetR, clampThreshDb, clampKneeDb,
                                                     clampThreshLin, clampKneeStartLin, clampKneeEndLin,
                                                     limHoldSamples, limRelCoef);
             if (aGr > blockMaxGrDb) blockMaxGrDb = aGr;
         }
         else
         {
-            adpcmLimiter.releaseOnly(inL, inR, limRelCoef);
+            adpcmLimiter.releaseOnly(wetL, wetR, limRelCoef);
         }
 
         spuPhase += spuInc;
@@ -1971,13 +1987,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             }
         }
 
-        double dryL = inL;
-        double dryR = inR;
         if (!pitchBuf[0].empty())
         {
             const size_t pCap = pitchBuf[0].size();
-            pitchBuf[0][pitchWritePos] = inL;
-            pitchBuf[1][pitchWritePos] = inR;
+            pitchBuf[0][pitchWritePos] = wetL;
+            pitchBuf[1][pitchWritePos] = wetR;
 
             const bool gaussEnabled = apGauss;
             const bool unityPitch = (std::abs(smPitchRatio - 1.0) < 1e-4) && (smPmonAmt < 1e-4);
@@ -2009,15 +2023,15 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             {
                 if (gaussEnabled)
                 {
-                    dryL = readPitchSample(0, 4.5);
-                    dryR = readPitchSample(1, 4.5);
+                    wetL = readPitchSample(0, 4.5);
+                    wetR = readPitchSample(1, 4.5);
                 }
             }
             else
             {
                 const double normFloor = std::max(0.08, pmonEnv);
-                double modL = juce::jlimit(-1.0, 1.0, inR / normFloor);
-                double modR = juce::jlimit(-1.0, 1.0, inL / normFloor);
+                double modL = juce::jlimit(-1.0, 1.0, wetR / normFloor);
+                double modR = juce::jlimit(-1.0, 1.0, wetL / normFloor);
                 if (smNoiseMix > 0.01)
                 {
                     modL = juce::jlimit(-1.0, 1.0, modL * 0.72 + lastNoise * 0.55);
@@ -2039,34 +2053,26 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 const double w1 = 1.0 - w0;
                 const double d0 = 4.0 + p0 * grainLen;
                 const double d1 = 4.0 + p1 * grainLen;
-                dryL = readPitchSample(0, d0) * w0 + readPitchSample(0, d1) * w1;
-                dryR = readPitchSample(1, d0) * w0 + readPitchSample(1, d1) * w1;
+                wetL = readPitchSample(0, d0) * w0 + readPitchSample(0, d1) * w1;
+                wetR = readPitchSample(1, d0) * w0 + readPitchSample(1, d1) * w1;
             }
 
             if (++pitchWritePos >= pCap) pitchWritePos = 0;
         }
 
         double noiseRev = 0.0;
+        double noiseDirect = 0.0;
         if (smNoiseMix > 1e-5)
         {
             const double envFollowNorm = juce::jlimit(0.0, 1.0, std::pow(followEnv * 2.2, 1.4));
             const double followGain = (1.0 - nFollow) + nFollow * envFollowNorm;
             const double noiseSig = lastNoise * std::pow(juce::jlimit(0.0, 1.0, smNoiseMix), 1.3) * 0.22 * followGain;
-            const double noiseDry = noiseSig * (1.0 - smNoiseToRev);
+            noiseDirect = noiseSig * (1.0 - smNoiseToRev);
             noiseRev = noiseSig * smNoiseToRev;
-            dryL += noiseDry;
-            dryR += noiseDry;
         }
 
-        if (envEnabled || smEnvBlend > 1e-4)
-        {
-            const double eg = 1.0 + ((envEnabled ? envGain : 1.0) - 1.0) * smEnvBlend;
-            dryL *= eg;
-            dryR *= eg;
-        }
-
-        double revFeedL = dryL + noiseRev;
-        double revFeedR = dryR + noiseRev;
+        double revFeedL = wetL + noiseRev;
+        double revFeedR = wetR + noiseRev;
 
         if (!preDelayBufL.empty())
         {
@@ -2090,8 +2096,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         revFeedL *= tankFade;
         revFeedR *= tankFade;
 
-        double wetL = 0.0;
-        double wetR = 0.0;
+        wetL = 0.0;
+        wetR = 0.0;
         if (clockMode == 2)
         {
             stepReverbTick(revFeedL, revFeedR, apPreset, clockMode, apBitMode,
@@ -2192,8 +2198,18 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             wetR = mid - side;
         }
 
-        double outL = (dryL * (1.0 - smMix) + wetL * smMix) * smOutGain;
-        double outR = (dryR * (1.0 - smMix) + wetR * smMix) * smOutGain;
+        // LFSR noise with TO REV off joins the wet output here (after the
+        // reverb, before env & sweep); with TO REV on it already went through
+        // the reverb above via revFeed.
+        wetL += noiseDirect;
+        wetR += noiseDirect;
+
+        if (envEnabled || smEnvBlend > 1e-4)
+        {
+            const double eg = 1.0 + ((envEnabled ? envGain : 1.0) - 1.0) * smEnvBlend;
+            wetL *= eg;
+            wetR *= eg;
+        }
 
         if (std::abs(smSweepDepth) > 1e-4)
         {
@@ -2206,24 +2222,29 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 const double pan = 0.5 + 0.5 * depth * lfo;
                 const double gL = std::cos(pan * (kPi * 0.5)) * 1.41421356237;
                 const double gR = std::sin(pan * (kPi * 0.5)) * 1.41421356237;
-                outL *= 1.0 + (gL - 1.0) * depth;
-                outR *= 1.0 + (gR - 1.0) * depth;
+                wetL *= 1.0 + (gL - 1.0) * depth;
+                wetR *= 1.0 + (gR - 1.0) * depth;
             }
             else
             {
                 const double depth = juce::jlimit(0.0, 1.0, -smSweepDepth);
-                outL *= 1.0 - 0.35 * depth * (0.5 - 0.5 * lfo);
-                outR *= 1.0 - depth * (1.0 - lfo);
+                wetL *= 1.0 - 0.35 * depth * (0.5 - 0.5 * lfo);
+                wetR *= 1.0 - depth * (1.0 - lfo);
             }
         }
+
+        double outL = dryL * smDryLevel + wetL * smWetLevel;
+        double outR = dryR * smDryLevel + wetR * smWetLevel;
 
         if (smMonoBlend > 1e-4)
         {
             const double m = 0.5 * (outL + outR);
             outL += (m - outL) * smMonoBlend;
-            outR += (m - outR) * smMonoBlend;
+            outR *= (1.0 - smMonoBlend);
         }
 
+        outL *= smOutGain;
+        outR *= smOutGain;
         outL *= smOutL;
         outR *= smOutR;
 
@@ -2445,13 +2466,14 @@ public:
         knob(revSkew,   "STEREO SKEW", 616, 438, 120, 80, Knob::PointerBrown);
 
         // Column 4: I/O & OUTPUT
-        knob(inGainL,  "IN L",     866, 216, 82, 76, Knob::PointerBlue);
-        knob(inGainR,  "IN R",     952, 216, 82, 76, Knob::PointerBlue);
-        knob(outGainL, "OUT L",    866, 296, 82, 76, Knob::SilverRed);
-        knob(outGainR, "OUT R",    952, 296, 82, 76, Knob::SilverRed);
-        knob(mix,       "MIX",      860, 378, 88, 94, Knob::FlutedSilver);
-        knob(outGain,   "OUT GAIN", 952, 378, 88, 94, Knob::FlutedSilver);
-        addLed(proc.allParams[monoTv], "MONO TV", 906, 492, 92, 22);
+        knob(inGainL,  "IN L",     866, 214, 82, 70, Knob::PointerBlue);
+        knob(inGainR,  "IN R",     952, 214, 82, 70, Knob::PointerBlue);
+        knob(outGainL, "OUT L",    866, 288, 82, 70, Knob::SilverRed);
+        knob(outGainR, "OUT R",    952, 288, 82, 70, Knob::SilverRed);
+        knob(dryLevel, "DRY",      860, 362, 88, 84, Knob::FlutedSilver);
+        knob(wetLevel, "WET",      952, 362, 88, 84, Knob::FlutedSilver);
+        knob(outGain,  "OUT GAIN", 860, 450, 88, 78, Knob::FlutedSilver);
+        knob(monoTv,   "MONO",     952, 450, 88, 78, Knob::FlutedSilver);
 
         // Bottom deck: REVERB SHAPING
         struct ShapeItem { Param p; const char* label; Knob style; };

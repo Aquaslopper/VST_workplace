@@ -88,7 +88,7 @@ public:
 
         // I/O & Output (true DAW stereo in/out, independent of presets)
         inGainL, inGainR, outGainL, outGainR,
-        mix, outGain, monoTv,
+        dryLevel, wetLevel, outGain, monoTv,
 
         numParams
     };
@@ -270,8 +270,9 @@ private:
     juce::AudioParameterBool* pRevFreeze = nullptr;
     juce::AudioParameterFloat* pRevXfeed = nullptr;
     juce::AudioParameterFloat* pRevSkew = nullptr;
-    juce::AudioParameterBool* pMonoTv = nullptr;
-    juce::AudioParameterFloat* pMix = nullptr;
+    juce::AudioParameterFloat* pMonoTv = nullptr;
+    juce::AudioParameterFloat* pDryLevel = nullptr;
+    juce::AudioParameterFloat* pWetLevel = nullptr;
     juce::AudioParameterFloat* pOutGain = nullptr;
 
     juce::AudioParameterFloat* pRevPreDelay = nullptr;
@@ -371,7 +372,8 @@ private:
     double smInR = 1.0;
     double smOutL = 1.0;
     double smOutR = 1.0;
-    double smMix = 0.38;
+    double smDryLevel = 1.0;
+    double smWetLevel = 1.0;
     double smOutGain = 1.0;
     double smAdpcmAmt = 0.0;
     double smAdpcmClamp = 0.0;
