@@ -721,10 +721,13 @@ PluginProcessor::PluginProcessor()
             juce::StringArray{ "16-bit PCM", "8-bit PCM", "32-bit Float" }, 0));
         pRevFreeze = addTo(*group, revFreeze, std::make_unique<juce::AudioParameterBool>(
             juce::ParameterID("rev_freeze", 1), "Reverb Freeze", false));
-        pRevWrapGlitch = addTo(*group, revWrapGlitch, std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID("rev_wrap_glitch", 1), "Wrap Glitch",
-            pctRange, 0.0f,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
+        // WRAP GLT is disabled: the knob and its processing are commented out.
+        // pRevWrapGlitch stays null and allParams[revWrapGlitch] stays null;
+        // the enum slot is kept so nothing else shifts.
+        // pRevWrapGlitch = addTo(*group, revWrapGlitch, std::make_unique<juce::AudioParameterFloat>(
+        //     juce::ParameterID("rev_wrap_glitch", 1), "Wrap Glitch",
+        //     pctRange, 0.0f,
+        //     juce::AudioParameterFloatAttributes().withStringFromValueFunction(fmtPct)));
         pVIir = addTo(*group, reg_vIIR, std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("vIIR", 1), "Tank Tone",
             makeTankToneRange(), presetTankTone(hall),
@@ -1627,48 +1630,52 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     double lShrdOut = sanitize(lApfShrd * vLOUT * kInv32k);
     double rShrdOut = sanitize(rApfShrd * vROUT * kInv32k);
 
-    // --- WRAP GLT conditioning: applied to the shared-RAM tank ONLY ---------
-    // 1) High-frequency control. The shared-RAM topology produces dense,
-    //    inharmonic high-frequency content; without control that is harsh and
-    //    it is also the part that gets closest to the ceiling. A 2-pole
-    //    lowpass glides log-wise from 0.45*revRate (transparent) at 0% to
-    //    0.065*revRate at 100%, in step with the amount, so the tone change is
-    //    proportional to the knob instead of jumping in above some threshold.
-    if (std::abs(wrapLpCoefAmt - wrapAmt) > 1e-4)
-    {
-        wrapLpCoefAmt = wrapAmt;
-        const double hiHz = 0.45 * revRate;
-        const double loHz = 0.065 * revRate;
-        const double cutoffHz = hiHz * std::pow(loHz / hiHz, juce::jlimit(0.0, 1.0, wrapAmt));
-        wrapLpCoef = 1.0 - std::exp(-kTwoPi * cutoffHz / std::max(1.0, revRate));
-    }
-    wrapLp1L += (lShrdOut - wrapLp1L) * wrapLpCoef;
-    wrapLp2L += (wrapLp1L - wrapLp2L) * wrapLpCoef;
-    wrapLp1R += (rShrdOut - wrapLp1R) * wrapLpCoef;
-    wrapLp2R += (wrapLp1R - wrapLp2R) * wrapLpCoef;
-    lShrdOut = wrapLp2L;
-    rShrdOut = wrapLp2R;
+    // --- WRAP GLT conditioning: COMMENTED OUT (WRAP GLT disabled) -----------
+    // // --- WRAP GLT conditioning: applied to the shared-RAM tank ONLY ---------
+    // // 1) High-frequency control. The shared-RAM topology produces dense,
+    // //    inharmonic high-frequency content; without control that is harsh and
+    // //    it is also the part that gets closest to the ceiling. A 2-pole
+    // //    lowpass glides log-wise from 0.45*revRate (transparent) at 0% to
+    // //    0.065*revRate at 100%, in step with the amount, so the tone change is
+    // //    proportional to the knob instead of jumping in above some threshold.
+    // if (std::abs(wrapLpCoefAmt - wrapAmt) > 1e-4)
+    // {
+    //     wrapLpCoefAmt = wrapAmt;
+    //     const double hiHz = 0.45 * revRate;
+    //     const double loHz = 0.065 * revRate;
+    //     const double cutoffHz = hiHz * std::pow(loHz / hiHz, juce::jlimit(0.0, 1.0, wrapAmt));
+    //     wrapLpCoef = 1.0 - std::exp(-kTwoPi * cutoffHz / std::max(1.0, revRate));
+    // }
+    // wrapLp1L += (lShrdOut - wrapLp1L) * wrapLpCoef;
+    // wrapLp2L += (wrapLp1L - wrapLp2L) * wrapLpCoef;
+    // wrapLp1R += (rShrdOut - wrapLp1R) * wrapLpCoef;
+    // wrapLp2R += (wrapLp1R - wrapLp2R) * wrapLpCoef;
+    // lShrdOut = wrapLp2L;
+    // rShrdOut = wrapLp2R;
 
-    // 2) Fixed brickwall on the shared-RAM tank. The ceiling is a constant
-    //    (-10.46 dBFS) and never moves with the knob, so there is no threshold
-    //    step to jump when the amount is turned down - it is a safety net for
-    //    the wrapped tank, not a level control. PeakLimiter has instant attack,
-    //    a short hold and a 65 ms release, then hard-clamps as a last resort.
-    if (wrapLimRate != revRate)
-    {
-        wrapLimRate = revRate;
-        wrapLimHold = std::max(1, static_cast<int>(std::llround(0.003 * revRate)));
-        wrapLimRel = std::exp(-1.0 / std::max(1.0, 0.065 * revRate));
-    }
-    wrapLimiter.process(lShrdOut, rShrdOut, kWrapCeilingDb, kWrapKneeDb,
-                        kWrapCeiling, kWrapKneeStartLin, kWrapCeiling,
-                        wrapLimHold, wrapLimRel);
+    // // 2) Fixed brickwall on the shared-RAM tank. The ceiling is a constant
+    // //    (-10.46 dBFS) and never moves with the knob, so there is no threshold
+    // //    step to jump when the amount is turned down - it is a safety net for
+    // //    the wrapped tank, not a level control. PeakLimiter has instant attack,
+    // //    a short hold and a 65 ms release, then hard-clamps as a last resort.
+    // if (wrapLimRate != revRate)
+    // {
+    //     wrapLimRate = revRate;
+    //     wrapLimHold = std::max(1, static_cast<int>(std::llround(0.003 * revRate)));
+    //     wrapLimRel = std::exp(-1.0 / std::max(1.0, 0.065 * revRate));
+    // }
+    // wrapLimiter.process(lShrdOut, rShrdOut, kWrapCeilingDb, kWrapKneeDb,
+    //                     kWrapCeiling, kWrapKneeStartLin, kWrapCeiling,
+    //                     wrapLimHold, wrapLimRel);
 
-    // 3) Morph. At 0% this is exactly the private tank (bit-identical to the
-    //    non-wrapped engine); both tanks are always valid, so the crossfade has
-    //    nothing to fade in or clear.
-    double rawOutL = lPrivOut + (lShrdOut - lPrivOut) * wrapAmt;
-    double rawOutR = rPrivOut + (rShrdOut - rPrivOut) * wrapAmt;
+    // 3) Morph: COMMENTED OUT (WRAP GLT disabled). The private tank is the only
+    //    output, which is what the morph produced at 0% anyway.
+    //    double rawOutL = lPrivOut + (lShrdOut - lPrivOut) * wrapAmt;
+    //    double rawOutR = rPrivOut + (rShrdOut - rPrivOut) * wrapAmt;
+    (void) lShrdOut;
+    (void) rShrdOut;
+    double rawOutL = lPrivOut;
+    double rawOutR = rPrivOut;
     if (lenDipActive)
     {
         lenDipPhase += 1.0 / std::max(1.0, 0.014 * revRate);
@@ -1780,7 +1787,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     const double xfeed = static_cast<double>(pRevXfeed->get());
     const double skew = static_cast<double>(pRevSkew->get());
     const bool reqFreeze = pRevFreeze->get();
-    const double reqWrapAmt = static_cast<double>(pRevWrapGlitch->get());
+    // const double reqWrapAmt = static_cast<double>(pRevWrapGlitch->get());
+    const double reqWrapAmt = 0.0; // WRAP GLT disabled
     const bool monoOn = pMonoTv->get();
     const double tMix = static_cast<double>(pMix->get());
     const double tOutGain = dbToLinearGain(pOutGain->get());
@@ -2721,7 +2729,8 @@ public:
 
         knob(reg_vIIR,  "TANK TONE",   532, 168, 92, 84, Knob::PointerBrown);
         knob(reg_vWALL, "WALL FB",     630, 168, 92, 84, Knob::PointerBrown);
-        knob(revWrapGlitch, "WRAP GLT", 728, 168, 92, 84, Knob::SilverRed);
+        // WRAP GLT disabled: the knob is not shown.
+        // knob(revWrapGlitch, "WRAP GLT", 728, 168, 92, 84, Knob::SilverRed);
         knob(combTime1, "C1 TIME",     516, 262, 78, 78, Knob::PointerIvory);
         knob(combTime2, "C2 TIME",     597, 262, 78, 78, Knob::PointerIvory);
         knob(combTime3, "C3 TIME",     678, 262, 78, 78, Knob::PointerIvory);

@@ -374,122 +374,122 @@ void testParamSweep()
 }
 
 
-// WRAP GLT amount morph: sweep 0 -> 100% and back on a live tank. The shared
-// topology must not glitch, silence, or lose finite output mid-dial.
-void testWrapMorph()
-{
-    std::printf("[test] wrap glitch morph 0->100->0\n");
-    Host h;
-    h.indexParams();
-    h.configure(44100.0, 512, false);
-    h.setWetProbe();
-    for (int i = 0; i < 40; ++i) h.run(512); // tank full
+// // WRAP GLT amount morph: sweep 0 -> 100% and back on a live tank. The shared
+// // topology must not glitch, silence, or lose finite output mid-dial.
+// void testWrapMorph()
+// {
+//     std::printf("[test] wrap glitch morph 0->100->0\n");
+//     Host h;
+//     h.indexParams();
+//     h.configure(44100.0, 512, false);
+//     h.setWetProbe();
+//     for (int i = 0; i < 40; ++i) h.run(512); // tank full
 
-    for (int step = 0; step <= 20; ++step)
-    {
-        h.setNorm("rev_wrap_glitch", step / 20.0f);
-        for (int i = 0; i < 8; ++i)
-        {
-            const auto r = h.run(512);
-            if (!r.finite) { fail("wrap morph up: non-finite output"); return; }
-        }
-    }
-    if (h.windowLevel() < 1.0e-5) { fail("wrap morph: silent at 100%"); return; }
-    for (int step = 20; step >= 0; --step)
-    {
-        h.setNorm("rev_wrap_glitch", step / 20.0f);
-        for (int i = 0; i < 8; ++i)
-        {
-            const auto r = h.run(512);
-            if (!r.finite) { fail("wrap morph down: non-finite output"); return; }
-        }
-    }
-    if (h.windowLevel() < 1.0e-5) fail("wrap morph: silent back at 0%");
+//     for (int step = 0; step <= 20; ++step)
+//     {
+//         h.setNorm("rev_wrap_glitch", step / 20.0f);
+//         for (int i = 0; i < 8; ++i)
+//         {
+//             const auto r = h.run(512);
+//             if (!r.finite) { fail("wrap morph up: non-finite output"); return; }
+//         }
+//     }
+//     if (h.windowLevel() < 1.0e-5) { fail("wrap morph: silent at 100%"); return; }
+//     for (int step = 20; step >= 0; --step)
+//     {
+//         h.setNorm("rev_wrap_glitch", step / 20.0f);
+//         for (int i = 0; i < 8; ++i)
+//         {
+//             const auto r = h.run(512);
+//             if (!r.finite) { fail("wrap morph down: non-finite output"); return; }
+//         }
+//     }
+//     if (h.windowLevel() < 1.0e-5) fail("wrap morph: silent back at 0%");
 
-    // The amount must be able to go back down without ever pushing the output
-    // past the -1.0 dBFS master ceiling (the old build moved the ceiling with
-    // the knob, so dropping it exposed the hot tank).
-    double peakDown = 0.0;
-    for (int rep = 0; rep < 4; ++rep)
-    {
-        h.setNorm("rev_wrap_glitch", 1.0f);
-        for (int i = 0; i < 20; ++i) h.run(512);
-        h.setNorm("rev_wrap_glitch", 0.0f);
-        for (int i = 0; i < 20; ++i)
-        {
-            const auto r = h.run(512);
-            peakDown = std::max(peakDown, r.peak);
-        }
-    }
-    if (!(peakDown <= 0.90))
-        fail("wrap morph: dropping the amount exceeded the output ceiling (peak "
-             + std::to_string(peakDown) + ")");
-}
+//     // The amount must be able to go back down without ever pushing the output
+//     // past the -1.0 dBFS master ceiling (the old build moved the ceiling with
+//     // the knob, so dropping it exposed the hot tank).
+//     double peakDown = 0.0;
+//     for (int rep = 0; rep < 4; ++rep)
+//     {
+//         h.setNorm("rev_wrap_glitch", 1.0f);
+//         for (int i = 0; i < 20; ++i) h.run(512);
+//         h.setNorm("rev_wrap_glitch", 0.0f);
+//         for (int i = 0; i < 20; ++i)
+//         {
+//             const auto r = h.run(512);
+//             peakDown = std::max(peakDown, r.peak);
+//         }
+//     }
+//     if (!(peakDown <= 0.90))
+//         fail("wrap morph: dropping the amount exceeded the output ceiling (peak "
+//              + std::to_string(peakDown) + ")");
+// }
 
-// WRAP GLT must not touch anything but the wet path: at 0% mix the output has to
-// be bit-for-bit the same whatever the knob says, and goosing other parameters
-// while the knob is up must not create an unsafe level when it comes back down.
-void testWrapIsolation()
-{
-    std::printf("[test] wrap glitch isolation: dry path + parameter independence\n");
+// // WRAP GLT must not touch anything but the wet path: at 0% mix the output has to
+// // be bit-for-bit the same whatever the knob says, and goosing other parameters
+// // while the knob is up must not create an unsafe level when it comes back down.
+// void testWrapIsolation()
+// {
+//     std::printf("[test] wrap glitch isolation: dry path + parameter independence\n");
 
-    struct Render { std::vector<float> peakAt0, peakAt1; double rms = 0.0; };
+//     struct Render { std::vector<float> peakAt0, peakAt1; double rms = 0.0; };
 
-    auto renderDry = [](bool wrapFull) -> std::vector<float>
-    {
-        Host h;
-        h.indexParams();
-        h.configure(44100.0, 512, false);
-        h.setAllDefaults();
-        h.setNorm("mix", 0.0f);                    // dry only
-        h.setNorm("rev_wrap_glitch", wrapFull ? 1.0f : 0.0f);
-        std::vector<float> out;
-        for (int i = 0; i < 80; ++i)
-        {
-            const auto r = h.run(512);
-            if (!r.finite) { fail("wrap isolation: non-finite dry output"); break; }
-            out.push_back((float) r.rms);
-        }
-        return out;
-    };
+//     auto renderDry = [](bool wrapFull) -> std::vector<float>
+//     {
+//         Host h;
+//         h.indexParams();
+//         h.configure(44100.0, 512, false);
+//         h.setAllDefaults();
+//         h.setNorm("mix", 0.0f);                    // dry only
+//         h.setNorm("rev_wrap_glitch", wrapFull ? 1.0f : 0.0f);
+//         std::vector<float> out;
+//         for (int i = 0; i < 80; ++i)
+//         {
+//             const auto r = h.run(512);
+//             if (!r.finite) { fail("wrap isolation: non-finite dry output"); break; }
+//             out.push_back((float) r.rms);
+//         }
+//         return out;
+//     };
 
-    const auto dry0 = renderDry(false);
-    const auto dry1 = renderDry(true);
-    const size_t n = std::min(dry0.size(), dry1.size());
-    for (size_t i = 0; i < n; ++i)
-        if (std::abs(dry0[i] - dry1[i]) > 1.0e-6)
-        {
-            fail("wrap isolation: WRAP GLT changed the 0% mix (dry) output");
-            break;
-        }
+//     const auto dry0 = renderDry(false);
+//     const auto dry1 = renderDry(true);
+//     const size_t n = std::min(dry0.size(), dry1.size());
+//     for (size_t i = 0; i < n; ++i)
+//         if (std::abs(dry0[i] - dry1[i]) > 1.0e-6)
+//         {
+//             fail("wrap isolation: WRAP GLT changed the 0% mix (dry) output");
+//             break;
+//         }
 
-    // Goosing other controls at full wrap, then dropping the amount, must stay
-    // inside the master ceiling.
-    const char* stress[] { "vWALL", "rev_decay", "rev_size", "vAPF1", "vAPF2",
-                           "rev_skew", "rev_xfeed", "out_gain" };
-    for (const char* id : stress)
-    {
-        Host h;
-        h.indexParams();
-        h.configure(44100.0, 512, false);
-        h.setAllDefaults();
-        h.setNorm("mix", 1.0f);
-        h.setNorm("rev_wrap_glitch", 1.0f);
-        h.setNorm(id, 1.0f);
-        for (int i = 0; i < 24; ++i) h.run(512);
-        h.setNorm("rev_wrap_glitch", 0.0f);
-        double pk = 0.0;
-        for (int i = 0; i < 24; ++i)
-        {
-            const auto r = h.run(512);
-            if (!r.finite) { fail(std::string("wrap isolation: non-finite with ") + id); break; }
-            pk = std::max(pk, r.peak);
-        }
-        if (!(pk <= 0.90))
-            fail(std::string("wrap isolation: ") + id + " at full wrap then down peaked at "
-                 + std::to_string(pk));
-    }
-}
+//     // Goosing other controls at full wrap, then dropping the amount, must stay
+//     // inside the master ceiling.
+//     const char* stress[] { "vWALL", "rev_decay", "rev_size", "vAPF1", "vAPF2",
+//                            "rev_skew", "rev_xfeed", "out_gain" };
+//     for (const char* id : stress)
+//     {
+//         Host h;
+//         h.indexParams();
+//         h.configure(44100.0, 512, false);
+//         h.setAllDefaults();
+//         h.setNorm("mix", 1.0f);
+//         h.setNorm("rev_wrap_glitch", 1.0f);
+//         h.setNorm(id, 1.0f);
+//         for (int i = 0; i < 24; ++i) h.run(512);
+//         h.setNorm("rev_wrap_glitch", 0.0f);
+//         double pk = 0.0;
+//         for (int i = 0; i < 24; ++i)
+//         {
+//             const auto r = h.run(512);
+//             if (!r.finite) { fail(std::string("wrap isolation: non-finite with ") + id); break; }
+//             pk = std::max(pk, r.peak);
+//         }
+//         if (!(pk <= 0.90))
+//             fail(std::string("wrap isolation: ") + id + " at full wrap then down peaked at "
+//                  + std::to_string(pk));
+//     }
+// }
 
 // Two contracts, both of which a reverb must satisfy no matter what the knobs
 // say. They are the ones the WRAP GLT work never had:
@@ -517,7 +517,7 @@ void testWrapSilence()
         h.setAllDefaults();
         h.setNorm("mix", 1.0f);          // wet only: the tank, nothing else
         h.setNorm("out_gain", 1.0f);
-        h.setNorm("rev_wrap_glitch", amt);
+        // h.setNorm("rev_wrap_glitch", amt);  // WRAP GLT disabled
         double pk = 0.0;
         bool fin = true;
         for (int i = 0; i < 120; ++i)   // ~1.4 s
@@ -548,7 +548,7 @@ void testWrapSilence()
             h.setNorm("out_gain", 1.0f);
             h.setNorm("rev_preset", c.preset / 9.0f);
             h.setNorm("rev_size", c.sizeNorm);
-            h.setNorm("rev_wrap_glitch", amt);
+            // h.setNorm("rev_wrap_glitch", amt);  // WRAP GLT disabled
             for (int i = 0; i < 43; ++i) h.run(512);   // ~0.5 s of tone
 
             double env[12];
@@ -862,10 +862,10 @@ void testLongRun()
         h.indexParams();
         h.configure(c.sr, 512, c.sc);
         h.setWetProbe();
-        // aggressive PSXVerb settings: full size/decay, max wrap glitch
+        // aggressive PSXVerb settings: full size/decay (WRAP GLT disabled)
         h.setNorm("rev_size", 1.0f);
         h.setNorm("rev_decay", 1.0f);
-        h.setNorm("rev_wrap_glitch", 1.0f);
+        // h.setNorm("rev_wrap_glitch", 1.0f);  // WRAP GLT disabled
         h.setNorm("rev_skew", 1.0f);
         h.setNorm("rev_xfeed", 1.0f);
         h.setNorm("rev_diffusion", 1.0f);
@@ -897,8 +897,8 @@ int main(int argc, char** argv)
     std::printf("PSXVerb headless harness, rounds=%d\n", rounds);
 
     testSmoke();
-    testWrapMorph();
-    testWrapIsolation();
+    // testWrapMorph();      // WRAP GLT disabled
+    // testWrapIsolation();  // WRAP GLT disabled
     testWrapSilence();
     testParamSweep();
     testLifecycle();
