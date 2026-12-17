@@ -121,6 +121,7 @@ private:
         int cachedAutoShift = -1;
         double cachedPeakAmp = -1.0;
         double cachedScale = 256.0;
+        double blockScaleFloor = 0.0;
 
         void reset() noexcept
         {
@@ -136,6 +137,7 @@ private:
             cachedAutoShift = -1;
             cachedPeakAmp = -1.0;
             cachedScale = 256.0;
+            blockScaleFloor = 0.0;
         }
     };
 

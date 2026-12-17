@@ -19,11 +19,12 @@ constexpr double kLn10 = 2.30258509299404568402;
 constexpr double kDbToLn = kLn10 / 20.0;
 constexpr double kClampMinDb = -36.0;       // CLAMP 100% ceiling (0% = OFF)
 constexpr double kClampMaxKneeDb = 12.0;    // Soft-to-hard knee width (always strictly <= ceiling)
-constexpr double kMasterCeilingDb = -1.0;   // -1.0 dBFS always-on output safety ceiling
+constexpr double kMasterCeilingDb = -1.0;   // -1.0 dBFS musical output limiter ceiling (NOT the safety guard)
 constexpr double kMasterKneeDb = 1.5;       // Transparent below -1.75 dBFS
 constexpr double kMasterCeilingLin = 0.8912509381337456;
 constexpr double kMasterKneeStartLin = 0.8175230379436498;
 constexpr double kMasterKneeEndLin = 0.9716279515771061;
+constexpr double kSafetyCeilingLin = 2.0;   // AGENTS.md §7 mandatory guard: hard clamp to [-2.0, 2.0] (+6 dBFS)
 constexpr double kMaxApfFeedback = 0.92;    // Maps 0-100% APF FB knob strictly below 1.0 (always decays)
 constexpr double kTankSoftKnee16 = 28672.0; // 0.875 * 32768 (-1.16 dBFS): flat below, soft tanh above
 
@@ -449,8 +450,12 @@ double PluginProcessor::PeakLimiter::process(double& l, double& r, double thresh
         l *= g;
         r *= g;
     }
-    l = clampSafe(l, threshLin);
-    r = clampSafe(r, threshLin);
+    // Gain reduction above already bounds the peak to threshLin. Hard-clamping
+    // at threshLin here would brickwall-clip every hot peak and add harmonics
+    // (audible on high frequencies). Only the mandatory +6 dBFS safety guard
+    // may hard-clamp.
+    l = clampSafe(l, kSafetyCeilingLin);
+    r = clampSafe(r, kSafetyCeilingLin);
     return grDb;
 }
 
@@ -1105,6 +1110,22 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
         scale = ch.cachedScale;
     }
 
+    // Catastrophic-clip rescue: the per-block auto scale lags one 28-sample
+    // block behind, so an isolated on-set lands in a block whose scale is too
+    // fine and the residual gets nibble-clamped to near zero (AMT then reads
+    // as "signal gates / does nothing", never as a smooth crunch). Snap up the
+    // same 1<<k ladder the SPU encoder uses so |res| <= 7*scale, and hold that
+    // floor for the rest of the block. Error stays bounded to one ADPCM step
+    // instead of erasing the transient; the crunch comes from 3-bit
+    // resolution, not from destroying onsets.
+    const double neededScale = absRes / 7.0;
+    if (neededScale > scale)
+    {
+        const int rung = static_cast<int>(std::ceil(std::log2(neededScale)));
+        ch.blockScaleFloor = std::max(ch.blockScaleFloor, std::ldexp(1.0, rung));
+    }
+    scale = std::max(scale, ch.blockScaleFloor);
+
     const int32_t nibble = juce::jlimit(-8, 7, static_cast<int32_t>(std::llround(static_cast<double>(res) / scale)));
     int32_t recon = clamp16(static_cast<int32_t>(std::llround(static_cast<double>(nibble) * scale)) + pred);
     if (shiftSel > 0)
@@ -1131,6 +1152,7 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
         ch.autoShift = bestShift;
         ch.peakAmp = std::max(64.0, std::max(ch.blockPeakAmp, ch.peakAmp * 0.72));
         ch.blockPeakAmp = 0.0;
+        ch.blockScaleFloor = 0.0;
 
         int bestFilt = 0;
         double bestErr = 1e30;
@@ -2251,9 +2273,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         outL = sanitize(outL);
         outR = sanitize(outR);
 
-        // Stereo-linked envelope brickwall output limiter (-1.0 dBFS safety ceiling, or hard-knee
+        // Stereo-linked envelope brickwall output limiter (-1.0 dBFS musical ceiling, or hard-knee
         // at the user's CLAMP ceiling when lower so no downstream stage can leak a peak past it
         // without double-applying the soft knee already shaped at the ADPCM stage).
+        // Gain-reduction only: no hard clamp at the musical ceiling (that added
+        // harmonics). The mandatory safety guard is the separate +6 dBFS clamp below.
         const bool useClampCeil = clampActive && (clampThreshDb < kMasterCeilingDb);
         const double outThreshDb = useClampCeil ? clampThreshDb : kMasterCeilingDb;
         const double outKneeDb = useClampCeil ? 0.0 : kMasterKneeDb;
@@ -2269,8 +2293,17 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         if (grDb > blockMaxGrDb) blockMaxGrDb = grDb;
         blockCeilLin = std::min(blockCeilLin, outThreshLin);
 
-        outL = clampSafe(outL + ditherOffset<T>(fpdL), outThreshLin);
-        outR = clampSafe(outR + ditherOffset<T>(fpdR), outThreshLin);
+        outL += ditherOffset<T>(fpdL);
+        outR += ditherOffset<T>(fpdR);
+
+        // Mandatory Output Safety Guard (AGENTS.md §7): final per-sample hard
+        // clamp to [-2.0, 2.0] (+6 dBFS) at the very end of processBlock(),
+        // after soft saturation / limiting and dither. The -1 dBFS limiter
+        // above holds peaks far below this in normal operation, so this guard
+        // never engages audibly and adds no harmonics; it only catches a math
+        // blowup before it can blast the DAW master bus.
+        outL = clampSafe(outL, kSafetyCeilingLin);
+        outR = clampSafe(outR, kSafetyCeilingLin);
 
         const double pk = std::max(std::abs(outL), std::abs(outR));
         if (pk > blockPeak) blockPeak = pk;
