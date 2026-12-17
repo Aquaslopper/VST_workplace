@@ -406,7 +406,6 @@ private:
     double clampKneeStartLin = 1.0;
     double clampKneeEndLin = 1.0;
     PeakLimiter adpcmLimiter;
-    PeakLimiter masterLimiter;
 
     int clearState = 0; // 0=idle, 1=fade out, 2=hold zero, 3=fade in
     double clearPhase = 1.0;
