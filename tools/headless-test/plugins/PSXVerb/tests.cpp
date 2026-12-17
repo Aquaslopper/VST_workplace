@@ -46,6 +46,7 @@ struct BlockResult
     double peak = 0;   // max |sample| in the block (output-ceiling checks)
     bool finite = true;
     int samples = 0;
+    int crossings = 0;   // sign changes on channel 0 -> rough dominant frequency
 };
 
 struct Host
@@ -123,8 +124,11 @@ struct Host
     BlockResult run(int n, bool feedSidechain = true) { return runT<float>(n, feedSidechain); }
     BlockResult runDouble(int n, bool feedSidechain = true) { return runT<double>(n, feedSidechain); }
 
+    // Zero input: the engine gets an all-zero block, i.e. "nothing playing".
+    BlockResult runSilent(int n) { return runT<float>(n, true, false); }
+
     template <typename T>
-    BlockResult runT(int n, bool feedSidechain = true)
+    BlockResult runT(int n, bool feedSidechain = true, bool tone = true)
     {
         const int outCh = proc.getChannelCountOfBus(false, 0);
         const int inCh = proc.getChannelCountOfBus(true, 0);
@@ -141,6 +145,7 @@ struct Host
             phK += dtK; if (phK >= 1.0) phK -= 1.0;
             const auto sl = static_cast<T>(kAmp * std::sin(6.283185307179586 * phL));
             const auto sr_ = static_cast<T>(kAmp * std::sin(6.283185307179586 * phR));
+            if (!tone) continue;                 // exact digital silence in
             if (inCh > 0) buf.setSample(0, i, sl);
             if (inCh > 1) buf.setSample(1, i, sr_);
             if (scCh > 0 && feedSidechain)
@@ -155,12 +160,18 @@ struct Host
         double sum = 0.0;
         double pk = 0.0;
         long double count = 0;
+        int prevSign = 0;
         for (int c = 0; c < outCh; ++c)
         {
             const auto* d = buf.getReadPointer(c);
             for (int i = 0; i < n; ++i)
             {
                 const double x = static_cast<double>(d[i]);
+                if (c == 0)
+                {
+                    const int sg = (x > 1.0e-12) ? 1 : ((x < -1.0e-12) ? -1 : 0);
+                    if (sg != 0) { if (prevSign != 0 && sg != prevSign) ++r.crossings; prevSign = sg; }
+                }
                 if (!std::isfinite(x)) { r.finite = false; continue; }
                 pk = std::max(pk, std::fabs(x));
                 sum += x * x;
@@ -480,6 +491,108 @@ void testWrapIsolation()
     }
 }
 
+// Two contracts, both of which a reverb must satisfy no matter what the knobs
+// say. They are the ones the WRAP GLT work never had:
+//
+//   1. A cold engine fed nothing outputs exactly nothing. (No seed, no DC, no
+//      self-starting tank.)
+//   2. Once excited, zero input makes the output decay: never grow, and fall at
+//      least 20 dB over 12 s. A long tail is legitimate; a tail that holds or
+//      grows is a feedback loop with gain >= 1, i.e. an oscillator.
+//
+// The shared-RAM ("wrap") tank runs permanently behind the WRAP amount
+// crossfade, so an unstable tank there is inaudible at 0% and instantly audible
+// once the knob moves. Every earlier test fed a tone throughout, so nothing
+// checked either contract.
+void testWrapSilence()
+{
+    std::printf("[test] wrap glitch: no input must stay silent, tails must decay\n");
+
+    // (1) Cold engine, no input ever.
+    for (float amt : { 0.0f, 0.5f, 1.0f })
+    {
+        Host h;
+        h.indexParams();
+        h.configure(44100.0, 512, false);
+        h.setAllDefaults();
+        h.setNorm("mix", 1.0f);          // wet only: the tank, nothing else
+        h.setNorm("out_gain", 1.0f);
+        h.setNorm("rev_wrap_glitch", amt);
+        double pk = 0.0;
+        bool fin = true;
+        for (int i = 0; i < 120; ++i)   // ~1.4 s
+        {
+            const auto r = h.runSilent(512);
+            fin = fin && r.finite;
+            pk = std::max(pk, r.peak);
+        }
+        if (!fin) fail("wrap silence: non-finite output from a cold engine");
+        else if (pk > 1.0e-12)
+            fail("wrap silence: cold engine emits " + std::to_string(pk)
+                 + " with no input at amount " + std::to_string(amt));
+        else note("cold engine silent at amount " + std::to_string(amt));
+    }
+
+    // (2) Excited then silent: the tail must decay, at every preset / size / amount.
+    struct Case { int preset; float sizeNorm; };
+    const Case cases[] = { { 0, 0.5f }, { 0, 1.0f }, { 2, 0.5f }, { 2, 1.0f } };
+    for (const auto& c : cases)
+    {
+        for (float amt : { 0.0f, 0.5f, 1.0f })
+        {
+            Host h;
+            h.indexParams();
+            h.configure(44100.0, 512, false);
+            h.setAllDefaults();
+            h.setNorm("mix", 1.0f);
+            h.setNorm("out_gain", 1.0f);
+            h.setNorm("rev_preset", c.preset / 9.0f);
+            h.setNorm("rev_size", c.sizeNorm);
+            h.setNorm("rev_wrap_glitch", amt);
+            for (int i = 0; i < 43; ++i) h.run(512);   // ~0.5 s of tone
+
+            double env[12];
+            bool fin = true;
+            int cross = 0;
+            for (int w = 0; w < 12; ++w)               // 12 s of exact silence
+            {
+                double pk = 0.0;
+                for (int i = 0; i < 87; ++i)
+                {
+                    const auto r = h.runSilent(512);
+                    fin = fin && r.finite;
+                    pk = std::max(pk, r.peak);
+                    cross += r.crossings;
+                }
+                env[w] = pk;
+            }
+            const std::string tag = "preset " + std::to_string(c.preset)
+                                    + " size " + std::to_string(c.sizeNorm)
+                                    + " amt " + std::to_string(amt);
+            std::printf("  [tail] %-28s", tag.c_str());
+            for (double v : env) std::printf(" %.1e", v);
+            std::printf("  (~%.0f Hz)\n", cross / (2.0 * 12.0));
+
+            if (!fin) { fail("wrap silence: non-finite tail - " + tag); continue; }
+
+            double early = 0.0, late = 0.0;
+            for (int w = 0; w < 6; ++w) early = std::max(early, env[w]);
+            for (int w = 6; w < 12; ++w) late = std::max(late, env[w]);
+
+            if (early < 1.0e-3)
+                fail("wrap silence: tank was never excited - " + tag);   // assertion would be vacuous
+            else if (!(late <= early))
+                fail("wrap silence: tail GREW instead of decaying - " + tag
+                     + " (early " + std::to_string(early) + " late " + std::to_string(late) + ")");
+            else if (!(env[11] <= early * 0.1))
+                fail("wrap silence: tail did not decay 20 dB in 12 s - " + tag
+                     + " (early " + std::to_string(early) + " at 12 s " + std::to_string(env[11]) + ")");
+            else
+                note("tail decays - " + tag);
+        }
+    }
+}
+
 void testFuzz(const char* name, unsigned seed, int iterations)
 {
     std::printf("[test] fuzz %s: %d iterations\n", name, iterations);
@@ -786,6 +899,7 @@ int main(int argc, char** argv)
     testSmoke();
     testWrapMorph();
     testWrapIsolation();
+    testWrapSilence();
     testParamSweep();
     testLifecycle();
     testLayouts();
