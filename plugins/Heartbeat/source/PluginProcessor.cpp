@@ -430,3 +430,8 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     restore(*decayParameter, "decay");
     restore(*mixParameter, "mix");
 }
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new PluginProcessor();
+}
