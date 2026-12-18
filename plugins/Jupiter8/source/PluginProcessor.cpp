@@ -625,9 +625,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
     const double vcoEnvDepth = readFlt(vcoEnvMod);
     const int modSw = readChc(vcoModSw);
     const double pwmKnob = readFlt(pwm);
-    const int pwmMode = readChc(pwmMode);
+    const int pwmModeValue = readChc(pwmMode);
     const double vcfEnvDepth = readFlt(vcfEnvMod);
-    const int vcfEnvSel = readChc(vcfEnvSel);
+    const int vcfEnvSelValue = readChc(vcfEnvSel);
     const double vcfLfoDepth = readFlt(vcfLfoMod);
     const double vcfKey = readFlt(vcfKey);
     const bool fourPole = readChc(vcfSlope) == 1;
@@ -636,27 +636,27 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
     const double a1 = readFlt(env1A), d1 = readFlt(env1D), s1 = readFlt(env1S), r1 = readFlt(env1R);
     const double a2 = readFlt(env2A), d2 = readFlt(env2D), s2 = readFlt(env2S), r2 = readFlt(env2R);
     const bool env1Inv = readChc(env1Pol) == 1;
-    const int lfoWave = readChc(lfoWave);
-    const double lfoRate = readFlt(lfoRate);
-    const double lfoDelay = readFlt(lfoDelay);
+    const int lfoWaveValue = readChc(lfoWave);
+    const double lfoRateValue = readFlt(lfoRate);
+    const double lfoDelayValue = readFlt(lfoDelay);
     const int chorusMode = readChc(chorus);
-    const double portaTime = readFlt(portaTime);
-    const bool portaOn = readBol(portaOn);
-    const bool arpOn = readBol(arpOn);
-    const double arpRate = readFlt(arpRate);
-    const int arpRange = readChc(arpRange) + 1;
-    const int arpMode = readChc(arpMode);
+    const double portaTimeValue = readFlt(portaTime);
+    const bool portaOnValue = readBol(portaOn);
+    const bool arpOnValue = readBol(arpOn);
+    const double arpRateValue = readFlt(arpRate);
+    const int arpRangeValue = readChc(arpRange) + 1;
+    const int arpModeValue = readChc(arpMode);
     const double tuneMul = std::pow(2.0, readFlt(tune) / 1200.0);
-    const double bendPitch = readFlt(bendPitch);
+    const double bendPitchValue = readFlt(bendPitch);
     const double bendFilterOct = readFlt(bendFilter);
-    const double modRise = readFlt(modRise);
+    const double modRiseValue = readFlt(modRise);
     const double modVcoSens = readFlt(modVco);
     const double modVcfSens = readFlt(modVcf);
-    const double portaCoef = (!portaOn || portaTime < 0.001)
-        ? 1.0 : (1.0 - std::exp(-1.0 / (portaTime * currentSampleRate)));
-    const double modRiseCoef = modRise < 0.001
-        ? 1.0 : (1.0 - std::exp(-1.0 / (modRise * currentSampleRate)));
-    const double bendMul = std::pow(2.0, pitchBend * bendPitch / 12.0);
+    const double portaCoef = (!portaOnValue || portaTimeValue < 0.001)
+        ? 1.0 : (1.0 - std::exp(-1.0 / (portaTimeValue * currentSampleRate)));
+    const double modRiseCoef = modRiseValue < 0.001
+        ? 1.0 : (1.0 - std::exp(-1.0 / (modRiseValue * currentSampleRate)));
+    const double bendMul = std::pow(2.0, pitchBend * bendPitchValue / 12.0);
     const double bendFiltMul = std::pow(2.0, pitchBend * bendFilterOct);
 
     double choRate = 0.0, choDepth = 0.0, choMix = 0.0;
@@ -686,21 +686,21 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         smMasterGain += dMst;
 
         // Arpeggiator engine (sample-accurate step clock)
-        if (arpOn)
+        if (arpOnValue)
         {
             if (arpHeldSize > 0)
             {
-                arpPhase += arpRate * dt;
+                arpPhase += arpRateValue * dt;
                 if (arpPhase >= 1.0)
                 {
                     arpPhase -= std::floor(arpPhase);
-                    const int total = arpHeldSize * arpRange;
+                    const int total = arpHeldSize * arpRangeValue;
                     int idx = 0;
-                    if (arpMode == 0) // Up
+                    if (arpModeValue == 0) // Up
                         idx = arpStep % total;
-                    else if (arpMode == 1) // Down
+                    else if (arpModeValue == 1) // Down
                         idx = total - 1 - (arpStep % total);
-                    else if (arpMode == 2) // U&D (ping-pong)
+                    else if (arpModeValue == 2) // U&D (ping-pong)
                     {
                         const int period = total > 1 ? (total - 1) * 2 : 1;
                         const int s = arpStep % period;
@@ -768,11 +768,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             v.freqHz += (v.targetFreqHz - v.freqHz) * portaCoef;
 
             // Per-voice main LFO (triggered, with delay fade-in)
-            v.lfoPhase = wrap01(v.lfoPhase + lfoRate * dt);
-            if (v.lfoPhase < lfoRate * dt && lfoWave == 4)
+            v.lfoPhase = wrap01(v.lfoPhase + lfoRateValue * dt);
+            if (v.lfoPhase < lfoRateValue * dt && lfoWaveValue == 4)
                 v.lfoHold = nextBipolar(v.noiseSeed);
             double rawLfo = 0.0;
-            switch (lfoWave)
+            switch (lfoWaveValue)
             {
                 case 0: rawLfo = std::sin(kTwoPi * v.lfoPhase); break;
                 case 1: rawLfo = v.lfoPhase < 0.5 ? (4.0 * v.lfoPhase - 1.0) : (3.0 - 4.0 * v.lfoPhase); break;
@@ -780,9 +780,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
                 case 3: rawLfo = v.lfoPhase < 0.5 ? 1.0 : -1.0; break;
                 default: rawLfo = v.lfoHold; break;
             }
-            if (lfoDelay > 0.001)
+            if (lfoDelayValue > 0.001)
             {
-                const double c = 1.0 - std::exp(-1.0 / (lfoDelay * currentSampleRate));
+                const double c = 1.0 - std::exp(-1.0 / (lfoDelayValue * currentSampleRate));
                 v.lfoDelayEnv += (1.0 - v.lfoDelayEnv) * c;
             }
             else
@@ -797,9 +797,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
 
             // Pulse width (Manual = absolute, LFO/ENV-1 = depth around 50%)
             double pulseWidth = 0.5;
-            if (pwmMode == 0)
+            if (pwmModeValue == 0)
                 pulseWidth = 0.05 + 0.9 * pwmKnob;
-            else if (pwmMode == 1)
+            else if (pwmModeValue == 1)
                 pulseWidth = juce::jlimit(0.05, 0.95, 0.5 + lfoVal * pwmKnob * 0.45);
             else
                 pulseWidth = juce::jlimit(0.05, 0.95, 0.5 + e1raw * pwmKnob * 0.45);
@@ -844,7 +844,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             v.hpfY1 = finiteValue(hp) && std::abs(hp) <= 100.0 ? hp : 0.0;
 
             // VCF (ZDF 4-pole ladder, 2-pole when slope = -12dB)
-            const double envForFlt = (vcfEnvSel == 0) ? e1 : e2;
+            const double envForFlt = (vcfEnvSelValue == 0) ? e1 : e2;
             const double keyMul = std::pow(baseFreq / 261.63, vcfKey * 1.2);
             const double fc = juce::jlimit(20.0, 0.42 * currentSampleRate,
                                            smCutoff * keyMul * std::pow(2.0, envForFlt * vcfEnvDepth * 5.0)
