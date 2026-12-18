@@ -17,7 +17,7 @@ class HardwareLookAndFeel : public juce::LookAndFeel_V4
 public:
     enum class Knob { Standard, PointerIvory, PointerBrown, PointerBlack, FlutedSilver, PointerBlue, SilverRed };
     enum class Finish { Graphite, Ivory, Ochre, Brick, Sage, Slate };
-    enum class Glyph { Sine, Triangle, Saw, Square };
+    enum class Glyph { Sine, Triangle, Saw, Square, Noise };
 
     struct ADSR
     {
@@ -39,6 +39,13 @@ public:
     void drawLedButton(juce::Graphics&, juce::Rectangle<float>, bool, bool,
                        juce::Colour = juce::Colour(0xFFE44C35)) const {}
     void drawGlyph(juce::Graphics&, juce::Rectangle<float>, Glyph, bool = false) const {}
+    void drawModuleHeader(juce::Graphics&, juce::Rectangle<float>, const juce::String&,
+                          Finish = Finish::Graphite, const juce::String& = {},
+                          const juce::String& = {}) const {}
+    void drawConnector(juce::Graphics&, juce::Point<float>, juce::Point<float>) const {}
+    void drawConnector(juce::Graphics&, juce::Point<float>, juce::Point<float>, Glyph) const {}
+    void drawBoxButton(juce::Graphics&, juce::Rectangle<float>, const juce::String&, bool, bool,
+                       bool = true, bool = false) const {}
     static std::array<juce::Point<float>, 4> adsrNodePoints(juce::Rectangle<float>, const ADSR&) { return {}; }
     static ADSR dragADSRNode(juce::Rectangle<float>, ADSR env, int, juce::Point<float>) { return env; }
     void drawADSRDisplay(juce::Graphics&, juce::Rectangle<float>, const ADSR&) const {}

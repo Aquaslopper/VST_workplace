@@ -57,6 +57,22 @@ public:
     void drawModuleBox(juce::Graphics&, const juce::String& title, int x, int bodyY, int w, int bodyH, int tabWidth = 0) const;
     void drawModuleBoxTab(juce::Graphics&, const juce::String& title, int tabX, int tabWidth, int bodyY) const;
 
+    // Flat module title bar ("hero line"): muted accent tone per Finish, with
+    // optional right-side badge and value chips.
+    void drawModuleHeader(juce::Graphics&, juce::Rectangle<float> bounds, const juce::String& title,
+                          Finish accent = Finish::Graphite,
+                          const juce::String& badge = {}, const juce::String& value = {}) const;
+
+    // Thin relation line between two controls; optional glyph centred on the run.
+    void drawConnector(juce::Graphics&, juce::Point<float> from, juce::Point<float> to) const;
+    void drawConnector(juce::Graphics&, juce::Point<float> from, juce::Point<float> to, Glyph glyph) const;
+
+    // Vintage panel button: recessed warm-dark rectangle with engraved label.
+    // active = engaged, highlighted = hover, enabled = false draws the dimmed
+    // placeholder, dropdown adds a small chevron.
+    void drawBoxButton(juce::Graphics&, juce::Rectangle<float> bounds, const juce::String& label,
+                       bool active, bool highlighted, bool enabled = true, bool dropdown = false) const;
+
     // Drawing only. Needle travel: 0 = rest, 1 = +3 VU, 0 VU at 10^(-3/20).
     void drawVUMeter(juce::Graphics&, juce::Rectangle<float> bounds, float needlePosition) const;
 

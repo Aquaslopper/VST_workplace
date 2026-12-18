@@ -1309,3 +1309,185 @@ void HardwareLookAndFeel::drawLevelCell(juce::Graphics& g, juce::Rectangle<float
         g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * level).reduced(1.0f), 1.5f);
     }
 }
+
+namespace
+{
+// Muted panel pigments keyed to the Finish knobs/latch palette.
+juce::Colour finishPigment(HardwareLookAndFeel::Finish finish)
+{
+    switch (finish)
+    {
+        case HardwareLookAndFeel::Finish::Ivory:   return juce::Colour(0xFFC4BBA5);
+        case HardwareLookAndFeel::Finish::Ochre:   return juce::Colour(0xFFB98541);
+        case HardwareLookAndFeel::Finish::Brick:   return juce::Colour(0xFFA35743);
+        case HardwareLookAndFeel::Finish::Sage:    return juce::Colour(0xFF77836B);
+        case HardwareLookAndFeel::Finish::Slate:   return juce::Colour(0xFF617887);
+        case HardwareLookAndFeel::Finish::Graphite:
+        default:                                   return juce::Colour(0xFF494741);
+    }
+}
+} // namespace
+
+void HardwareLookAndFeel::drawModuleHeader(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                           const juce::String& title, Finish accent,
+                                           const juce::String& badge, const juce::String& value) const
+{
+    if (bounds.isEmpty())
+        return;
+
+    const auto pigment = finishPigment(accent);
+    const auto bar = pigment.interpolatedWith(juce::Colour(0xFF1B1A17), 0.42f);
+
+    // Printed silkscreen bar: tinted accent, slightly lighter along the top.
+    juce::ColourGradient grad(bar.brighter(0.12f), 0.0f, bounds.getY(),
+                              bar.darker(0.30f), 0.0f, bounds.getBottom(), false);
+    g.setGradientFill(grad);
+    g.fillRoundedRectangle(bounds, 2.5f);
+    g.setColour(kGrooveDark.withAlpha(0.9f));
+    g.drawRoundedRectangle(bounds, 2.5f, 1.0f);
+    g.setColour(juce::Colours::white.withAlpha(0.13f));
+    g.drawHorizontalLine(static_cast<int>(bounds.getY()) + 1, bounds.getX() + 2.0f, bounds.getRight() - 2.0f);
+
+    const float chipH = bounds.getHeight() - 7.0f;
+    const float chipY = bounds.getY() + 3.5f;
+    float right = bounds.getRight() - 4.0f;
+
+    // Value chip: deep recess with a warm readout (rightmost).
+    if (value.isNotEmpty())
+    {
+        const auto font = makeBoldFont(10.0f);
+        juce::GlyphArrangement glyphs;
+        glyphs.addLineOfText(font, value, 0.0f, 0.0f);
+        const float w = glyphs.getBoundingBox(0, -1, false).getWidth() + 16.0f;
+        const juce::Rectangle<float> chip(right - w, chipY, w, chipH);
+        g.setColour(kGrooveDark);
+        g.fillRoundedRectangle(chip, 2.0f);
+        g.setColour(juce::Colour(0xFF0E0D0B));
+        g.drawRoundedRectangle(chip, 2.0f, 1.0f);
+        g.setColour(kAccentAmber);
+        g.setFont(font);
+        g.drawText(value, chip.reduced(4.0f, 0.0f), juce::Justification::centred, false);
+        right = chip.getX() - 4.0f;
+    }
+
+    // Badge chip: solid pigment with engraved dark text.
+    if (badge.isNotEmpty())
+    {
+        const auto font = makeBoldFont(9.0f);
+        juce::GlyphArrangement glyphs;
+        glyphs.addLineOfText(font, badge, 0.0f, 0.0f);
+        const float w = glyphs.getBoundingBox(0, -1, false).getWidth() + 14.0f;
+        const juce::Rectangle<float> chip(right - w, chipY, w, chipH);
+        g.setColour(pigment);
+        g.fillRoundedRectangle(chip, 2.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.45f));
+        g.drawRoundedRectangle(chip, 2.0f, 1.0f);
+        g.setColour(juce::Colour(0xFF171613));
+        g.setFont(font);
+        g.drawText(badge, chip.reduced(4.0f, 0.0f), juce::Justification::centred, false);
+    }
+
+    g.setColour(kTextPrimary);
+    g.setFont(makeBoldFont(11.5f));
+    g.drawText(title.toUpperCase(),
+               bounds.getX() + 9.0f, bounds.getY(), bounds.getWidth() * 0.6f, bounds.getHeight(),
+               juce::Justification::centredLeft, true);
+}
+
+void HardwareLookAndFeel::drawConnector(juce::Graphics& g, juce::Point<float> from, juce::Point<float> to) const
+{
+    g.setColour(kTextMuted.withAlpha(0.55f));
+    g.drawLine(from.x, from.y, to.x, to.y, 1.0f);
+}
+
+void HardwareLookAndFeel::drawConnector(juce::Graphics& g, juce::Point<float> from, juce::Point<float> to,
+                                        Glyph glyph) const
+{
+    const auto delta = to - from;
+    const float len = delta.getDistanceFromOrigin();
+    const float gap = 11.0f;
+
+    if (len < gap * 2.0f + 16.0f)
+    {
+        drawConnector(g, from, to);
+    }
+    else
+    {
+        const auto dir = delta / len;
+        g.setColour(kTextMuted.withAlpha(0.55f));
+        g.drawLine(from.x, from.y, (from + dir * (len * 0.5f - gap)).x,
+                   (from + dir * (len * 0.5f - gap)).y, 1.0f);
+        const auto b = to - dir * (len * 0.5f - gap);
+        g.drawLine(b.x, b.y, to.x, to.y, 1.0f);
+    }
+
+    const auto mid = from + delta * 0.5f;
+    drawGlyph(g, { mid.x - 8.0f, mid.y - 5.5f, 16.0f, 11.0f }, glyph, false);
+}
+
+void HardwareLookAndFeel::drawBoxButton(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                        const juce::String& label, bool active, bool highlighted,
+                                        bool enabled, bool dropdown) const
+{
+    if (bounds.isEmpty())
+        return;
+
+    // Warm bakelite body, top-lit.
+    if (enabled)
+    {
+        juce::ColourGradient body(juce::Colour(0xFF35332D), 0.0f, bounds.getY(),
+                                  juce::Colour(0xFF22211C), 0.0f, bounds.getBottom(), false);
+        g.setGradientFill(body);
+    }
+    else
+    {
+        g.setColour(juce::Colour(0xFF25241F));
+    }
+    g.fillRoundedRectangle(bounds, 3.0f);
+
+    if (active && enabled)
+    {
+        // Engaged: amber wash plus a pressed inset shadow.
+        g.setColour(kAccentAmber.withAlpha(0.13f));
+        g.fillRoundedRectangle(bounds.reduced(1.0f), 2.5f);
+        juce::ColourGradient inset(juce::Colours::black.withAlpha(0.34f), 0.0f, bounds.getY() + 1.0f,
+                                   juce::Colours::black.withAlpha(0.0f), 0.0f,
+                                   bounds.getY() + bounds.getHeight() * 0.55f, false);
+        g.setGradientFill(inset);
+        g.fillRoundedRectangle(bounds.reduced(1.0f), 2.5f);
+    }
+
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.drawRoundedRectangle(bounds, 3.0f, 1.0f);
+    g.setColour(juce::Colours::white.withAlpha(enabled ? 0.10f : 0.05f));
+    g.drawRoundedRectangle(bounds.reduced(1.0f), 2.5f, 1.0f);
+    if (highlighted && enabled && !active)
+    {
+        g.setColour(kAccentAmber.withAlpha(0.50f));
+        g.drawRoundedRectangle(bounds, 3.0f, 1.0f);
+    }
+
+    const juce::Colour textColour = !enabled ? kTextMuted.withAlpha(0.35f)
+                                   : active ? kAccentAmber
+                                   : highlighted ? kTextPrimary
+                                   : kTextMuted;
+    auto textArea = bounds.reduced(5.0f, 0.0f);
+    if (dropdown)
+        textArea = textArea.withTrimmedRight(11.0f);
+
+    g.setColour(textColour);
+    g.setFont(makeMediumFont(9.5f));
+    g.drawText(label, textArea, juce::Justification::centred, true);
+
+    if (dropdown)
+    {
+        const float cx = bounds.getRight() - 8.0f;
+        const float cy = bounds.getCentreY();
+        juce::Path caret;
+        caret.startNewSubPath(cx - 3.5f, cy - 1.5f);
+        caret.lineTo(cx + 3.5f, cy - 1.5f);
+        caret.lineTo(cx, cy + 2.5f);
+        caret.closeSubPath();
+        g.fillPath(caret);
+    }
+}
