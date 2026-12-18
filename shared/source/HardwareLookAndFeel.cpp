@@ -13,6 +13,7 @@ const juce::Colour kGrooveDark     { 0xFF151412 };
 const juce::Colour kGrooveLight    { 0xFF494741 };
 const juce::Colour kTextPrimary    { 0xFFE5E0D5 };
 const juce::Colour kTextMuted      { 0xFF9F9A8E };
+const juce::Colour kTitleText      { 0xFFD9D4C8 };
 const juce::Colour kAccentAmber    { 0xFFD9953B };
 const juce::Colour kPopupBg        { 0xFF252421 };
 const juce::Colour kPopupBorder    { 0xFF47453F };
@@ -170,6 +171,22 @@ void HardwareLookAndFeel::drawSectionDivider(juce::Graphics& g, int x, int topY,
     g.drawVerticalLine(x, static_cast<float>(topY), static_cast<float>(bottomY));
     g.setColour(kGrooveLight.withAlpha(0.40f));
     g.drawVerticalLine(x + 1, static_cast<float>(topY), static_cast<float>(bottomY));
+}
+
+void HardwareLookAndFeel::drawGroove(juce::Graphics& g, int y, int leftX, int rightX) const
+{
+    g.setColour(kGrooveDark);
+    g.drawHorizontalLine(y, static_cast<float>(leftX), static_cast<float>(rightX));
+    g.setColour(kGrooveLight);
+    g.drawHorizontalLine(y + 1, static_cast<float>(leftX), static_cast<float>(rightX));
+}
+
+void HardwareLookAndFeel::drawSectionTitle(juce::Graphics& g, const juce::String& title,
+                                           int x, int y, int w, int height) const
+{
+    g.setColour(kTitleText);
+    g.setFont(makeBoldFont(11.5f));
+    g.drawFittedText(title, x, y, w, height, juce::Justification::centred, 1, 0.85f);
 }
 
 namespace
@@ -1095,6 +1112,16 @@ void HardwareLookAndFeel::drawGlyph(juce::Graphics& g, juce::Rectangle<float> bo
             path.lineTo(x1, y0);
             path.lineTo(x1, y1);
             break;
+        case Glyph::Noise:
+        {
+            constexpr float xs[9] { 0.0f, 0.13f, 0.26f, 0.39f, 0.52f, 0.65f, 0.78f, 0.90f, 1.0f };
+            constexpr float ys[9] { 0.0f, -0.95f, 0.70f, -0.45f, 1.0f, -0.82f, 0.58f, -0.35f, 0.15f };
+            const float halfH = h * 0.5f;
+            path.startNewSubPath(x0 + xs[0] * w, ym + ys[0] * halfH);
+            for (int i = 1; i < 9; ++i)
+                path.lineTo(x0 + xs[i] * w, ym + ys[i] * halfH);
+            break;
+        }
     }
 
     const float thickness = juce::jlimit(1.2f, 2.4f, juce::jmin(w, h) * 0.12f);
@@ -1103,4 +1130,182 @@ void HardwareLookAndFeel::drawGlyph(juce::Graphics& g, juce::Rectangle<float> bo
     g.strokePath(path, stroke, juce::AffineTransform::translation(0.0f, 0.7f));
     g.setColour(lit ? kTextPrimary : kTextMuted);
     g.strokePath(path, stroke);
+}
+
+void HardwareLookAndFeel::drawScrew(juce::Graphics& g, float centreX, float centreY, float radius) const
+{
+    g.setColour(kGrooveDark);
+    g.fillEllipse(centreX - radius - 0.6f, centreY - radius - 0.6f,
+                  (radius + 0.6f) * 2.0f, (radius + 0.6f) * 2.0f);
+    juce::ColourGradient metal(juce::Colour(0xFF77746C), centreX - radius * 0.4f, centreY - radius * 0.5f,
+                               juce::Colour(0xFF282723), centreX + radius * 0.5f, centreY + radius * 0.6f, false);
+    g.setGradientFill(metal);
+    g.fillEllipse(centreX - radius, centreY - radius, radius * 2.0f, radius * 2.0f);
+    g.setColour(juce::Colour(0xFF181714));
+    g.drawLine(centreX - radius * 0.65f, centreY - radius * 0.25f,
+               centreX + radius * 0.65f, centreY + radius * 0.25f, 1.15f);
+    g.setColour(juce::Colours::white.withAlpha(0.18f));
+    g.drawLine(centreX - radius * 0.65f, centreY - radius * 0.25f + 0.8f,
+               centreX + radius * 0.65f, centreY + radius * 0.25f + 0.8f, 0.6f);
+}
+
+void HardwareLookAndFeel::drawVentGrille(juce::Graphics& g, juce::Rectangle<float> bounds) const
+{
+    const float slotW = 2.0f;
+    const float pitch = 6.0f;
+    const int count = juce::jmax(1, static_cast<int>(bounds.getWidth() / pitch));
+    const float startX = bounds.getCentreX() - (static_cast<float>(count - 1) * pitch + slotW) * 0.5f;
+    for (int i = 0; i < count; ++i)
+    {
+        const float sx = startX + static_cast<float>(i) * pitch;
+        g.setColour(kGrooveLight.withAlpha(0.55f));
+        g.fillRoundedRectangle(sx + 0.8f, bounds.getY() + 0.8f, slotW, bounds.getHeight(), 1.0f);
+        g.setColour(juce::Colour(0xFF141311));
+        g.fillRoundedRectangle(sx, bounds.getY(), slotW, bounds.getHeight(), 1.0f);
+    }
+}
+
+void HardwareLookAndFeel::drawModuleBox(juce::Graphics& g, const juce::String& title,
+                                        int x, int bodyY, int w, int bodyH, int tabWidth) const
+{
+    constexpr int tabH = 18;
+    const int tw = tabWidth > 0 ? tabWidth
+                                : juce::jmin(w - 14, juce::jmax(76, title.length() * 8 + 26));
+    const float fx = static_cast<float>(x);
+    const float fy = static_cast<float>(bodyY);
+    const float fw = static_cast<float>(w);
+    const float fh = static_cast<float>(bodyH);
+    const float ftw = static_cast<float>(tw);
+
+    juce::Path shell;
+    shell.startNewSubPath(fx, fy - static_cast<float>(tabH) + 3.0f);
+    shell.quadraticTo(fx, fy - static_cast<float>(tabH), fx + 3.0f, fy - static_cast<float>(tabH));
+    shell.lineTo(fx + ftw - 4.0f, fy - static_cast<float>(tabH));
+    shell.quadraticTo(fx + ftw, fy - static_cast<float>(tabH), fx + ftw + 2.0f, fy - static_cast<float>(tabH) + 4.0f);
+    shell.lineTo(fx + ftw + 6.0f, fy);
+    shell.lineTo(fx + fw - 4.0f, fy);
+    shell.quadraticTo(fx + fw, fy, fx + fw, fy + 4.0f);
+    shell.lineTo(fx + fw, fy + fh - 4.0f);
+    shell.quadraticTo(fx + fw, fy + fh, fx + fw - 4.0f, fy + fh);
+    shell.lineTo(fx + 4.0f, fy + fh);
+    shell.quadraticTo(fx, fy + fh, fx, fy + fh - 4.0f);
+    shell.closeSubPath();
+
+    juce::ColourGradient fill(juce::Colour(0xFF393833).withAlpha(0.72f), fx, fy - static_cast<float>(tabH),
+                              juce::Colour(0xFF282723).withAlpha(0.78f), fx, fy + fh, false);
+    g.setGradientFill(fill);
+    g.fillPath(shell);
+
+    g.setColour(kGrooveDark.withAlpha(0.95f));
+    g.strokePath(shell, juce::PathStrokeType(1.3f));
+    g.setColour(juce::Colour(0xFF52504A).withAlpha(0.45f));
+    g.strokePath(shell, juce::PathStrokeType(0.8f), juce::AffineTransform::translation(0.8f, 0.8f));
+
+    g.setColour(kTitleText);
+    g.setFont(makeBoldFont(10.5f));
+    g.drawText(title, x + 10, bodyY - tabH + 1, tw - 14, tabH - 1, juce::Justification::centredLeft, false);
+}
+
+void HardwareLookAndFeel::drawModuleBoxTab(juce::Graphics& g, const juce::String& title,
+                                           int tabX, int tabWidth, int bodyY) const
+{
+    constexpr int tabH = 18;
+    const float fx = static_cast<float>(tabX);
+    const float fy = static_cast<float>(bodyY);
+    const float ftw = static_cast<float>(tabWidth);
+
+    juce::Path tab;
+    tab.startNewSubPath(fx - 4.0f, fy);
+    tab.lineTo(fx, fy - static_cast<float>(tabH));
+    tab.quadraticTo(fx + 2.0f, fy - static_cast<float>(tabH), fx + 5.0f, fy - static_cast<float>(tabH));
+    tab.lineTo(fx + ftw - 4.0f, fy - static_cast<float>(tabH));
+    tab.quadraticTo(fx + ftw, fy - static_cast<float>(tabH), fx + ftw + 2.0f, fy - static_cast<float>(tabH) + 4.0f);
+    tab.lineTo(fx + ftw + 6.0f, fy);
+    tab.closeSubPath();
+    g.setColour(juce::Colour(0xFF393833).withAlpha(0.75f));
+    g.fillPath(tab);
+    g.setColour(kGrooveDark.withAlpha(0.95f));
+    g.strokePath(tab, juce::PathStrokeType(1.3f));
+    g.setColour(juce::Colour(0xFF52504A).withAlpha(0.45f));
+    g.strokePath(tab, juce::PathStrokeType(0.7f), juce::AffineTransform::translation(0.8f, 0.8f));
+    g.setColour(kTitleText);
+    g.setFont(makeBoldFont(10.5f));
+    g.drawText(title, tabX + 6, bodyY - tabH + 1, tabWidth - 8, tabH - 1, juce::Justification::centredLeft, false);
+}
+
+void HardwareLookAndFeel::drawOscilloscope(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                           const float* samples, int numSamples) const
+{
+    if (bounds.isEmpty() || samples == nullptr || numSamples < 2)
+        return;
+
+    // Bevelled bezel matching drawVUMeter / drawADSRDisplay.
+    g.setColour(kGrooveLight);
+    g.fillRoundedRectangle(bounds.translated(0.0f, 1.0f), 4.0f);
+    g.setColour(juce::Colour(0xFF141311));
+    g.fillRoundedRectangle(bounds, 4.0f);
+    g.setColour(juce::Colour(0xFF1B1915));
+    g.fillRoundedRectangle(bounds.reduced(3.0f), 3.0f);
+
+    // Graticule: centre line + quarter divisions.
+    g.setColour(juce::Colour(0xFF332D22));
+    g.drawHorizontalLine(static_cast<int>(bounds.getCentreY()), bounds.getX() + 5.0f, bounds.getRight() - 5.0f);
+    for (int gx = 1; gx < 4; ++gx)
+    {
+        const float px = bounds.getX() + bounds.getWidth() * static_cast<float>(gx) * 0.25f;
+        g.drawVerticalLine(static_cast<int>(px), bounds.getY() + 5.0f, bounds.getBottom() - 5.0f);
+    }
+
+    // Amber phosphor trace with a soft glow underlay.
+    juce::Path trace;
+    const float midY = bounds.getCentreY();
+    const float ampY = bounds.getHeight() * 0.40f;
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const float s = juce::jlimit(-1.0f, 1.0f, samples[i]);
+        const float px = bounds.getX() + 5.0f
+                       + (bounds.getWidth() - 10.0f) * static_cast<float>(i) / static_cast<float>(numSamples - 1);
+        const float py = midY - s * ampY;
+        if (i == 0)
+            trace.startNewSubPath(px, py);
+        else
+            trace.lineTo(px, py);
+    }
+    g.setColour(juce::Colour(0xFFE3A145).withAlpha(0.28f));
+    g.strokePath(trace, juce::PathStrokeType(3.2f));
+    g.setColour(juce::Colour(0xFFF3BA60));
+    g.strokePath(trace, juce::PathStrokeType(1.4f));
+}
+
+void HardwareLookAndFeel::drawLevelCell(juce::Graphics& g, juce::Rectangle<float> bounds,
+                                        float level, const juce::String& label, juce::Colour colour) const
+{
+    if (bounds.isEmpty())
+        return;
+    level = juce::jlimit(0.0f, 1.0f, level);
+
+    g.setColour(kGrooveDark);
+    g.fillRoundedRectangle(bounds, 4.0f);
+    g.setColour(juce::Colour(0xFF211F1B));
+    g.fillRoundedRectangle(bounds.reduced(2.0f), 3.0f);
+
+    drawIndicatorLamp(g, { bounds.getX() + 12.0f, bounds.getCentreY() - 9.0f, 18.0f, 18.0f },
+                      level > 0.05f, colour.interpolatedWith(juce::Colour(0xFFFFD480), level));
+
+    if (label.isNotEmpty())
+    {
+        g.setColour(kTitleText);
+        g.setFont(makeMediumFont(10.0f));
+        g.drawText(label, static_cast<int>(bounds.getX() + 36.0f), static_cast<int>(bounds.getY() + 8.0f),
+                   static_cast<int>(bounds.getWidth() - 50.0f), 14, juce::Justification::left, false);
+    }
+
+    const juce::Rectangle<float> bar(bounds.getX() + 36.0f, bounds.getY() + 28.0f, bounds.getWidth() - 50.0f, 12.0f);
+    g.setColour(juce::Colour(0xFF0E0D0B));
+    g.fillRoundedRectangle(bar, 2.0f);
+    if (level > 0.005f)
+    {
+        g.setColour(colour.withAlpha(0.35f + 0.65f * level));
+        g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * level).reduced(1.0f), 1.5f);
+    }
 }

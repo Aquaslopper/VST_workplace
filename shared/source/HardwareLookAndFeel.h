@@ -17,6 +17,11 @@ public:
     void drawHeaderBar(juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& title) const;
     void drawSectionDivider(juce::Graphics& g, int x, int topY, int bottomY) const;
 
+    // Horizontal dark/light seam across the panel, and the centred bold heading
+    // used above module groups.
+    void drawGroove(juce::Graphics& g, int y, int leftX, int rightX) const;
+    void drawSectionTitle(juce::Graphics& g, const juce::String& title, int x, int y, int w, int height = 18) const;
+
     enum class Knob { Standard, PointerIvory, PointerBrown, PointerBlack, FlutedSilver, PointerBlue, SilverRed };
     static void setKnobStyle(juce::Slider&, Knob);
 
@@ -41,12 +46,26 @@ public:
     void drawLedButton(juce::Graphics&, juce::Rectangle<float> bounds, bool active, bool highlighted,
                        juce::Colour colour = juce::Colour(0xFFE44C35)) const;
 
-    // Vector waveform symbols: sine, triangle, sawtooth, square.
-    enum class Glyph { Sine, Triangle, Saw, Square };
+    // Vector waveform symbols: sine, triangle, sawtooth, square, noise.
+    enum class Glyph { Sine, Triangle, Saw, Square, Noise };
     void drawGlyph(juce::Graphics&, juce::Rectangle<float> bounds, Glyph, bool lit = false) const;
+
+    // Panel furniture: metal screw, ventilation grille, and a rack-module box
+    // with an integrated title tab (plus a standalone tab for sub-titles).
+    void drawScrew(juce::Graphics&, float centreX, float centreY, float radius) const;
+    void drawVentGrille(juce::Graphics&, juce::Rectangle<float> bounds) const;
+    void drawModuleBox(juce::Graphics&, const juce::String& title, int x, int bodyY, int w, int bodyH, int tabWidth = 0) const;
+    void drawModuleBoxTab(juce::Graphics&, const juce::String& title, int tabX, int tabWidth, int bodyY) const;
 
     // Drawing only. Needle travel: 0 = rest, 1 = +3 VU, 0 VU at 10^(-3/20).
     void drawVUMeter(juce::Graphics&, juce::Rectangle<float> bounds, float needlePosition) const;
+
+    // Live amber oscilloscope bezel; samples are -1..1 in display order.
+    void drawOscilloscope(juce::Graphics&, juce::Rectangle<float> bounds, const float* samples, int numSamples) const;
+
+    // Recessed indicator cell: lamp + label + level bar (Buchla vactrol style).
+    void drawLevelCell(juce::Graphics&, juce::Rectangle<float> bounds, float level, const juce::String& label,
+                       juce::Colour colour = juce::Colour(0xFFD9953B)) const;
 
     // Normalized 0..1 envelope values for the recessed CRT ADSR display.
     struct ADSR
