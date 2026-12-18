@@ -121,6 +121,7 @@ private:
         int cachedAutoShift = -1;
         double cachedPeakAmp = -1.0;
         double cachedScale = 256.0;
+        double blockScaleFloor = 0.0;
 
         void reset() noexcept
         {
@@ -136,6 +137,7 @@ private:
             cachedAutoShift = -1;
             cachedPeakAmp = -1.0;
             cachedScale = 256.0;
+            blockScaleFloor = 0.0;
         }
     };
 
@@ -404,7 +406,6 @@ private:
     double clampKneeStartLin = 1.0;
     double clampKneeEndLin = 1.0;
     PeakLimiter adpcmLimiter;
-    PeakLimiter masterLimiter;
 
     int clearState = 0; // 0=idle, 1=fade out, 2=hold zero, 3=fade in
     double clearPhase = 1.0;
