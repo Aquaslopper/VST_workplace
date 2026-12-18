@@ -55,7 +55,7 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - **Filter Stability**: Always clamp filter cutoff frequencies strictly below the Nyquist limit (e.g., `<= sampleRate * 0.45`) and cap resonance/`Q` values to safe, non-self-oscillating bounds unless self-oscillation is explicitly requested and gain-compensated.
 - **Feedback Loop Protection**: Every feedback path (delays, reverbs, flangers, comb filters, resonant loops) MUST include a soft-clipper/saturator inside the feedback loop.
 - **NaN / Inf & Blowup Sanitization**: Remember that `/fp:fast` is enabled in Release builds—never rely on `std::isnan()` or `std::isinf()` to catch blowups. Instead, sanitize state variables (biquad states, delay taps, envelopes) using bitwise checks or explicit magnitude clamping (e.g., resetting state to `0.0` if `!(val >= -100.0 && val <= 100.0)`).
-- **Mandatory Output Safety Guard**: Every non-transparent DSP plugin MUST include a final per-sample output safety clamp/soft-clip at the very end of `processBlock()` (e.g., hard-clamping output samples to `[-2.0, 2.0]` / `+6 dBFS` after soft saturation) so a math bug can never blast the DAW master bus.
+- **Mandatory Output Safety Guard**: Every non-transparent DSP plugin MUST include a final per-sample output safety clamp/soft-clip at the very end of `processBlock()` (e.g., hard-clamping output samples to `[-2.0, 2.0]` / `+6 dBFS` after soft saturation // NOT -1 dBFS //) so a math bug can never blast the DAW master bus.
 - **Gain Staging & Initial States**: Ensure default parameter values never produce excessive gain jumps on plugin load, and zero-initialize all DSP history/delay buffers so uninitialized memory never outputs loud static bursts.
 
 
