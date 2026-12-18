@@ -73,6 +73,7 @@ public:
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
 
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -93,6 +94,14 @@ public:
     void setCurrentProgram(int index) override;
     const juce::String getProgramName(int index) override;
     void changeProgramName(int index, const juce::String& newName) override;
+
+    // The custom editor has a 12-pad bank, separate from the host's single
+    // Default program. Keep the old currentProgram state property for saved
+    // projects while exposing that bank only through these editor-facing methods.
+    int getFactoryPresetCount() const noexcept;
+    int getFactoryPresetIndex() const noexcept;
+    void setFactoryPreset(int index);
+    const juce::String getFactoryPresetName(int index) const;
 
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
@@ -120,6 +129,7 @@ private:
     prophet5::Prophet5Engine engine;
     juce::MidiKeyboardState keyboardState;
     int currentProgramIndex = 0;
+    uint32_t fpdL = 0x783AD71Bu, fpdR = 0xB67026D3u;
 
     // Cached atomic parameter pointers for zero-lookup audio-thread access
     struct RawParams
