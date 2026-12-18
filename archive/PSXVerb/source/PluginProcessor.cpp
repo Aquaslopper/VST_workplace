@@ -71,11 +71,27 @@ inline uint32_t nextXorshift(uint32_t& state) noexcept
     return state;
 }
 
+inline double nextTpdfUnit(uint32_t& state) noexcept
+{
+    const double u1 = static_cast<double>(nextXorshift(state)) * (1.0 / 4294967296.0);
+    const double u2 = static_cast<double>(nextXorshift(state)) * (1.0 / 4294967296.0);
+    return u1 - u2; // [-1.0, +1.0] triangular PDF
+}
+
 template <typename T>
 inline double ditherOffset(uint32_t& state) noexcept
 {
     constexpr double scale = (sizeof(T) == 4) ? 5.5e-36 : 1.1e-44;
     return (static_cast<double>(nextXorshift(state)) - 2147483648.0) * scale;
+}
+
+inline double catmullRom4(double xm1, double x0, double x1, double x2, double t) noexcept
+{
+    const double c0 = x0;
+    const double c1 = 0.5 * (x1 - xm1);
+    const double c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+    const double c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+    return ((c3 * t + c2) * t + c1) * t + c0;
 }
 
 inline double vxPitchToRatio(float semitones) noexcept
@@ -445,10 +461,6 @@ double PluginProcessor::PeakLimiter::process(double& l, double& r, double thresh
         l *= g;
         r *= g;
     }
-    // Gain reduction above already bounds the peak to threshLin. Hard-clamping
-    // at threshLin here would brickwall-clip every hot peak and add harmonics
-    // (audible on high frequencies). Only the mandatory +6 dBFS safety guard
-    // may hard-clamp.
     l = clampSafe(l, kSafetyCeilingLin);
     r = clampSafe(r, kSafetyCeilingLin);
     return grDb;
@@ -886,12 +898,12 @@ void PluginProcessor::loadHardwarePreset(int index)
 void PluginProcessor::updateSampleRateCoeffs() noexcept
 {
     const double sr = currentSampleRate;
-    const std::array<double, 3> revRates { 22050.0, 11025.0, sr };
-    for (size_t i = 0; i < 3; ++i)
-    {
-        const double aaCut = (i == 2) ? (0.45 * sr) : std::min(0.42 * revRates[i], 0.45 * sr);
-        aaCoefs[i] = 1.0 - std::exp(-kTwoPi * aaCut / sr);
-    }
+
+    // 2-pole Butterworth anti-aliasing filters for 22.05 kHz and 11.025 kHz SPU clock modes
+    aaFilter22L.setLowPass(std::min(0.42 * 22050.0, 0.44 * sr), sr);
+    aaFilter22R.setLowPass(std::min(0.42 * 22050.0, 0.44 * sr), sr);
+    aaFilter11L.setLowPass(std::min(0.42 * 11025.0, 0.44 * sr), sr);
+    aaFilter11R.setLowPass(std::min(0.42 * 11025.0, 0.44 * sr), sr);
 
     regCoef = 1.0 - std::exp(-1.0 / (0.025 * sr));
     apfCoef = 1.0 - std::exp(-1.0 / (0.045 * sr));
@@ -902,11 +914,12 @@ void PluginProcessor::updateSampleRateCoeffs() noexcept
     pitchCoef = 1.0 - std::exp(-1.0 / (0.015 * sr));
     fadeDownStep = 1.0 / std::max(1.0, 0.018 * sr);
     fadeUpStep = 1.0 / std::max(1.0, 0.025 * sr);
-    apfXfadeStep = 1.0 / std::max(1.0, 0.022 * sr);
-    combXfadeStep = 1.0 / std::max(1.0, 0.045 * sr);
+    apfXfadeStep = 1.0 / std::max(1.0, 0.016 * sr);
+    combXfadeStep = 1.0 / std::max(1.0, 0.015 * sr);
     limHoldSamples = std::max(1, static_cast<int>(std::llround(0.003 * sr)));
     limRelCoef = std::exp(-1.0 / std::max(1.0, 0.065 * sr));
     dcR = juce::jlimit(0.95, 0.9998, 1.0 - (kTwoPi * 8.0 / sr));
+    tankDcR = 1.0 - (kTwoPi * 2.5 / kRevRateBase);
     wetEnvRel = std::exp(-1.0 / (0.045 * sr));
     followAtk = 1.0 - std::exp(-1.0 / (0.004 * sr));
     followRel = 1.0 - std::exp(-1.0 / (0.085 * sr));
@@ -927,17 +940,17 @@ void PluginProcessor::clearReverbBuffersNow() noexcept
     apfPos = 0;
     revPrevOutL = revPrevOutR = 0.0;
     revCurOutL = revCurOutR = 0.0;
-    aaLpL = aaLpR = 0.0;
+    aaFilter22L.reset(); aaFilter22R.reset();
+    aaFilter11L.reset(); aaFilter11R.reset();
     dcX1L = dcY1L = 0.0;
     dcX1R = dcY1R = 0.0;
+    tankDcX1.fill(0.0);
+    tankDcY1.fill(0.0);
     std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
     std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
     preDelayPos = 0;
     for (auto& a : diffL) a.reset();
     for (auto& a : diffR) a.reset();
-    std::fill(modBufL.begin(), modBufL.end(), 0.0);
-    std::fill(modBufR.begin(), modBufR.end(), 0.0);
-    modPos = 0;
     lowCutL.reset(); lowCutR.reset();
     dampL.reset(); dampR.reset();
     lastWetEnv = 0.0;
@@ -947,6 +960,7 @@ void PluginProcessor::resetDspState() noexcept
 {
     clearReverbBuffersNow();
     revPhase = 0.0;
+    tankModPhase = 0.0;
 
     spuPhase = 0.0;
     noiseTimer = 0;
@@ -956,19 +970,21 @@ void PluginProcessor::resetDspState() noexcept
     envTrigEnv = 0.0;
     envSlowEnv = 0.0;
     envRetrigCool = 0;
+    envPendingRetrig = false;
     sweepPhase = 0.0;
 
     for (auto& ch : adpcm) ch.reset();
     for (auto& pb : pitchBuf) std::fill(pb.begin(), pb.end(), 0.0);
     pitchWritePos = 0;
-    grainPhase = 0.0;
+    grainPhase = { 0.0, 0.0 };
     smPitchRatio = 1.0;
+    smPitchBlend = 0.0;
+    smGaussBlend = 1.0;
     pmonEnv = 0.0;
     smFreezeBlend = 0.0;
     smNoiseToRev = 1.0;
     smSweepDepth = 0.0;
     spuEnv.reset();
-    modPhase = 0.0;
 
     smoothInit = false;
     smInL = smInR = smOutL = smOutR = 1.0;
@@ -1016,6 +1032,7 @@ void PluginProcessor::resetDspState() noexcept
 
     fpdL = 0x783ad71bu;
     fpdR = 0xb67026d3u;
+    tankDitherRng = 0x4f1bbcdcu;
     uiPeakHoldSec = 0.0;
     vuBallistic = 0.0;
     vuLevel.store(0.0f, std::memory_order_relaxed);
@@ -1031,25 +1048,31 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
     const double overallscale = (finiteValue(sampleRate) && sampleRate > 0.0) ? (sampleRate / 44100.0) : 1.0;
     currentSampleRate = 44100.0 * overallscale;
 
-    for (auto& b : combBuf) ensureZeroed(b, kMaxCombBufLen);
-    for (auto& b : apfBuf) ensureZeroed(b, kMaxApfBufLen);
-    for (auto& pb : pitchBuf) ensureZeroed(pb, kPitchBufLen);
+    // Dynamically scale tank delay capacity for high host sample rates + 8x size + 2:1 skew
+    const size_t combLen = juce::jlimit(kMinCombBufLen, kMaxCombBufLen,
+                                        static_cast<size_t>(std::ceil(9.2 * currentSampleRate)));
+    const size_t apfLen = juce::jlimit(kMinApfBufLen, kMaxApfBufLen,
+                                       static_cast<size_t>(std::ceil(3.6 * currentSampleRate)));
+    const size_t pitchLen = std::max(kMinPitchBufLen,
+                                     static_cast<size_t>(std::ceil(0.060 * currentSampleRate)));
+
+    for (auto& b : combBuf) ensureZeroed(b, combLen);
+    for (auto& b : apfBuf) ensureZeroed(b, apfLen);
+    for (auto& pb : pitchBuf) ensureZeroed(pb, pitchLen);
 
     const size_t maxPd = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.510 * currentSampleRate)));
     ensureZeroed(preDelayBufL, maxPd);
     ensureZeroed(preDelayBufR, maxPd);
 
-    constexpr std::array<int, 4> kDiffBaseL { 223, 349, 521, 787 };
-    constexpr std::array<int, 4> kDiffBaseR { 251, 383, 563, 829 };
+    // Compact prime diffuser lengths (~8 ms total at 44.1 kHz) so diffusion smears
+    // cleanly without adding sluggish slapback latency.
+    constexpr std::array<int, 4> kDiffBaseL { 43, 67, 101, 149 };
+    constexpr std::array<int, 4> kDiffBaseR { 53, 83, 113, 167 };
     for (size_t i = 0; i < 4; ++i)
     {
         diffL[i].allocate(static_cast<size_t>(std::llround(kDiffBaseL[i] * overallscale)));
         diffR[i].allocate(static_cast<size_t>(std::llround(kDiffBaseR[i] * overallscale)));
     }
-
-    const size_t maxMod = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.025 * currentSampleRate)));
-    ensureZeroed(modBufL, maxMod);
-    ensureZeroed(modBufR, maxMod);
 
     updateSampleRateCoeffs();
     resetDspState();
@@ -1069,20 +1092,22 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 }
 
 // =============================================================================
-// PS1 SPU-ADPCM Block-Predictor Crunch (causal closed-loop 28-sample blocks)
+// PS1 SPU-ADPCM Block-Predictor Crunch (44.1 kHz SPU-clocked, 28-sample blocks)
 // =============================================================================
-double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
-                                  int shiftSel) noexcept
+double PluginProcessor::stepAdpcm44k(AdpcmChannel& ch, double inSample, int shiftSel) noexcept
 {
-    const double dry = clampSafe(inSample, 64.0);
-    const int32_t x16 = clamp16(static_cast<int32_t>(std::llround(clampSafe(dry, 2.0) * 32767.0)));
+    // Preserve +12 dBFS headroom ([-131072..+131072]) instead of hard-clipping at 0 dBFS,
+    // using symmetric 32768.0 scaling for unity dry/wet gain matching.
+    constexpr double kInv32k = 1.0 / 32768.0;
+    const double dry = clampSafe(inSample, 4.0);
+    const int32_t x16 = static_cast<int32_t>(std::llround(dry * 32768.0));
     const double absX = std::abs(static_cast<double>(x16));
     if (absX > ch.blockPeakAmp) ch.blockPeakAmp = absX;
-    if (absX > ch.peakAmp) ch.peakAmp = absX;
+    ch.smoothEnv += (absX - ch.smoothEnv) * 0.005;
 
     const auto& coeff = psxspu::kAdpcmFilters[static_cast<size_t>(juce::jlimit(0, 4, ch.autoFilter))];
-
-    const int32_t pred = (coeff[0] * ch.s1 + coeff[1] * ch.s2 + 32) / 64;
+    const int32_t pred = static_cast<int32_t>(
+        std::floor((static_cast<double>(coeff[0]) * ch.s1 + static_cast<double>(coeff[1]) * ch.s2 + 32.0) / 64.0));
     const int32_t res = x16 - pred;
     const double absRes = std::abs(static_cast<double>(res));
     if (absRes > ch.peakRes) ch.peakRes = absRes;
@@ -1091,27 +1116,15 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
     double scale = static_cast<double>(autoScale);
     if (shiftSel > 0)
     {
-        if (shiftSel != ch.cachedShiftSel || ch.autoShift != ch.cachedAutoShift || ch.peakAmp != ch.cachedPeakAmp)
-        {
-            const double t = static_cast<double>(juce::jlimit(0, 12, shiftSel - 1)) / 12.0;
-            const double maxSafeScale = std::max(scale, std::max(64.0, ch.peakAmp * 0.65));
-            const double ratio = maxSafeScale / std::max(1.0, scale);
-            ch.cachedScale = std::max(1.0, scale * std::pow(ratio, t));
-            ch.cachedShiftSel = shiftSel;
-            ch.cachedAutoShift = ch.autoShift;
-            ch.cachedPeakAmp = ch.peakAmp;
-        }
-        scale = ch.cachedScale;
+        const double t = static_cast<double>(juce::jlimit(0, 12, shiftSel - 1)) / 12.0;
+        const double envRef = std::max(64.0, ch.smoothEnv * 0.65);
+        const double maxSafeScale = std::max(scale, envRef);
+        const double ratio = maxSafeScale / std::max(1.0, scale);
+        scale = std::max(1.0, scale * std::pow(ratio, t));
     }
 
-    // Catastrophic-clip rescue: the per-block auto scale lags one 28-sample
-    // block behind, so an isolated on-set lands in a block whose scale is too
-    // fine and the residual gets nibble-clamped to near zero (AMT then reads
-    // as "signal gates / does nothing", never as a smooth crunch). Snap up the
-    // same 1<<k ladder the SPU encoder uses so |res| <= 7*scale, and hold that
-    // floor for the rest of the block. Error stays bounded to one ADPCM step
-    // instead of erasing the transient; the crunch comes from 3-bit
-    // resolution, not from destroying onsets.
+    // Catastrophic-clip rescue: snap up the 2^k ladder if a transient exceeds 7 * scale
+    // so the 4-bit nibble doesn't erase onsets, holding that floor for the rest of the block.
     const double neededScale = absRes / 7.0;
     if (neededScale > scale)
     {
@@ -1121,11 +1134,11 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
     scale = std::max(scale, ch.blockScaleFloor);
 
     const int32_t nibble = juce::jlimit(-8, 7, static_cast<int32_t>(std::llround(static_cast<double>(res) / scale)));
-    int32_t recon = clamp16(static_cast<int32_t>(std::llround(static_cast<double>(nibble) * scale)) + pred);
+    int32_t recon = static_cast<int32_t>(std::llround(static_cast<double>(nibble) * scale)) + pred;
+    recon = juce::jlimit(-131072, 131071, recon);
     if (shiftSel > 0)
     {
-        // Prevent coarse manual quantization rounding from boosting peaks above the input envelope.
-        const int32_t envCap = clamp16(static_cast<int32_t>(std::llround(std::max(absX, ch.peakAmp))));
+        const int32_t envCap = static_cast<int32_t>(std::llround(std::max(absX, ch.smoothEnv * 1.15)));
         recon = juce::jlimit(-envCap, envCap, recon);
     }
     ch.s2 = ch.s1;
@@ -1144,10 +1157,12 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
             }
         }
         ch.autoShift = bestShift;
-        ch.peakAmp = std::max(64.0, std::max(ch.blockPeakAmp, ch.peakAmp * 0.72));
         ch.blockPeakAmp = 0.0;
         ch.blockScaleFloor = 0.0;
 
+        // Closed-loop 5-filter search simulating quantized reconstruction error
+        // so filter 4 (122, -60) cannot accumulate low-frequency DC drift under heavy crunch.
+        const double evalScale = std::max(scale, static_cast<double>(1 << (12 - bestShift)));
         int bestFilt = 0;
         double bestErr = 1e30;
         for (int f = 0; f < 5; ++f)
@@ -1158,11 +1173,15 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
             double err = 0.0;
             for (int i = 0; i < 28; ++i)
             {
-                const int32_t pr = (fc[0] * e1 + fc[1] * e2 + 32) / 64;
-                const double diff = static_cast<double>(ch.blockBuf[static_cast<size_t>(i)] - pr);
+                const int32_t target = ch.blockBuf[static_cast<size_t>(i)];
+                const int32_t pr = static_cast<int32_t>(
+                    std::floor((static_cast<double>(fc[0]) * e1 + static_cast<double>(fc[1]) * e2 + 32.0) / 64.0));
+                const int32_t nib = juce::jlimit(-8, 7, static_cast<int32_t>(std::llround(static_cast<double>(target - pr) / evalScale)));
+                const int32_t rec = juce::jlimit(-131072, 131071, static_cast<int32_t>(std::llround(static_cast<double>(nib) * evalScale)) + pr);
+                const double diff = static_cast<double>(target - rec);
                 err += diff * diff;
                 e2 = e1;
-                e1 = ch.blockBuf[static_cast<size_t>(i)];
+                e1 = rec;
             }
             if (err < bestErr)
             {
@@ -1177,40 +1196,56 @@ double PluginProcessor::stepAdpcm(AdpcmChannel& ch, double inSample, double amt,
         ch.blockPos = 0;
     }
 
-    const double wet = static_cast<double>(recon) / 32768.0;
-    return dry + (wet - dry) * juce::jlimit(0.0, 1.0, amt);
+    return static_cast<double>(recon) * kInv32k;
 }
 
 // =============================================================================
-// PS1 SPU 16-bit LFSR Noise Generator (44.1 kHz)
+// PS1 SPU 16-bit LFSR Noise Generator (44.1 kHz, overflow-safe reload loop)
 // =============================================================================
 double PluginProcessor::stepNoise44k(int shift, int stepVal) noexcept
 {
     noiseTimer -= std::max(1, stepVal);
-    const uint32_t parity = ((noiseLevel >> 15) ^ (noiseLevel >> 12) ^
-                             (noiseLevel >> 11) ^ (noiseLevel >> 10) ^ 1u) & 1u;
-    if (noiseTimer < 0)
+    const int32_t reload = static_cast<int32_t>(0x20000u >> juce::jlimit(0, 15, shift));
+    int guard = 0;
+    while (noiseTimer < 0 && guard++ < 8)
     {
+        const uint32_t parity = ((noiseLevel >> 15) ^ (noiseLevel >> 12) ^
+                                 (noiseLevel >> 11) ^ (noiseLevel >> 10) ^ 1u) & 1u;
         noiseLevel = static_cast<uint16_t>((noiseLevel << 1) | parity);
-        const int32_t reload = static_cast<int32_t>(0x20000u >> juce::jlimit(0, 15, shift));
         noiseTimer += reload;
-        if (noiseTimer < 0) noiseTimer += reload;
     }
+    if (noiseTimer < 0)
+        noiseTimer = 0;
     return static_cast<double>(static_cast<int16_t>(noiseLevel)) / 32768.0;
 }
 
-double PluginProcessor::quantizeBufSample(double v, int bitMode) const noexcept
+double PluginProcessor::quantizeTankLoop(double v, int bitMode, bool freezeActive) const noexcept
 {
-    // AGENTS.md §7: every tank feedback write passes through a soft-clipper
-    // inside the loop (flat below knee so normal tails stay uncolored).
-    // Truncate toward zero (matching PS1 SPU fixed-point) to prevent 16/8-bit
-    // round-to-nearest quantization limit cycles from lingering at high feedback.
+    if (freezeActive)
+        return softClipKnee(v, 32768.0, 49152.0);
     if (bitMode == 0)
         return juce::jlimit(-32768.0, 32767.0, std::trunc(softClipKnee(v, kTankSoftKnee16, 32767.0)));
     if (bitMode == 1)
-        return juce::jlimit(-32768.0, 32767.0, std::trunc(softClipKnee(v, kTankSoftKnee16, 32512.0) / 256.0) * 256.0);
-
+    {
+        // Keep internal feedback loop at 11-bit (32-step) resolution so tails
+        // decay past -42 dBFS without premature gating; 8-bit grit is applied on tap read.
+        return juce::jlimit(-32768.0, 32767.0, std::trunc(softClipKnee(v, kTankSoftKnee16, 32512.0) / 32.0) * 32.0);
+    }
     return softClipKnee(v, 32768.0, 49152.0);
+}
+
+double PluginProcessor::quantizeTankTap(double v, int bitMode) noexcept
+{
+    if (bitMode != 1)
+        return v;
+    const double mag = std::abs(v);
+    if (mag < 2.0)
+        return 0.0;
+    // Signal-scaled TPDF dither before 8-bit (256-step) quantization preserves quiet tails
+    // below -42 dBFS with authentic 8-bit crunch and zero stuck limit cycles.
+    const double ditherScale = std::min(1.0, mag / 512.0) * 128.0;
+    const double q = std::round((v + nextTpdfUnit(tankDitherRng) * ditherScale) / 256.0) * 256.0;
+    return juce::jlimit(-32768.0, 32767.0, q);
 }
 
 // =============================================================================
@@ -1219,6 +1254,7 @@ double PluginProcessor::quantizeBufSample(double v, int bitMode) const noexcept
 void PluginProcessor::stepReverbTick(double inL, double inR,
                                      int presetIdx, int clockMode, int bitMode,
                                      double sizeScale, double decayMacro, double xfeed, double skew,
+                                     double modDepth, double modRateHz,
                                      double revRate,
                                      double dApf1F, double dApf2F,
                                      const std::array<double, 4>& combMs,
@@ -1234,27 +1270,50 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const int safePreset = juce::jlimit(0, static_cast<int>(psxspu::kReverbPresets.size()) - 1, presetIdx);
     const auto& preset = psxspu::kReverbPresets[static_cast<size_t>(safePreset)];
     const double totalScale = sizeScale * (revRate / kRevRateBase);
-    const bool exactHwMode = (clockMode == 0 && std::abs(sizeScale - 1.0) < 1e-6 && std::abs(skew) < 1e-6);
+    const bool modActive = modDepth > 1e-4;
+    const bool exactHwMode = (clockMode == 0 && std::abs(sizeScale - 1.0) < 1e-6 && std::abs(skew) < 1e-6 && !modActive);
+    const bool freezeActive = smFreezeBlend > 0.99;
 
-    // Constant-size symmetric stereo skew: +/-100% yields a clean 2:1 L/R delay ratio
-    // without changing perceived room size or colliding delay lines.
+    // Quadrature tank LFO modulation (replaces old post-tank 7ms flanger)
+    double modTapL = 0.0;
+    double modTapR = 0.0;
+    if (modActive)
+    {
+        tankModPhase += modRateHz / std::max(1000.0, revRate);
+        if (tankModPhase >= 1.0) tankModPhase -= std::floor(tankModPhase);
+        const double ang = tankModPhase * kTwoPi;
+        const double swing = juce::jlimit(0.0, 1.0, modDepth) * 0.0022 * revRate;
+        modTapL = std::sin(ang) * swing;
+        modTapR = std::cos(ang) * swing;
+    }
+
+    // Constant-size symmetric stereo skew: +/-100% yields a clean 2:1 L/R delay ratio.
     const double clampedSkew = juce::jlimit(-1.0, 1.0, skew);
-    const double factorL = exactHwMode ? 1.0 : std::exp2(-clampedSkew * 0.5);
-    const double factorR = exactHwMode ? 1.0 : std::exp2(clampedSkew * 0.5);
+    const double factorL = (exactHwMode && !modActive) ? 1.0 : std::exp2(-clampedSkew * 0.5);
+    const double factorR = (exactHwMode && !modActive) ? 1.0 : std::exp2(clampedSkew * 0.5);
 
     const size_t combCap = combBuf[0].size();
     auto readLane = [&](size_t lane, double delaySamples, double minDelay) noexcept -> double
     {
         const auto& buf = combBuf[lane];
-        const double d = juce::jlimit(minDelay, static_cast<double>(combCap - 2), delaySamples);
+        const double maxD = static_cast<double>(combCap - 3);
+        const double d = juce::jlimit(minDelay, maxD, delaySamples);
         const double nearest = std::round(d);
         if (exactHwMode && std::abs(d - nearest) < 1e-6)
             return buf[(combPos + combCap - static_cast<size_t>(nearest)) % combCap];
+        if (d < 1.0)
+        {
+            const size_t r0 = combPos;
+            const size_t r1 = (combPos + combCap - 1) % combCap;
+            return buf[r0] + (buf[r1] - buf[r0]) * d;
+        }
         const size_t i0 = static_cast<size_t>(std::floor(d));
         const double frac = d - static_cast<double>(i0);
-        const size_t r0 = (combPos + combCap - i0) % combCap;
-        const size_t r1 = (r0 + combCap - 1) % combCap;
-        return buf[r0] + (buf[r1] - buf[r0]) * frac;
+        const double xm1 = buf[(combPos + combCap - (i0 - 1)) % combCap];
+        const double x0  = buf[(combPos + combCap - i0) % combCap];
+        const double x1  = buf[(combPos + combCap - (i0 + 1)) % combCap];
+        const double x2  = buf[(combPos + combCap - (i0 + 2)) % combCap];
+        return catmullRom4(xm1, x0, x1, x2, frac);
     };
 
     constexpr double kInv32k = 1.0 / 32768.0;
@@ -1273,11 +1332,16 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         {
             vWALL *= juce::jlimit(0.0, 1.0, decayMacro);
         }
+        else if (std::abs(vols[7]) > 1e-5)
+        {
+            const double push = juce::jlimit(0.0, 1.0, decayMacro - 1.0);
+            const double baseSign = (vols[7] >= 0.0) ? 1.0 : -1.0;
+            vWALL = baseSign * std::min(0.94, std::abs(vWALL) + (0.94 - std::abs(vWALL)) * push);
+        }
         else
         {
             const double push = juce::jlimit(0.0, 1.0, decayMacro - 1.0);
-            const double baseSign = (vols[7] > 0.0) ? 1.0 : -1.0;
-            vWALL = baseSign * std::min(0.94, std::abs(vWALL) + (0.94 - std::abs(vWALL)) * push);
+            vWALL = -0.82 * push;
         }
     }
     const double wallLimit = (decayMacro > 1.01) ? 0.94 : 0.88;
@@ -1300,26 +1364,24 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     }
 
     const auto& r = preset.regs;
-    auto wallDelay = [&](uint16_t wrReg, uint16_t rdReg, double factor) noexcept -> double
+    auto wallDelay = [&](uint16_t wrReg, uint16_t rdReg, double factor, double modOff) noexcept -> double
     {
         if (wrReg <= rdReg) return 0.0;
         const double base = static_cast<double>(wrReg - rdReg) * 4.0;
-        return exactHwMode ? base : (base * totalScale * factor);
+        const double d = exactHwMode ? base : (base * totalScale * factor + modOff);
+        return std::max(1.0, d);
     };
 
-    const double lenLSame = wallDelay(r[psxspu::R_mLSAME], r[psxspu::R_dLSAME], factorL);
-    const double lenRSame = wallDelay(r[psxspu::R_mRSAME], r[psxspu::R_dRSAME], factorR);
-    const double lenLDiff = wallDelay(r[psxspu::R_mLDIFF], r[psxspu::R_dLDIFF], factorL);
-    const double lenRDiff = wallDelay(r[psxspu::R_mRDIFF], r[psxspu::R_dRDIFF], factorR);
+    const double lenLSame = wallDelay(r[psxspu::R_mLSAME], r[psxspu::R_dLSAME], factorL, modTapL);
+    const double lenRSame = wallDelay(r[psxspu::R_mRSAME], r[psxspu::R_dRSAME], factorR, modTapR);
+    const double lenLDiff = wallDelay(r[psxspu::R_mLDIFF], r[psxspu::R_dLDIFF], factorL, -modTapR);
+    const double lenRDiff = wallDelay(r[psxspu::R_mRDIFF], r[psxspu::R_dRDIFF], factorR, -modTapL);
 
     const double sameTailL = (lenLSame > 0.0) ? readLane(0, lenLSame, 1.0) : 0.0;
     const double sameTailR = (lenRSame > 0.0) ? readLane(1, lenRSame, 1.0) : 0.0;
     const double diffTailL = (lenLDiff > 0.0) ? readLane(2, lenLDiff, 1.0) : 0.0;
     const double diffTailR = (lenRDiff > 0.0) ? readLane(3, lenRDiff, 1.0) : 0.0;
 
-    // Energy-preserving stereo crossfeed inside the same-side wall loops:
-    // 0% = authentic PS1 parallel, 50% = equal L/R blend, 100% = full ping-pong.
-    // (Diff lanes already cross L<->R in the PS1 topology.)
     const double xf = juce::jlimit(0.0, 1.0, xfeed);
     const double fbSameL = sameTailL * (1.0 - xf) + sameTailR * xf;
     const double fbSameR = sameTailR * (1.0 - xf) + sameTailL * xf;
@@ -1327,18 +1389,34 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     const double lin = vLIN * clampSafe(inL, 64.0) * 32767.0;
     const double rin = vRIN * clampSafe(inR, 64.0) * 32767.0;
     const double writeGain = juce::jlimit(0.0, 1.0, 1.0 - smFreezeBlend);
+    const bool applyPosWallDcLeak = (!freezeActive && vWALL > 0.02);
+    const double laneDcCoef = std::pow(tankDcR, kRevRateBase / std::max(1000.0, revRate));
 
     auto updateWall = [&](size_t lane, double input, double fbTap, bool active) noexcept
     {
         if (!active)
         {
             combBuf[lane][combPos] = 0.0;
+            tankDcX1[lane] = 0.0;
+            tankDcY1[lane] = 0.0;
             return;
         }
         const double prev = readLane(lane, 1.0, 1.0);
-        const double driven = (input + fbTap * vWALL - prev) * vIIR + prev;
+        double driven = (input + fbTap * vWALL - prev) * vIIR + prev;
+        if (applyPosWallDcLeak)
+        {
+            const double dcOut = driven - tankDcX1[lane] + laneDcCoef * tankDcY1[lane];
+            tankDcX1[lane] = driven;
+            tankDcY1[lane] = sanitizeState(dcOut, 65536.0);
+            driven = tankDcY1[lane];
+        }
+        else
+        {
+            tankDcX1[lane] = 0.0;
+            tankDcY1[lane] = 0.0;
+        }
         const double next = fbTap + (driven - fbTap) * writeGain;
-        combBuf[lane][combPos] = quantizeBufSample(next, bitMode);
+        combBuf[lane][combPos] = quantizeTankLoop(next, bitMode, freezeActive);
     };
 
     updateWall(0, lin, fbSameL, lenLSame > 0.0);
@@ -1358,8 +1436,14 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
             sL = baseL;
             sR = baseR;
         }
-        dL = exactHwMode ? sL : (sL * totalScale * factorL);
-        dR = exactHwMode ? sR : (sR * totalScale * factorR);
+        if (sL <= 0.0)
+        {
+            dL = 0.0;
+            dR = 0.0;
+            return;
+        }
+        dL = exactHwMode ? sL : std::max(1.0, sL * totalScale * factorL + (k < 2 ? modTapL : -modTapL));
+        dR = exactHwMode ? sR : std::max(1.0, sR * totalScale * factorR + (k < 2 ? modTapR : -modTapR));
     };
 
     auto smoothstep = [](double t) noexcept -> double
@@ -1378,16 +1462,17 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         const size_t laneR = (k < 2) ? 1u : 3u;
         double dLA = 0.0, dRA = 0.0;
         combDelaySamples(k, combMs[k], dLA, dRA);
-        // Comb time = 0 ms means this comb is OFF (no zero-delay dry leak).
-        double tapL = dLA > 0.0 ? readLane(laneL, dLA, 0.0) : 0.0;
-        double tapR = dRA > 0.0 ? readLane(laneR, dRA, 0.0) : 0.0;
+        double tapL = dLA > 0.0 ? quantizeTankTap(readLane(laneL, dLA, 0.0), bitMode) : 0.0;
+        double tapR = dRA > 0.0 ? quantizeTankTap(readLane(laneR, dRA, 0.0), bitMode) : 0.0;
         if (combXfadeActive[k])
         {
             double dLB = 0.0, dRB = 0.0;
             combDelaySamples(k, tgtComb[k], dLB, dRB);
             const double xm = smoothstep(combXfadePos[k]);
-            tapL += ((dLB > 0.0 ? readLane(laneL, dLB, 0.0) : 0.0) - tapL) * xm;
-            tapR += ((dRB > 0.0 ? readLane(laneR, dRB, 0.0) : 0.0) - tapR) * xm;
+            const double tapLB = dLB > 0.0 ? quantizeTankTap(readLane(laneL, dLB, 0.0), bitMode) : 0.0;
+            const double tapRB = dRB > 0.0 ? quantizeTankTap(readLane(laneR, dRB, 0.0), bitMode) : 0.0;
+            tapL += (tapLB - tapL) * xm;
+            tapR += (tapRB - tapR) * xm;
         }
         lOut += vCombs[k] * tapL;
         rOut += vCombs[k] * tapR;
@@ -1397,26 +1482,26 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     {
         const auto& buf = apfBuf[lane];
         const size_t cap = buf.size();
-        const double d = juce::jlimit(1.0, static_cast<double>(cap - 2), delaySamples);
+        const double d = juce::jlimit(1.0, static_cast<double>(cap - 3), delaySamples);
         const double nearest = std::round(d);
         if (exactHwMode && std::abs(d - nearest) < 1e-6)
             return buf[(apfPos + cap - static_cast<size_t>(nearest)) % cap];
         const size_t i0 = static_cast<size_t>(std::floor(d));
         const double frac = d - static_cast<double>(i0);
-        const size_t r0 = (apfPos + cap - i0) % cap;
-        const size_t r1 = (r0 + cap - 1) % cap;
-        return buf[r0] + (buf[r1] - buf[r0]) * frac;
+        const double xm1 = buf[(apfPos + cap - (i0 - 1)) % cap];
+        const double x0  = buf[(apfPos + cap - i0) % cap];
+        const double x1  = buf[(apfPos + cap - (i0 + 1)) % cap];
+        const double x2  = buf[(apfPos + cap - (i0 + 2)) % cap];
+        return catmullRom4(xm1, x0, x1, x2, frac);
     };
 
-    // Click-free Schroeder allpass with soft-clipped feedback loop (via quantizeBufSample).
-    // g = 0 is a smooth pure delay (no snap); d < 1 sample crossfades smoothly to dry bypass.
     auto runApf = [&](size_t lane, double x, double g, double dA, double dB, double xmix) noexcept -> double
     {
         const bool hasA = dA >= 1.0;
         const bool hasB = (xmix > 1e-6) ? (dB >= 1.0) : hasA;
         if (!hasA && !hasB)
         {
-            apfBuf[lane][apfPos] = quantizeBufSample(x, bitMode);
+            apfBuf[lane][apfPos] = quantizeTankLoop(x, bitMode, freezeActive);
             return x;
         }
         const double dActiveA = hasA ? dA : dB;
@@ -1425,7 +1510,7 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
         const double delayed = (xmix <= 1e-6 || dActiveA == dActiveB)
             ? a
             : (a + (readApf(lane, dActiveB) - a) * xmix);
-        const double q = quantizeBufSample(x - g * delayed, bitMode);
+        const double q = quantizeTankLoop(x - g * delayed, bitMode, freezeActive);
         apfBuf[lane][apfPos] = q;
         const double apfOut = q * g + delayed;
         const double wet = (hasA ? (1.0 - xmix) : 0.0) + (hasB ? xmix : 0.0);
@@ -1445,9 +1530,8 @@ void PluginProcessor::stepReverbTick(double inL, double inR,
     lOut = runApf(2, lOut, vAPF2, dAPF2A, dAPF2B, apfMix2);
     rOut = runApf(3, rOut, vAPF2, dAPF2A, dAPF2B, apfMix2);
 
-    // Flat wet exit below -2 dBFS, smoothly bounded strictly inside (-1.0, +1.0).
-    outL = softClipKnee(lOut * vLOUT * kInv32k, 0.80, 1.0);
-    outR = softClipKnee(rOut * vROUT * kInv32k, 0.80, 1.0);
+    outL = softClipKnee(quantizeTankTap(lOut, bitMode) * vLOUT * kInv32k, 0.85, 1.15);
+    outR = softClipKnee(quantizeTankTap(rOut, bitMode) * vROUT * kInv32k, 0.85, 1.15);
 
     if (++combPos >= combCap) combPos = 0;
     if (++apfPos >= apfBuf[0].size()) apfPos = 0;
@@ -1491,6 +1575,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     const double sr = currentSampleRate;
     const double invN = 1.0 / static_cast<double>(numSamples);
+    const bool exact44k = std::abs(sr - kSpuRate) < 0.5;
 
     const int reqPreset = getActivePreset();
     const double tInL = dbToLinearGain(pInL->get());
@@ -1631,7 +1716,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     }
 
     const uint32_t modeHash = (static_cast<uint32_t>(reqClockMode) & 0x3u)
-                            | (reqGauss ? (1u << 7) : 0u)
                             | (reqPmonGlitch ? (1u << 9) : 0u);
     const bool presetChanged = (reqPreset != apPreset);
     const bool needTankClear = (reqClockMode != apClockMode) || presetChanged;
@@ -1647,11 +1731,23 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
     };
 
     apBitMode = reqBitMode;
+    apGauss = reqGauss;
 
     if (!modeInit || (clearState == 0 && modeFadeState == 0 && lastWetEnv < 1e-5))
     {
         if (modeInit && needTankClear)
+        {
             clearReverbBuffersNow();
+            smRegsVol = targetVols;
+            curDapf = { tDapf1, tDapf2 };
+            tgtDapf = { tDapf1, tDapf2 };
+            apfXfadePos = { 0.0, 0.0 };
+            apfXfadeActive = { false, false };
+            curComb = tCombMs;
+            tgtComb = tCombMs;
+            combXfadePos = { 0.0, 0.0, 0.0, 0.0 };
+            combXfadeActive = { false, false, false, false };
+        }
         applyRequestedModes();
         modeInit = true;
         modeFadeState = 0;
@@ -1665,6 +1761,16 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         modeFadeState = 1;
         modePhase = 0.0;
     }
+
+    const double tPitchRatio = vxPitchToRatio(vxPitchSt);
+    const double tPitchBlend = (std::abs(tPitchRatio - 1.0) >= 1e-4 || tPmonAmt >= 1e-4) ? 1.0 : 0.0;
+    const double tGaussBlend = reqGauss ? 1.0 : 0.0;
+    const double tFreezeBlend = reqFreeze ? 1.0 : 0.0;
+    const double tNoiseToRev = reqNToRev ? 1.0 : 0.0;
+    const double tMonoBlend = tMono;
+    const double tEnvBlend = envEnabled ? 1.0 : 0.0;
+    const double tLowCutBlend = lowCutOn ? 1.0 : 0.0;
+    const double tDampBlend = dampOn ? 1.0 : 0.0;
 
     if (!smoothInit)
     {
@@ -1696,36 +1802,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smWidth = tWidth;
         smDiffusion = tDiffusion;
         smModDepth = tModDepth;
-        smMonoBlend = tMono;
-        smEnvBlend = envEnabled ? 1.0 : 0.0;
-        smLowCutBlend = lowCutOn ? 1.0 : 0.0;
-        smDampBlend = dampOn ? 1.0 : 0.0;
-        smPitchRatio = vxPitchToRatio(vxPitchSt);
-        smFreezeBlend = reqFreeze ? 1.0 : 0.0;
-        smNoiseToRev = reqNToRev ? 1.0 : 0.0;
+        smMonoBlend = tMonoBlend;
+        smEnvBlend = tEnvBlend;
+        smLowCutBlend = tLowCutBlend;
+        smDampBlend = tDampBlend;
+        smPitchRatio = tPitchRatio;
+        smPitchBlend = tPitchBlend;
+        smGaussBlend = tGaussBlend;
+        smFreezeBlend = tFreezeBlend;
+        smNoiseToRev = tNoiseToRev;
         smSweepDepth = sweepDepth;
         smRegsVol = targetVols;
         smoothInit = true;
     }
-
-    const double tPitchRatio = vxPitchToRatio(vxPitchSt);
-    const double tFreezeBlend = reqFreeze ? 1.0 : 0.0;
-    const double tNoiseToRev = reqNToRev ? 1.0 : 0.0;
-    const double tMonoBlend = tMono;
-    const double tEnvBlend = envEnabled ? 1.0 : 0.0;
-    const double tLowCutBlend = lowCutOn ? 1.0 : 0.0;
-    const double tDampBlend = dampOn ? 1.0 : 0.0;
-
-    const double dDry = (tDryLevel - smDryLevel) * invN;
-    const double dWet = (tWetLevel - smWetLevel) * invN;
-    const double dGain = (tOutGain - smOutGain) * invN;
-    const double dAdpcm = (tAdpcmAmt - smAdpcmAmt) * invN;
-    const double dNoise = (tNoiseMix - smNoiseMix) * invN;
-    const double dPmon = (tPmonAmt - smPmonAmt) * invN;
-    const double dPd = (tPreDelayMs - smPreDelayMs) * invN;
-    const double dWidth = (tWidth - smWidth) * invN;
-    const double dDiff = (tDiffusion - smDiffusion) * invN;
-    const double dMod = (tModDepth - smModDepth) * invN;
 
     const bool stereo = numOut >= 2;
     T* outDataL = mainOutput.getWritePointer(0);
@@ -1735,7 +1824,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     const double spuInc = kSpuRate / sr;
     const double invSr = 1.0 / sr;
-    const double grainLen = juce::jlimit(256.0, 2800.0, 0.045 * sr);
+    const double maxPitchGrain = pitchBuf[0].empty() ? 1984.0 : static_cast<double>(pitchBuf[0].size() - 16);
+    const double grainLen = juce::jlimit(256.0, maxPitchGrain, 0.045 * sr);
 
     double blockMaxGrDb = 0.0;
     bool blockSafetyGuardHit = false;
@@ -1829,11 +1919,10 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         }
 
         const int clockMode = apClockMode;
-        const size_t ci = static_cast<size_t>(juce::jlimit(0, 2, clockMode));
         const double revRate = (clockMode == 0) ? 22050.0 : (clockMode == 1) ? 11025.0 : sr;
         const double revInc = revRate * invSr;
-        const double aaCoef = aaCoefs[ci];
 
+        // Buffer-size-invariant exponential smoothing
         smInL += (tInL - smInL) * regCoef;
         if (std::abs(tInL - smInL) < 1e-5) smInL = tInL;
         smInR += (tInR - smInR) * regCoef;
@@ -1844,13 +1933,27 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         if (std::abs(tOutR - smOutR) < 1e-5) smOutR = tOutR;
         smAdpcmClamp += (tAdpcmClamp - smAdpcmClamp) * blendCoef;
         if (std::abs(tAdpcmClamp - smAdpcmClamp) < 1e-5) smAdpcmClamp = tAdpcmClamp;
-        smDryLevel += dDry;
-        smWetLevel += dWet;
-        smOutGain += dGain;
-        smAdpcmAmt += dAdpcm;
-        smNoiseMix += dNoise;
-        smPmonAmt += dPmon;
-        smPreDelayMs += dPd;
+        smDryLevel += (tDryLevel - smDryLevel) * blendCoef;
+        if (std::abs(tDryLevel - smDryLevel) < 1e-5) smDryLevel = tDryLevel;
+        smWetLevel += (tWetLevel - smWetLevel) * blendCoef;
+        if (std::abs(tWetLevel - smWetLevel) < 1e-5) smWetLevel = tWetLevel;
+        smOutGain += (tOutGain - smOutGain) * blendCoef;
+        if (std::abs(tOutGain - smOutGain) < 1e-5) smOutGain = tOutGain;
+        smAdpcmAmt += (tAdpcmAmt - smAdpcmAmt) * blendCoef;
+        if (std::abs(tAdpcmAmt - smAdpcmAmt) < 1e-5) smAdpcmAmt = tAdpcmAmt;
+        smNoiseMix += (tNoiseMix - smNoiseMix) * blendCoef;
+        if (std::abs(tNoiseMix - smNoiseMix) < 1e-5) smNoiseMix = tNoiseMix;
+        smPmonAmt += (tPmonAmt - smPmonAmt) * blendCoef;
+        if (std::abs(tPmonAmt - smPmonAmt) < 1e-5) smPmonAmt = tPmonAmt;
+        smPreDelayMs += (tPreDelayMs - smPreDelayMs) * regCoef;
+        if (std::abs(tPreDelayMs - smPreDelayMs) < 1e-4) smPreDelayMs = tPreDelayMs;
+        smWidth += (tWidth - smWidth) * blendCoef;
+        if (std::abs(tWidth - smWidth) < 1e-5) smWidth = tWidth;
+        smDiffusion += (tDiffusion - smDiffusion) * blendCoef;
+        if (std::abs(tDiffusion - smDiffusion) < 1e-5) smDiffusion = tDiffusion;
+        smModDepth += (tModDepth - smModDepth) * blendCoef;
+        if (std::abs(tModDepth - smModDepth) < 1e-5) smModDepth = tModDepth;
+
         if (clearState != 1 && modeFadeState != 1)
         {
             smSizeScale += juce::jlimit(-maxSizeStep, maxSizeStep, (sizeScale - smSizeScale) * sizeCoef);
@@ -1914,13 +2017,22 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 }
             }
         }
-        smWidth += dWidth;
-        smDiffusion += dDiff;
-        smModDepth += dMod;
         smMonoBlend += (tMonoBlend - smMonoBlend) * blendCoef;
         smEnvBlend += (tEnvBlend - smEnvBlend) * blendCoef;
         smLowCutBlend += (tLowCutBlend - smLowCutBlend) * blendCoef;
+        if (smLowCutBlend <= 1e-5 && !lowCutOn)
+        {
+            smLowCutBlend = 0.0;
+            lowCutL.reset();
+            lowCutR.reset();
+        }
         smDampBlend += (tDampBlend - smDampBlend) * blendCoef;
+        if (smDampBlend <= 1e-5 && !dampOn)
+        {
+            smDampBlend = 0.0;
+            dampL.reset();
+            dampR.reset();
+        }
         smFreezeBlend += (tFreezeBlend - smFreezeBlend) * freezeCoef;
         if (std::abs(tFreezeBlend - smFreezeBlend) < 1e-4) smFreezeBlend = tFreezeBlend;
         smNoiseToRev += (tNoiseToRev - smNoiseToRev) * blendCoef;
@@ -1928,11 +2040,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         smSweepDepth += (sweepDepth - smSweepDepth) * blendCoef;
         smPitchRatio += (tPitchRatio - smPitchRatio) * pitchCoef;
         if (std::abs(tPitchRatio - smPitchRatio) < 1e-4) smPitchRatio = tPitchRatio;
+        smPitchBlend += (tPitchBlend - smPitchBlend) * blendCoef;
+        if (smPitchBlend <= 1e-5 && tPitchBlend <= 0.0)
+        {
+            smPitchBlend = 0.0;
+            grainPhase = { 0.0, 0.0 };
+        }
+        smGaussBlend += (tGaussBlend - smGaussBlend) * blendCoef;
+        if (std::abs(tGaussBlend - smGaussBlend) < 1e-5) smGaussBlend = tGaussBlend;
 
         const double rawInL = inDataL ? clampSafe(static_cast<double>(inDataL[n]), 64.0) : 0.0;
         const double rawInR = inDataR ? clampSafe(static_cast<double>(inDataR[n]), 64.0) : rawInL;
-        double inL = rawInL * smInL;
-        double inR = rawInR * smInR;
+        const double inL = rawInL * smInL;
+        const double inR = rawInR * smInR;
 
         const double absIn = std::max(std::abs(inL), std::abs(inR));
         followEnv += (absIn - followEnv) * (absIn > followEnv ? followAtk : followRel);
@@ -1941,25 +2061,54 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         const bool isTransient = (envRetrigCool <= 0) && (absIn > 0.045) && (absIn > envSlowEnv * 1.65);
         envSlowEnv += (absIn - envSlowEnv) * (absIn > envSlowEnv ? slowAtk : slowRel);
         if (envRetrigCool > 0) --envRetrigCool;
-        bool pendingRetrig = false;
         if (isTransient)
         {
-            pendingRetrig = true;
+            envPendingRetrig = true;
             envRetrigCool = retrigCoolSamples;
         }
 
         // Parallel routing: dry is the clean input (input trim only). Every
         // effect below lives on the wet chain: ADPCM -> pitch -> LFSR noise ->
         // reverb -> env & sweep, summed back at DRY/WET levels.
-        double dryL = inL;
-        double dryR = inR;
+        const double dryL = inL;
+        const double dryR = inR;
         double wetL = inL;
         double wetR = inR;
 
-        if (smAdpcmAmt > 1e-5)
+        const bool adpcmActive = (smAdpcmAmt > 1e-5);
+        spuPhase += spuInc;
+        double envGain = envEnabled ? spuEnv.level : 1.0;
+        while (spuPhase >= 1.0)
         {
-            wetL = stepAdpcm(adpcm[0], wetL, smAdpcmAmt, adpcmShiftSel);
-            wetR = stepAdpcm(adpcm[1], wetR, smAdpcmAmt, adpcmShiftSel);
+            spuPhase -= 1.0;
+            lastNoise = stepNoise44k(nShift, nStep);
+            if (adpcmActive)
+            {
+                adpcm[0].prevWet = adpcm[0].curWet;
+                adpcm[1].prevWet = adpcm[1].curWet;
+                adpcm[0].curWet = stepAdpcm44k(adpcm[0], wetL, adpcmShiftSel);
+                adpcm[1].curWet = stepAdpcm44k(adpcm[1], wetR, adpcmShiftSel);
+            }
+            if (envEnabled)
+            {
+                const bool trig = envHoldOn || (envTrigEnv > 0.015);
+                const bool doRetrig = !envHoldOn && envPendingRetrig;
+                envPendingRetrig = false;
+                envGain = spuEnv.step44k(trig, doRetrig, envExpMode, envCoeffs);
+            }
+        }
+
+        if (adpcmActive)
+        {
+            const double adpcmOutL = exact44k ? adpcm[0].curWet : (adpcm[0].prevWet + (adpcm[0].curWet - adpcm[0].prevWet) * spuPhase);
+            const double adpcmOutR = exact44k ? adpcm[1].curWet : (adpcm[1].prevWet + (adpcm[1].curWet - adpcm[1].prevWet) * spuPhase);
+            wetL += (adpcmOutL - wetL) * juce::jlimit(0.0, 1.0, smAdpcmAmt);
+            wetR += (adpcmOutR - wetR) * juce::jlimit(0.0, 1.0, smAdpcmAmt);
+        }
+        else
+        {
+            adpcm[0].reset();
+            adpcm[1].reset();
         }
 
         const bool clampActive = (smAdpcmClamp > 1e-4);
@@ -1986,37 +2135,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             adpcmLimiter.releaseOnly(wetL, wetR, limRelCoef);
         }
 
-        spuPhase += spuInc;
-        double envGain = envEnabled ? spuEnv.level : 1.0;
-        while (spuPhase >= 1.0)
-        {
-            spuPhase -= 1.0;
-            lastNoise = stepNoise44k(nShift, nStep);
-            if (envEnabled)
-            {
-                const bool trig = envHoldOn || (envTrigEnv > 0.015);
-                const bool doRetrig = !envHoldOn && pendingRetrig;
-                pendingRetrig = false;
-                envGain = spuEnv.step44k(trig, doRetrig, envExpMode, envCoeffs);
-            }
-        }
-
         if (!pitchBuf[0].empty())
         {
             const size_t pCap = pitchBuf[0].size();
             pitchBuf[0][pitchWritePos] = wetL;
             pitchBuf[1][pitchWritePos] = wetR;
 
-            const bool gaussEnabled = apGauss;
-            const bool unityPitch = (std::abs(smPitchRatio - 1.0) < 1e-4) && (smPmonAmt < 1e-4);
-
-            auto readPitchSample = [&](size_t ch, double delaySamp) noexcept -> double
+            auto readPitchSample = [&](size_t ch, double delaySamp, bool useGauss) noexcept -> double
             {
                 const auto& buf = pitchBuf[ch];
                 const double d = juce::jlimit(3.0, static_cast<double>(pCap - 4), delaySamp);
                 const size_t i0 = static_cast<size_t>(std::floor(d));
                 const double frac = d - static_cast<double>(i0);
-                if (gaussEnabled)
+                if (useGauss)
                 {
                     const size_t gi = static_cast<size_t>(juce::jlimit(0, 255, static_cast<int>(frac * 256.0)));
                     const double s0 = buf[(pitchWritePos + pCap - (i0 + 2)) % pCap];
@@ -2033,15 +2164,18 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 return s0 + (s1 - s0) * frac;
             };
 
-            if (unityPitch)
+            const bool useGauss = smGaussBlend > 0.5;
+            double unityL = wetL;
+            double unityR = wetR;
+            if (smGaussBlend > 1e-5)
             {
-                if (gaussEnabled)
-                {
-                    wetL = readPitchSample(0, 4.5);
-                    wetR = readPitchSample(1, 4.5);
-                }
+                const double gL = readPitchSample(0, 4.5, true);
+                const double gR = readPitchSample(1, 4.5, true);
+                unityL += (gL - unityL) * smGaussBlend;
+                unityR += (gR - unityR) * smGaussBlend;
             }
-            else
+
+            if (smPitchBlend > 1e-5)
             {
                 const double normFloor = std::max(0.08, pmonEnv);
                 double modL = juce::jlimit(-1.0, 1.0, wetR / normFloor);
@@ -2053,22 +2187,45 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 }
                 if (apPmonGlitch)
                 {
-                    modL = static_cast<double>(static_cast<int16_t>(static_cast<int32_t>(std::llround(modL * 32767.0 * 2.4)))) * kInv32k;
-                    modR = static_cast<double>(static_cast<int16_t>(static_cast<int32_t>(std::llround(modR * 32767.0 * 2.4)))) * kInv32k;
+                    auto wrap16 = [](double v) noexcept -> double
+                    {
+                        const int32_t raw = static_cast<int32_t>(std::llround(v * 32767.0 * 2.4));
+                        const int32_t wrapped = ((raw + 32768) & 0xFFFF) - 32768;
+                        return static_cast<double>(wrapped) * kInv32k;
+                    };
+                    modL = wrap16(modL);
+                    modR = wrap16(modR);
                 }
-                const double instRatio = juce::jlimit(0.20, 4.0, smPitchRatio * (1.0 + 0.5 * (modL + modR) * smPmonAmt * 0.70));
-                grainPhase += (1.0 - instRatio) / grainLen;
-                while (grainPhase >= 1.0) grainPhase -= 1.0;
-                while (grainPhase < 0.0)  grainPhase += 1.0;
 
-                const double p0 = grainPhase;
-                const double p1 = (p0 >= 0.5) ? (p0 - 0.5) : (p0 + 0.5);
-                const double w0 = 0.5 * (1.0 - std::cos(kTwoPi * p0));
-                const double w1 = 1.0 - w0;
-                const double d0 = 4.0 + p0 * grainLen;
-                const double d1 = 4.0 + p1 * grainLen;
-                wetL = readPitchSample(0, d0) * w0 + readPitchSample(0, d1) * w1;
-                wetR = readPitchSample(1, d0) * w0 + readPitchSample(1, d1) * w1;
+                // Independent stereo cross-coupled PMON prevents out-of-phase cancellation
+                const double instRatioL = juce::jlimit(0.20, 4.0, smPitchRatio * (1.0 + modL * smPmonAmt * 0.70));
+                const double instRatioR = juce::jlimit(0.20, 4.0, smPitchRatio * (1.0 + modR * smPmonAmt * 0.70));
+
+                auto stepGrain = [&](size_t ch, double instRatio) noexcept -> double
+                {
+                    double gp = grainPhase[ch] + (1.0 - instRatio) / grainLen;
+                    while (gp >= 1.0) gp -= 1.0;
+                    while (gp < 0.0)  gp += 1.0;
+                    grainPhase[ch] = gp;
+
+                    const double p0 = gp;
+                    const double p1 = (p0 >= 0.5) ? (p0 - 0.5) : (p0 + 0.5);
+                    const double w0 = 0.5 * (1.0 - std::cos(kTwoPi * p0));
+                    const double w1 = 1.0 - w0;
+                    const double d0 = 4.0 + p0 * grainLen;
+                    const double d1 = 4.0 + p1 * grainLen;
+                    return readPitchSample(ch, d0, useGauss) * w0 + readPitchSample(ch, d1, useGauss) * w1;
+                };
+
+                const double pL = stepGrain(0, instRatioL);
+                const double pR = stepGrain(1, instRatioR);
+                wetL = unityL + (pL - unityL) * smPitchBlend;
+                wetR = unityR + (pR - unityR) * smPitchBlend;
+            }
+            else
+            {
+                wetL = unityL;
+                wetR = unityR;
             }
 
             if (++pitchWritePos >= pCap) pitchWritePos = 0;
@@ -2116,22 +2273,25 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         {
             stepReverbTick(revFeedL, revFeedR, apPreset, clockMode, apBitMode,
                            smSizeScale, smDecayMacro, smXfeed, smSkew,
+                           smModDepth, modRateHz,
                            revRate,
                            curDapf[0], curDapf[1], curComb,
                            smRegsVol, wetL, wetR);
         }
         else
         {
-            aaLpL = sanitizeState(aaLpL + (revFeedL - aaLpL) * aaCoef, 2000.0);
-            aaLpR = sanitizeState(aaLpR + (revFeedR - aaLpR) * aaCoef, 2000.0);
+            // 2-pole Butterworth anti-aliasing filter before downsampling to 22.05 / 11.025 kHz
+            const double aaL = (clockMode == 0) ? aaFilter22L.process(revFeedL) : aaFilter11L.process(revFeedL);
+            const double aaR = (clockMode == 0) ? aaFilter22R.process(revFeedR) : aaFilter11R.process(revFeedR);
             revPhase += revInc;
             while (revPhase >= 1.0)
             {
                 revPhase -= 1.0;
                 revPrevOutL = revCurOutL;
                 revPrevOutR = revCurOutR;
-                stepReverbTick(aaLpL, aaLpR, apPreset, clockMode, apBitMode,
+                stepReverbTick(aaL, aaR, apPreset, clockMode, apBitMode,
                                smSizeScale, smDecayMacro, smXfeed, smSkew,
+                               smModDepth, modRateHz,
                                revRate,
                                curDapf[0], curDapf[1], curComb,
                                smRegsVol, revCurOutL, revCurOutR);
@@ -2152,10 +2312,14 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         const double absWet = std::max(std::abs(wetL), std::abs(wetR));
         lastWetEnv = absWet > lastWetEnv ? absWet : (lastWetEnv * wetEnvRel);
 
+        // Phase-coherent Schroeder allpass diffusion:
+        // 0..5% gently crossfades into g=0 delay; 5%..100% stays 100% allpass-wet while
+        // sweeping feedback g = 0..0.72 so magnitude stays flat with zero comb notches.
         if (smDiffusion > 1e-4)
         {
             const double diffAmt = juce::jlimit(0.0, 1.0, smDiffusion);
-            const double apfG = 0.50 + 0.22 * diffAmt;
+            const double apfG = (diffAmt > 0.05) ? (0.72 * (diffAmt - 0.05) / 0.95) : 0.0;
+            const double mix = (diffAmt < 0.05) ? (diffAmt / 0.05) : 1.0;
             double dL = wetL;
             double dR = wetR;
             for (size_t i = 0; i < 4; ++i)
@@ -2163,35 +2327,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
                 dL = diffL[i].process(dL, apfG);
                 dR = diffR[i].process(dR, apfG);
             }
-            wetL += (dL - wetL) * diffAmt;
-            wetR += (dR - wetR) * diffAmt;
-        }
-
-        if (!modBufL.empty() && smModDepth > 1e-4)
-        {
-            const size_t mLen = modBufL.size();
-            modBufL[modPos] = wetL;
-            modBufR[modPos] = wetR;
-            modPhase += modRateHz * invSr;
-            if (modPhase >= 1.0) modPhase -= std::floor(modPhase);
-            const double ang = modPhase * kTwoPi;
-            const double center = 0.007 * sr;
-            const double swing = smModDepth * 0.004 * sr;
-
-            auto readMod = [&](const std::vector<double>& buf, double delaySamp) noexcept -> double
-            {
-                const double d = juce::jlimit(1.0, static_cast<double>(mLen - 2), delaySamp);
-                const size_t i0 = static_cast<size_t>(d);
-                const double frac = d - static_cast<double>(i0);
-                const size_t r0 = (modPos + mLen - i0) % mLen;
-                const size_t r1 = (r0 + mLen - 1) % mLen;
-                return buf[r0] + (buf[r1] - buf[r0]) * frac;
-            };
-
-            const double blend = std::min(1.0, smModDepth * 1.35);
-            wetL += (readMod(modBufL, center + std::sin(ang) * swing) - wetL) * blend;
-            wetR += (readMod(modBufR, center + std::cos(ang) * swing) - wetR) * blend;
-            if (++modPos >= mLen) modPos = 0;
+            wetL += (dL - wetL) * mix;
+            wetR += (dR - wetR) * mix;
         }
 
         if (smLowCutBlend > 1e-4)
@@ -2212,9 +2349,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             wetR = mid - side;
         }
 
-        // LFSR noise with TO REV off joins the wet output here (after the
-        // reverb, before env & sweep); with TO REV on it already went through
-        // the reverb above via revFeed.
         wetL += noiseDirect;
         wetR += noiseDirect;
 
@@ -2232,18 +2366,20 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
             const double lfo = std::sin(kTwoPi * sweepPhase);
             if (smSweepDepth > 0.0)
             {
+                // Equal-power stereo auto-pan
                 const double depth = juce::jlimit(0.0, 1.0, smSweepDepth);
                 const double pan = 0.5 + 0.5 * depth * lfo;
                 const double gL = std::cos(pan * (kPi * 0.5)) * 1.41421356237;
                 const double gR = std::sin(pan * (kPi * 0.5)) * 1.41421356237;
-                wetL *= 1.0 + (gL - 1.0) * depth;
-                wetR *= 1.0 + (gR - 1.0) * depth;
+                wetL *= gL;
+                wetR *= gR;
             }
             else
             {
+                // Balanced quadrature stereo tremolo (no polarity inversion)
                 const double depth = juce::jlimit(0.0, 1.0, -smSweepDepth);
-                wetL *= 1.0 - 0.35 * depth * (0.5 - 0.5 * lfo);
-                wetR *= 1.0 - depth * (1.0 - lfo);
+                wetL *= 1.0 - depth * (0.5 + 0.5 * lfo);
+                wetR *= 1.0 - depth * (0.5 - 0.5 * lfo);
             }
         }
 
@@ -2265,8 +2401,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         outL = sanitize(outL);
         outR = sanitize(outR);
 
-        // No master limiter here. The mandatory output safety guard below is
-        // the only output-stage hard clamp.
         outL += ditherOffset<T>(fpdL);
         outR += ditherOffset<T>(fpdR);
 
@@ -2274,9 +2408,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         if (safetyGuardHit) blockSafetyGuardHit = true;
 
         // Mandatory Output Safety Guard (AGENTS.md §7): final per-sample hard
-        // clamp to [-2.0, 2.0] (+6 dBFS) at the very end of processBlock(),
-        // after any DSP saturation/limiting and dither. It only catches a math
-        // blowup before it can blast the DAW master bus.
+        // clamp to [-2.0, 2.0] (+6 dBFS) at the very end of processBlock().
         outL = clampSafe(outL, kSafetyCeilingLin);
         outR = clampSafe(outR, kSafetyCeilingLin);
 
@@ -2295,11 +2427,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     const double blockDt = static_cast<double>(numSamples) * invSr;
     const double blockRms = std::sqrt(blockSumSq * invN);
-    // IEC 60268-17 VU ballistics (99% step response in 300 ms -> tau = 0.3 / ln(100))
-    // calibrated to standard digital mixing reference 0 VU = -18 dBFS RMS.
-    // HardwareLookAndFeel::drawVUMeter puts 0 VU at needle = 10^(-3/20) = 0.707946,
-    // so 10^((18 - 3) / 20) = 5.623413 maps -18 dBFS RMS directly onto the 0 VU mark.
-    // Above 0 VU a soft exponential knee prevents hard pinning at +3 VU (matching XenoKoi).
     constexpr double kVuZero = 0.7079457843841379;       // 10^(-3/20)
     constexpr double kVuScale = 5.623413251903491;       // 10^((18 - 3)/20)
     constexpr double kVuTauSec = 0.300 / 4.605170185988; // 99% in 300 ms
@@ -2497,11 +2624,6 @@ public:
         for (int i = 0; i < 9; ++i)
             knob(shaping[i].p, shaping[i].label, 26 + i * 112, 560, 106, 94, shaping[i].style);
 
-        // Use one uniform vertical mouse-drag throw across every rotary knob (250 px,
-        // matching JUCE's built-in Slider default; BasePluginEditor defaults to 130 px).
-        // Perceptual feel comes from each parameter's mathematical curve (true log Hz/ms/ratio,
-        // console dB taper, semitones), not inconsistent per-knob mouse friction.
-        // Visual knob sizes on screen are unchanged.
         for (int i = 0; i < PluginProcessor::numParams; ++i)
             if (auto* p = proc.allParams[i])
                 setControlDragSensitivity(*p, kStandardKnobDragPx);

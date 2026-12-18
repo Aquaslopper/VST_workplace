@@ -98,9 +98,11 @@ private:
 
     static constexpr double kSpuRate = 44100.0;
     static constexpr double kRevRateBase = 22050.0;
-    static constexpr size_t kMaxCombBufLen = 262144;
-    static constexpr size_t kMaxApfBufLen = 131072;
-    static constexpr size_t kPitchBufLen = 8192;
+    static constexpr size_t kMinCombBufLen = 262144;
+    static constexpr size_t kMaxCombBufLen = 1048576;
+    static constexpr size_t kMinApfBufLen = 131072;
+    static constexpr size_t kMaxApfBufLen = 524288;
+    static constexpr size_t kMinPitchBufLen = 8192;
 
     enum class EnvStage { Idle, Attack, Decay, Sustain, Release };
 
@@ -115,13 +117,11 @@ private:
         int32_t encS1 = 0;
         int32_t encS2 = 0;
         double peakRes = 0.0;
-        double peakAmp = 2048.0;
+        double smoothEnv = 2048.0;
         double blockPeakAmp = 0.0;
-        int cachedShiftSel = -1;
-        int cachedAutoShift = -1;
-        double cachedPeakAmp = -1.0;
-        double cachedScale = 256.0;
         double blockScaleFloor = 0.0;
+        double prevWet = 0.0;
+        double curWet = 0.0;
 
         void reset() noexcept
         {
@@ -131,13 +131,11 @@ private:
             autoFilter = 0;
             s1 = s2 = encS1 = encS2 = 0;
             peakRes = 0.0;
-            peakAmp = 2048.0;
+            smoothEnv = 2048.0;
             blockPeakAmp = 0.0;
-            cachedShiftSel = -1;
-            cachedAutoShift = -1;
-            cachedPeakAmp = -1.0;
-            cachedScale = 256.0;
             blockScaleFloor = 0.0;
+            prevWet = 0.0;
+            curWet = 0.0;
         }
     };
 
@@ -223,18 +221,20 @@ private:
     template <typename T>
     void render(juce::AudioBuffer<T>& buffer);
 
-    double stepAdpcm(AdpcmChannel& ch, double inSample, double amt, int shiftSel) noexcept;
+    double stepAdpcm44k(AdpcmChannel& ch, double inSample, int shiftSel) noexcept;
     double stepNoise44k(int shift, int stepVal) noexcept;
     void stepReverbTick(double inL, double inR,
                         int presetIdx, int clockMode, int bitMode,
                         double sizeScale, double decayMacro, double xfeed, double skew,
+                        double modDepth, double modRateHz,
                         double revRate,
                         double dApf1F, double dApf2F,
                         const std::array<double, 4>& combMs,
                         const std::array<double, 12>& vols,
                         double& outL, double& outR) noexcept;
     void clearReverbBuffersNow() noexcept;
-    double quantizeBufSample(double v, int bitMode) const noexcept;
+    double quantizeTankLoop(double v, int bitMode, bool freezeActive) const noexcept;
+    double quantizeTankTap(double v, int bitMode) noexcept;
     void updateSampleRateCoeffs() noexcept;
     void resetDspState() noexcept;
 
@@ -302,7 +302,6 @@ private:
 
     // Sample-rate & precomputed coefficients
     double currentSampleRate = 44100.0;
-    std::array<double, 3> aaCoefs {};
     double regCoef = 0.0;
     double apfCoef = 0.0;
     double sizeCoef = 0.0;
@@ -317,6 +316,7 @@ private:
     int limHoldSamples = 1;
     double limRelCoef = 0.999;
     double dcR = 0.998;
+    double tankDcR = 0.9993;
     double wetEnvRel = 0.9995;
     double followAtk = 0.0;
     double followRel = 0.0;
@@ -337,9 +337,13 @@ private:
     double revPhase = 0.0;
     double revPrevOutL = 0.0, revPrevOutR = 0.0;
     double revCurOutL = 0.0, revCurOutR = 0.0;
-    double aaLpL = 0.0, aaLpR = 0.0;
+    Biquad aaFilter22L, aaFilter22R;
+    Biquad aaFilter11L, aaFilter11R;
     double dcX1L = 0.0, dcY1L = 0.0;
     double dcX1R = 0.0, dcY1R = 0.0;
+    std::array<double, 4> tankDcX1 {};
+    std::array<double, 4> tankDcY1 {};
+    double tankModPhase = 0.0;
 
     double spuPhase = 0.0;
     int32_t noiseTimer = 0;
@@ -349,6 +353,7 @@ private:
     double envTrigEnv = 0.0;
     double envSlowEnv = 0.0;
     int envRetrigCool = 0;
+    bool envPendingRetrig = false;
     double sweepPhase = 0.0;
 
     std::array<AdpcmChannel, 2> adpcm {};
@@ -357,15 +362,14 @@ private:
     std::vector<double> preDelayBufL, preDelayBufR;
     size_t preDelayPos = 0;
     std::array<AllpassLine, 4> diffL {}, diffR {};
-    std::vector<double> modBufL, modBufR;
-    size_t modPos = 0;
-    double modPhase = 0.0;
     Biquad lowCutL, lowCutR, dampL, dampR;
 
     std::array<std::vector<double>, 2> pitchBuf;
     size_t pitchWritePos = 0;
-    double grainPhase = 0.0;
+    std::array<double, 2> grainPhase { 0.0, 0.0 };
     double smPitchRatio = 1.0;
+    double smPitchBlend = 0.0;
+    double smGaussBlend = 1.0;
     double pmonEnv = 0.0;
 
     // Smoothing & click-free transition state
@@ -438,6 +442,7 @@ private:
 
     uint32_t fpdL = 0x783ad71bu;
     uint32_t fpdR = 0xb67026d3u;
+    uint32_t tankDitherRng = 0x4f1bbcdcu;
 
     std::atomic<bool> clearRevRequest { false };
     std::atomic<bool> clearManualHold { false };
