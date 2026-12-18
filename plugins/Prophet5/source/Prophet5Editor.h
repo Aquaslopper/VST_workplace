@@ -31,10 +31,10 @@ private:
     HardwareLookAndFeel::ADSR filterAdsr {};
     HardwareLookAndFeel::ADSR ampAdsr {};
 
-    static constexpr juce::Rectangle<int> kFilterAdsrRect { 464, 300, 72, 66 };
-    static constexpr juce::Rectangle<int> kAmpAdsrRect    { 698, 300, 72, 66 };
-    static constexpr juce::Rectangle<int> kScopeRect      { 916, 414, 66, 52 };
-    static constexpr juce::Rectangle<int> kVoiceLedRect   { 914, 390, 70, 20 };
+    static inline const juce::Rectangle<int> kFilterAdsrRect { 464, 300, 72, 66 };
+    static inline const juce::Rectangle<int> kAmpAdsrRect    { 698, 300, 72, 66 };
+    static inline const juce::Rectangle<int> kScopeRect      { 916, 414, 66, 52 };
+    static inline const juce::Rectangle<int> kVoiceLedRect   { 914, 390, 70, 20 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Prophet5Editor)
 };
