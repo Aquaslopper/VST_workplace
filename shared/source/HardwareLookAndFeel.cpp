@@ -1309,3 +1309,163 @@ void HardwareLookAndFeel::drawLevelCell(juce::Graphics& g, juce::Rectangle<float
         g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * level).reduced(1.0f), 1.5f);
     }
 }
+
+void HardwareLookAndFeel::drawWalnutCheek(juce::Graphics& g, juce::Rectangle<int> area, bool leftSide) const
+{
+    const auto f = area.toFloat();
+
+    juce::ColourGradient woodBase(juce::Colour(0xFF4A2B18), f.getX(), f.getY(),
+                                  juce::Colour(0xFF28160B), f.getRight(), f.getBottom(), false);
+    woodBase.addColour(0.35, juce::Colour(0xFF5D3720));
+    woodBase.addColour(0.70, juce::Colour(0xFF392011));
+    g.setGradientFill(woodBase);
+    g.fillRect(f);
+
+    // Subtle vertical walnut grain streaks
+    for (int i = 0; i < 10; ++i)
+    {
+        const float gx = f.getX() + 1.5f + static_cast<float>(i) * (f.getWidth() / 10.0f);
+        const float alpha = (i % 3 == 0) ? 0.22f : 0.11f;
+        g.setColour((i % 2 == 0) ? juce::Colour(0xFF1A0D06).withAlpha(alpha)
+                                 : juce::Colour(0xFF7D4C2D).withAlpha(alpha));
+        g.drawVerticalLine(juce::roundToInt(gx), f.getY(), f.getBottom());
+    }
+
+    // Beveled edge highlight & inner shadow against metal faceplate
+    g.setColour(juce::Colour(0xFF8C5A38).withAlpha(0.38f));
+    g.drawVerticalLine(leftSide ? area.getX() : area.getRight() - 2, f.getY(), f.getBottom());
+
+    g.setColour(juce::Colour(0xFF0E0B09).withAlpha(0.90f));
+    g.drawVerticalLine(leftSide ? area.getRight() - 1 : area.getX(), f.getY(), f.getBottom());
+}
+
+void HardwareLookAndFeel::drawProgramBank(juce::Graphics& g, juce::Rectangle<int> bounds, int activeProgram,
+                                          const juce::String& programName, int hoveredIndex) const
+{
+    const auto b = bounds.toFloat();
+    g.setColour(juce::Colour(0xFF1A1916));
+    g.fillRoundedRectangle(b, 4.0f);
+    g.setColour(juce::Colour(0xFF494741).withAlpha(0.55f));
+    g.drawRoundedRectangle(b.reduced(0.5f), 4.0f, 1.0f);
+
+    // Active program name LED strip on top
+    g.setColour(juce::Colour(0xFF100E0C));
+    g.fillRoundedRectangle(6.0f, 4.0f, b.getWidth() - 12.0f, 16.0f, 2.5f);
+    g.setColour(juce::Colour(0xFFE3A145));
+    g.setFont(makeBoldFont(10.5f));
+    const juce::String progTitle = "PROG " + juce::String(activeProgram + 1) + "  •  " + programName.toUpperCase();
+    g.drawText(progTitle, 10, 4, bounds.getWidth() - 20, 16, juce::Justification::centredLeft, true);
+
+    for (int i = 0; i < 12; ++i)
+    {
+        const int col = i % 6;
+        const int row = i / 6;
+        const int padW = (bounds.getWidth() - 12 - 5 * 4) / 6;
+        const int padH = 19;
+        const auto r = juce::Rectangle<float>(6 + col * (padW + 4), 23 + row * (padH + 3), padW, padH);
+
+        const bool active = (i == activeProgram);
+        const bool hot = (i == hoveredIndex);
+
+        g.setColour(juce::Colour(0xFF0E0D0B));
+        g.fillRoundedRectangle(r, 3.0f);
+
+        const juce::Colour padTop = active ? juce::Colour(0xFF9C3426)
+                                           : (hot ? juce::Colour(0xFF423F39) : juce::Colour(0xFF2D2B27));
+        const juce::Colour padBot = active ? juce::Colour(0xFF6B2016)
+                                           : juce::Colour(0xFF1D1C19);
+        juce::ColourGradient grad(padTop, r.getCentreX(), r.getY(),
+                                  padBot, r.getCentreX(), r.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(r.reduced(1.0f), 2.5f);
+
+        g.setColour(active ? juce::Colour(0xFFE85A42) : juce::Colour(0xFF56534B).withAlpha(0.55f));
+        g.drawRoundedRectangle(r.reduced(1.0f), 2.5f, 0.9f);
+
+        // Small LED dot on active pad
+        if (active)
+        {
+            g.setColour(juce::Colour(0xFFFFB25E));
+            g.fillEllipse(r.getX() + 4.0f, r.getCentreY() - 2.0f, 4.0f, 4.0f);
+        }
+
+        g.setColour(active ? juce::Colour(0xFFFFEFE0) : juce::Colour(0xFFD9D4C8));
+        g.setFont(makeBoldFont(10.0f));
+        g.drawText(juce::String(i + 1), r.toNearestInt(), juce::Justification::centred, false);
+    }
+}
+
+void HardwareLookAndFeel::drawMiniKeyboard(juce::Graphics& g, juce::Rectangle<int> bounds,
+                                           const juce::MidiKeyboardState& keyState) const
+{
+    const auto b = bounds.toFloat();
+    g.setColour(juce::Colour(0xFF141311));
+    g.fillRoundedRectangle(b, 4.0f);
+
+    const float innerX = b.getX() + 3.0f;
+    const float innerY = b.getY() + 3.0f;
+    const float innerW = b.getWidth() - 6.0f;
+    const float innerH = b.getHeight() - 6.0f;
+
+    // 22 white keys: C3 (48) .. C6 (84) -> 3 octaves + top C = 22 white keys
+    constexpr int kNumWhite = 22;
+    constexpr int kStartNote = 48; // C3
+    constexpr int kEndNote   = 84; // C6
+    const float whiteW = innerW / static_cast<float>(kNumWhite);
+
+    auto isBlackKey = [](int midiNote) noexcept
+    {
+        const int n = midiNote % 12;
+        return n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
+    };
+
+    // Pass 1: White keys
+    int whiteIdx = 0;
+    for (int note = kStartNote; note <= kEndNote; ++note)
+    {
+        if (isBlackKey(note))
+            continue;
+
+        const float kx = innerX + static_cast<float>(whiteIdx) * whiteW;
+        const juce::Rectangle<float> kr(kx + 0.5f, innerY, whiteW - 1.0f, innerH);
+        const bool down = keyState.isNoteOn(1, note);
+
+        juce::ColourGradient grad(down ? juce::Colour(0xFFE3A145) : juce::Colour(0xFFE8E2D0),
+                                  kr.getCentreX(), kr.getY(),
+                                  down ? juce::Colour(0xFFB37424) : juce::Colour(0xFFCBC3AC),
+                                  kr.getCentreX(), kr.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(kr, 2.0f);
+
+        g.setColour(juce::Colour(0xFF23211E).withAlpha(0.55f));
+        g.drawRoundedRectangle(kr, 2.0f, 0.8f);
+        ++whiteIdx;
+    }
+
+    // Pass 2: Black keys
+    whiteIdx = 0;
+    const float blackW = whiteW * 0.60f;
+    const float blackH = innerH * 0.62f;
+    for (int note = kStartNote; note <= kEndNote; ++note)
+    {
+        if (!isBlackKey(note))
+        {
+            ++whiteIdx;
+            continue;
+        }
+
+        const float kx = innerX + static_cast<float>(whiteIdx) * whiteW - blackW * 0.5f;
+        const juce::Rectangle<float> kr(kx, innerY, blackW, blackH);
+        const bool down = keyState.isNoteOn(1, note);
+
+        juce::ColourGradient grad(down ? juce::Colour(0xFFD9953B) : juce::Colour(0xFF2D2B28),
+                                  kr.getCentreX(), kr.getY(),
+                                  down ? juce::Colour(0xFF8C5214) : juce::Colour(0xFF141311),
+                                  kr.getCentreX(), kr.getBottom(), false);
+        g.setGradientFill(grad);
+        g.fillRoundedRectangle(kr, 1.5f);
+
+        g.setColour(juce::Colour(0xFF0A0908));
+        g.drawRoundedRectangle(kr, 1.5f, 0.8f);
+    }
+}
