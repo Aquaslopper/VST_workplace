@@ -1362,7 +1362,9 @@ void HardwareLookAndFeel::drawProgramBank(juce::Graphics& g, juce::Rectangle<int
         const int row = i / 6;
         const int padW = (bounds.getWidth() - 12 - 5 * 4) / 6;
         const int padH = 19;
-        const auto r = juce::Rectangle<float>(6 + col * (padW + 4), 23 + row * (padH + 3), padW, padH);
+        const auto r = juce::Rectangle<float>(6.0f + static_cast<float>(col * (padW + 4)),
+                                              23.0f + static_cast<float>(row * (padH + 3)),
+                                              static_cast<float>(padW), static_cast<float>(padH));
 
         const bool active = (i == activeProgram);
         const bool hot = (i == hoveredIndex);
