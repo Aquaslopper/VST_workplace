@@ -7,6 +7,8 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_events/juce_events.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_data_structures/juce_data_structures.h>
 
 #include <juce_audio_processors_headless/format/juce_PluginFormatDefs.h>
 #include <juce_audio_processors_headless/processors/juce_AudioProcessorListener.h>
@@ -26,6 +28,8 @@
 #include <juce_audio_processors_headless/utilities/juce_AudioParameterInt.h>
 #include <juce_audio_processors_headless/utilities/juce_AudioParameterBool.h>
 #include <juce_audio_processors_headless/utilities/juce_AudioParameterChoice.h>
+#include <juce_audio_processors/utilities/juce_ParameterAttachments.h>
+#include <juce_audio_processors/utilities/juce_AudioProcessorValueTreeState.h>
 
 #include <juce_audio_processors_headless/processors/juce_AudioProcessorListener.cpp>
 #include <juce_audio_processors_headless/utilities/juce_AAXClientExtensions.cpp>
@@ -40,3 +44,5 @@
 #include <juce_audio_processors_headless/utilities/juce_AudioParameterInt.cpp>
 #include <juce_audio_processors_headless/utilities/juce_AudioParameterBool.cpp>
 #include <juce_audio_processors_headless/utilities/juce_AudioParameterChoice.cpp>
+#include <juce_audio_processors/utilities/juce_ParameterAttachments.cpp>
+#include <juce_audio_processors/utilities/juce_AudioProcessorValueTreeState.cpp>

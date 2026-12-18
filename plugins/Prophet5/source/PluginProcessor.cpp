@@ -28,8 +28,12 @@ std::unique_ptr<juce::AudioParameterFloat> makeBipolarPctParam(const char* id, c
 std::unique_ptr<juce::AudioParameterFloat> makeTimeParam(const char* id, const char* name,
                                                          float minSec, float maxSec, float defSec)
 {
-    juce::NormalisableRange<float> range(minSec, maxSec, 0.0005f);
-    range.setSkewForCentre(std::sqrt(minSec * maxSec) * 1.4f);
+    // A zero lower bound has no valid logarithmic centre. Use the same gentle
+    // explicit taper as the other synth glide controls instead of asking JUCE
+    // to skew around zero.
+    juce::NormalisableRange<float> range(minSec, maxSec, 0.0005f, minSec > 0.0f ? 1.0f : 0.4f);
+    if (minSec > 0.0f)
+        range.setSkewForCentre(std::sqrt(minSec * maxSec) * 1.4f);
     return std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID(id, 1), name, range, defSec,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
@@ -39,6 +43,21 @@ std::unique_ptr<juce::AudioParameterFloat> makeTimeParam(const char* id, const c
                     return juce::String(juce::roundToInt(v * 1000.0f)) + " ms";
                 return juce::String(v, 2) + " s";
             }));
+}
+
+template <typename T>
+T ditherOut(double x, uint32_t& seed) noexcept
+{
+    if (!prophet5::finiteValue(x))
+        x = 0.0;
+    x = std::clamp(x, -2.0, 2.0);
+    if (x == 0.0 || std::abs(x) < std::numeric_limits<T>::min())
+        return T{};
+
+    const uint32_t random = prophet5::xorshift32(seed);
+    const double dither = (static_cast<double>(random) / 4294967296.0 - 0.5)
+                        * (sizeof(T) == 4 ? 1.1920928955078125e-7 : 2.220446049250313e-16);
+    return static_cast<T>(std::clamp(x + dither, -2.0, 2.0));
 }
 } // namespace
 
@@ -277,7 +296,10 @@ prophet5::SynthParams PluginProcessor::readSynthParams() const noexcept
     p.polyDestFilter  = raw.polyDestFilter->load(std::memory_order_relaxed) >= 0.5f;
 
     p.lfoFreqHz       = raw.lfoFreq->load(std::memory_order_relaxed);
-    p.lfoWave         = juce::roundToInt(raw.lfoWave->load(std::memory_order_relaxed));
+    const float lfoWaveValue = raw.lfoWave->load(std::memory_order_relaxed);
+    p.lfoWave         = prophet5::finiteValue(lfoWaveValue)
+                            ? juce::jlimit(0, 2, juce::roundToInt(lfoWaveValue))
+                            : 1;
     p.lfoAmount       = raw.lfoAmt->load(std::memory_order_relaxed);
     p.lfoDestFreqA    = raw.lfoDestFreqA->load(std::memory_order_relaxed) >= 0.5f;
     p.lfoDestFreqB    = raw.lfoDestFreqB->load(std::memory_order_relaxed) >= 0.5f;
@@ -516,59 +538,34 @@ void PluginProcessor::applyParamsToAPVTS(const prophet5::SynthParams& p)
 
 const juce::String PluginProcessor::getName() const { return JucePlugin_Name; }
 
-bool PluginProcessor::acceptsMidi() const
-{
-#if JucePlugin_WantsMidiInput
-    return true;
-#else
-    return false;
-#endif
-}
+bool PluginProcessor::acceptsMidi() const { return true; }
 
-bool PluginProcessor::producesMidi() const
-{
-#if JucePlugin_ProducesMidiOutput
-    return true;
-#else
-    return false;
-#endif
-}
+bool PluginProcessor::producesMidi() const { return false; }
 
-bool PluginProcessor::isMidiEffect() const
-{
-#if JucePlugin_IsMidiEffect
-    return true;
-#else
-    return false;
-#endif
-}
+bool PluginProcessor::isMidiEffect() const { return false; }
 
 double PluginProcessor::getTailLengthSeconds() const { return 2.0; }
 
 int PluginProcessor::getNumPrograms()
 {
-    return static_cast<int>(getFactoryPresets().size());
+    return 1;
 }
 
 int PluginProcessor::getCurrentProgram()
 {
-    return currentProgramIndex;
+    return 0;
 }
 
 void PluginProcessor::setCurrentProgram(int index)
 {
-    const auto& presets = getFactoryPresets();
-    if (index < 0 || index >= static_cast<int>(presets.size()))
-        return;
-    currentProgramIndex = index;
-    applyParamsToAPVTS(presets[static_cast<size_t>(index)].params);
+    // Host program changes are intentionally a single Default program. The
+    // custom factory bank is exposed separately to the editor below.
+    juce::ignoreUnused(index);
 }
 
 const juce::String PluginProcessor::getProgramName(int index)
 {
-    const auto& presets = getFactoryPresets();
-    if (index >= 0 && index < static_cast<int>(presets.size()))
-        return presets[static_cast<size_t>(index)].name;
+    juce::ignoreUnused(index);
     return "Default";
 }
 
@@ -577,16 +574,53 @@ void PluginProcessor::changeProgramName(int index, const juce::String& newName)
     juce::ignoreUnused(index, newName);
 }
 
+int PluginProcessor::getFactoryPresetCount() const noexcept
+{
+    return static_cast<int>(getFactoryPresets().size());
+}
+
+int PluginProcessor::getFactoryPresetIndex() const noexcept
+{
+    return currentProgramIndex;
+}
+
+void PluginProcessor::setFactoryPreset(int index)
+{
+    const auto& presets = getFactoryPresets();
+    if (index < 0 || index >= static_cast<int>(presets.size()))
+        return;
+    currentProgramIndex = index;
+    applyParamsToAPVTS(presets[static_cast<size_t>(index)].params);
+}
+
+const juce::String PluginProcessor::getFactoryPresetName(int index) const
+{
+    const auto& presets = getFactoryPresets();
+    if (index >= 0 && index < static_cast<int>(presets.size()))
+        return presets[static_cast<size_t>(index)].name;
+    return "Default";
+}
+
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     juce::ignoreUnused(samplesPerBlock);
     engine.prepare(sampleRate);
     keyboardState.reset();
+    fpdL = 0x783AD71Bu;
+    fpdR = 0xB67026D3u;
 }
 
 void PluginProcessor::releaseResources()
 {
+    reset();
+}
+
+void PluginProcessor::reset()
+{
     engine.reset();
+    keyboardState.reset();
+    fpdL = 0x783AD71Bu;
+    fpdR = 0xB67026D3u;
 }
 
 bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -616,14 +650,21 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
 {
     juce::ScopedNoDenormals noDenormals;
 
+    const auto* outBus = getBus(false, 0);
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
 
+    // This is an instrument, so its input bus is intentionally disabled. Only
+    // the output bus controls whether the host buffer may be rendered.
+    if (outBus == nullptr || !outBus->isEnabled() || numSamples <= 0 || numChannels <= 0)
+    {
+        buffer.clear();
+        midiMessages.clear();
+        return;
+    }
+
     for (int ch = 0; ch < numChannels; ++ch)
         buffer.clear(ch, 0, numSamples);
-
-    if (numSamples <= 0 || numChannels <= 0)
-        return;
 
     keyboardState.processNextMidiBuffer(midiMessages, 0, numSamples, true);
 
@@ -643,12 +684,12 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
             engine.processSample(params, sL, sR);
             if (outR != nullptr)
             {
-                outL[samplePos] = static_cast<SampleType>(sL);
-                outR[samplePos] = static_cast<SampleType>(sR);
+                outL[samplePos] = ditherOut<SampleType>(sL, fpdL);
+                outR[samplePos] = ditherOut<SampleType>(sR, fpdR);
             }
             else
             {
-                outL[samplePos] = static_cast<SampleType>(0.5 * (sL + sR));
+                outL[samplePos] = ditherOut<SampleType>(0.5 * (sL + sR), fpdL);
             }
             ++samplePos;
         }
@@ -679,17 +720,21 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
         engine.processSample(params, sL, sR);
         if (outR != nullptr)
         {
-            outL[samplePos] = static_cast<SampleType>(sL);
-            outR[samplePos] = static_cast<SampleType>(sR);
+            outL[samplePos] = ditherOut<SampleType>(sL, fpdL);
+            outR[samplePos] = ditherOut<SampleType>(sR, fpdR);
         }
         else
         {
-            outL[samplePos] = static_cast<SampleType>(0.5 * (sL + sR));
+            outL[samplePos] = ditherOut<SampleType>(0.5 * (sL + sR), fpdL);
         }
         ++samplePos;
     }
 
     engine.publishTelemetry();
+
+    // This is an instrument, not a MIDI effect: consume the host's input events
+    // after rendering so a reused buffer cannot retrigger notes next block.
+    midiMessages.clear();
 }
 
 bool PluginProcessor::hasEditor() const { return true; }
@@ -714,7 +759,7 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     {
         auto tree = juce::ValueTree::fromXml(*xmlState);
         if (tree.hasProperty("currentProgram"))
-            currentProgramIndex = juce::jlimit(0, getNumPrograms() - 1, static_cast<int>(tree.getProperty("currentProgram")));
+            currentProgramIndex = juce::jlimit(0, getFactoryPresetCount() - 1, static_cast<int>(tree.getProperty("currentProgram")));
         apvts.replaceState(tree);
     }
 }
