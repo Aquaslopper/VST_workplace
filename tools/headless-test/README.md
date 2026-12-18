@@ -12,7 +12,7 @@ time to normal builds.
 ## Quick start
 
 ```bash
-./tools/headless-test/build.sh plugins/XenoKoi   # auto-clones pinned JUCE into /tmp if missing
+./tools/headless-test/build.sh archive/XenoKoi   # auto-clones pinned JUCE into /tmp if missing
 tools/headless-test/build/harness 1              # run the suite (arg = fuzz rounds)
 ```
 
@@ -30,7 +30,7 @@ tools/headless-test/build/harness 1              # run the suite (arg = fuzz rou
 
 ## Using it for another plugin
 
-1. Copy `plugins/XenoKoi/tests.cpp` to `tools/headless-test/plugins/<Name>/tests.cpp`.
+1. Copy `tools/headless-test/plugins/XenoKoi/tests.cpp` to `tools/headless-test/plugins/<Name>/tests.cpp`.
 2. Adapt the plugin-specific parts: golden defaults, `setWetProbe`,
    `investigate`, and tests that reference parameter IDs (e.g. `"space"`,
    `"external"`). The generic core — `Host`, `configure/run`, param sweep via
@@ -53,7 +53,7 @@ tools/headless-test/build/harness 1              # run the suite (arg = fuzz rou
    `juce_audio_formats` for sample loading) must compile that module for real —
    a stub would silently return zeros and fake a passing test.
 4. **Tests are per-plugin.** The build machinery is universal; the suites are
-   not. `plugins/XenoKoi/tests.cpp` contains XenoKoi parameter IDs and DSP
+   not. `tools/headless-test/plugins/XenoKoi/tests.cpp` contains XenoKoi parameter IDs and DSP
    invariants (delay-tap rounding, sidechain ducking) and is the reference
    template, not a generic runner.
 5. **Linux/g++ + sanitizers only** (so far), full rebuild each run (~75 s),

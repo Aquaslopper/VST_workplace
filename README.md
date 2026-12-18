@@ -12,3 +12,6 @@ Plugins in this workspace share a default hardware-style UI base set (`shared/` 
 2. Update `plugins/<PluginName>/CMakeLists.txt` with the new target name, unique 4-character `PLUGIN_CODE`, and `PRODUCT_NAME` (keeping `PluginUI` linked).
 3. Implement parameters (optionally grouped with `juce::AudioProcessorParameterGroup` for column sections) and single/double-precision DSP in `plugins/<PluginName>/source/PluginProcessor.h` and `plugins/<PluginName>/source/PluginProcessor.cpp`, keeping `hasEditor() -> true` and `createEditor() -> new BasePluginEditor(*this)`.
 4. Root `CMakeLists.txt` and CI automatically discover and build every `plugins/<PluginName>/` folder.
+
+## Archive
+Finished, no-longer-developed plugins live in `archive/`. They are kept for reference and are **not** built by CMake or CI — only `plugins/` is discovered. The `PassThrough` template stays in `plugins/`.

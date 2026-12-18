@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the headless JUCE test harness for one plugin (Linux, g++, ASan+UBSan).
 #
-#   ./tools/headless-test/build.sh plugins/XenoKoi
+#   ./tools/headless-test/build.sh archive/XenoKoi
 #   tools/headless-test/build/harness 1
 #
 # Env overrides:
@@ -15,16 +15,16 @@
 set -u
 cd "$(dirname "$0")/../.."
 
-PLUGIN_DIR=${1:-plugins/XenoKoi}
+PLUGIN_DIR=${1:-archive/XenoKoi}
 PLUGIN=$(basename "$PLUGIN_DIR")
 PROC="$PLUGIN_DIR/source/PluginProcessor.cpp"
 TESTS=${TESTS:-tools/headless-test/plugins/$PLUGIN/tests.cpp}
 OUT=tools/headless-test/build
 
-if [ ! -f "$PROC" ]; then echo "ERROR: $PROC not found (pass e.g. plugins/XenoKoi)"; exit 1; fi
+if [ ! -f "$PROC" ]; then echo "ERROR: $PROC not found (pass e.g. archive/XenoKoi)"; exit 1; fi
 if [ ! -f "$TESTS" ]; then
   echo "ERROR: no test suite for $PLUGIN."
-  echo "       Expected $TESTS — copy plugins/XenoKoi/tests.cpp as a template"
+  echo "       Expected $TESTS — copy tools/headless-test/plugins/XenoKoi/tests.cpp as a template"
   echo "       (its golden-default/wetProbe helpers use XenoKoi param IDs)."
   exit 1
 fi
