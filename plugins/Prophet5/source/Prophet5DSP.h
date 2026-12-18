@@ -1,0 +1,811 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
+namespace prophet5
+{
+inline constexpr int kNumVoices = 5;
+inline constexpr int kScopeSize = 128;
+inline constexpr double kTwoPi = 6.28318530717958647692;
+
+struct SynthParams
+{
+    // Oscillator A
+    float oscAFreqSemi = 0.0f;    // -24 .. +24
+    bool oscASaw = true;
+    bool oscAPulse = false;
+    float oscAPW = 0.5f;          // 0.05 .. 0.95
+    bool oscASync = false;
+
+    // Oscillator B
+    float oscBFreqSemi = 0.0f;    // -24 .. +24
+    float oscBFineCents = 0.0f;   // -100 .. +100
+    bool oscBSaw = true;
+    bool oscBTri = false;
+    bool oscBPulse = false;
+    float oscBPW = 0.5f;          // 0.05 .. 0.95
+    bool oscBLoFreq = false;
+    bool oscBKeyTrack = true;
+
+    // Mixer & Glide
+    float mixOscA = 0.75f;        // 0 .. 1
+    float mixOscB = 0.70f;        // 0 .. 1
+    float mixNoise = 0.0f;        // 0 .. 1
+    float glideSec = 0.0f;        // 0 .. 2.0
+
+    // Poly-Mod
+    float polyModFilEnv = 0.0f;   // 0 .. 1
+    float polyModOscB = 0.0f;     // 0 .. 1
+    bool polyDestFreqA = false;
+    bool polyDestPWA = false;
+    bool polyDestFilter = false;
+
+    // LFO / Wheel-Mod
+    float lfoFreqHz = 3.5f;       // 0.1 .. 25.0
+    int lfoWave = 1;              // 0=Saw, 1=Triangle, 2=Square
+    float lfoAmount = 0.0f;       // 0 .. 1
+    bool lfoDestFreqA = false;
+    bool lfoDestFreqB = false;
+    bool lfoDestPWA = false;
+    bool lfoDestPWB = false;
+    bool lfoDestFilter = false;
+
+    // Filter + Filter Envelope
+    float cutoffHz = 2800.0f;     // 20 .. 18000
+    float resonance = 0.18f;      // 0 .. 1
+    float filterEnvAmt = 0.35f;   // -1 .. +1
+    float filterKeyTrack = 0.5f;  // 0 .. 1
+    float filAttack = 0.015f;     // 0.002 .. 5.0
+    float filDecay = 0.45f;       // 0.005 .. 8.0
+    float filSustain = 0.35f;     // 0 .. 1
+    float filRelease = 0.35f;     // 0.005 .. 8.0
+
+    // Amplifier Envelope
+    float ampAttack = 0.008f;     // 0.002 .. 5.0
+    float ampDecay = 0.35f;       // 0.005 .. 8.0
+    float ampSustain = 0.75f;     // 0 .. 1
+    float ampRelease = 0.30f;     // 0.005 .. 8.0
+    float velocitySens = 0.35f;   // 0 .. 1
+
+    // Master & Voice Mode
+    bool unison = false;
+    float unisonDetune = 0.25f;   // 0 .. 1
+    float vintageDrift = 0.22f;   // 0 .. 1
+    float masterTuneCents = 0.0f; // -100 .. +100
+    float masterVolume = 0.75f;   // 0 .. 1
+};
+
+inline double polyBlep(double t, double dt) noexcept
+{
+    if (dt <= 0.0)
+        return 0.0;
+    if (t < dt)
+    {
+        t /= dt;
+        return t + t - t * t - 1.0;
+    }
+    if (t > 1.0 - dt)
+    {
+        t = (t - 1.0) / dt;
+        return t * t + t + t + 1.0;
+    }
+    return 0.0;
+}
+
+inline double fastTanh(double x) noexcept
+{
+    x = std::clamp(x, -4.5, 4.5);
+    const double x2 = x * x;
+    return x * (27.0 + x2) / (27.0 + 9.0 * x2);
+}
+
+class AnalogEnvelope
+{
+public:
+    enum class Stage { Idle, Attack, Decay, Sustain, Release };
+
+    void prepare(double sr) noexcept
+    {
+        sampleRate = std::max(8000.0, sr);
+    }
+
+    void reset() noexcept
+    {
+        stage = Stage::Idle;
+        level = 0.0;
+    }
+
+    void noteOn() noexcept
+    {
+        stage = Stage::Attack;
+    }
+
+    void noteOff() noexcept
+    {
+        if (stage != Stage::Idle)
+            stage = Stage::Release;
+    }
+
+    bool isActive() const noexcept
+    {
+        return stage != Stage::Idle;
+    }
+
+    Stage getStage() const noexcept
+    {
+        return stage;
+    }
+
+    double getLevel() const noexcept
+    {
+        return level;
+    }
+
+    double process(float attackSec, float decaySec, float sustainLvl, float releaseSec, float voiceScale) noexcept
+    {
+        const double sus = std::clamp(static_cast<double>(sustainLvl), 0.0, 1.0);
+        const double scale = static_cast<double>(voiceScale);
+
+        switch (stage)
+        {
+            case Stage::Idle:
+                level = 0.0;
+                break;
+
+            case Stage::Attack:
+            {
+                const double atkTime = std::max(0.0015, static_cast<double>(attackSec) * scale);
+                const double coeff = 1.0 - std::exp(-1.0 / (atkTime * sampleRate * 0.38));
+                // Analog RC charging aimed slightly above 1.0 for punchy snap
+                level += (1.18 - level) * coeff;
+                if (level >= 1.0)
+                {
+                    level = 1.0;
+                    stage = Stage::Decay;
+                }
+                break;
+            }
+
+            case Stage::Decay:
+            {
+                const double decTime = std::max(0.003, static_cast<double>(decaySec) * scale);
+                const double coeff = 1.0 - std::exp(-1.0 / (decTime * sampleRate * 0.28));
+                level += (sus - level) * coeff;
+                if (std::abs(level - sus) < 1.0e-5)
+                {
+                    level = sus;
+                    stage = Stage::Sustain;
+                }
+                break;
+            }
+
+            case Stage::Sustain:
+            {
+                const double coeff = 1.0 - std::exp(-1.0 / (0.015 * sampleRate));
+                level += (sus - level) * coeff;
+                break;
+            }
+
+            case Stage::Release:
+            {
+                const double relTime = std::max(0.003, static_cast<double>(releaseSec) * scale);
+                const double coeff = 1.0 - std::exp(-1.0 / (relTime * sampleRate * 0.28));
+                level += (0.0 - level) * coeff;
+                if (level <= 1.0e-5)
+                {
+                    level = 0.0;
+                    stage = Stage::Idle;
+                }
+                break;
+            }
+        }
+
+        return level;
+    }
+
+private:
+    double sampleRate = 44100.0;
+    Stage stage = Stage::Idle;
+    double level = 0.0;
+};
+
+// 2x oversampled 4-pole nonlinear resonant lowpass filter (SSM2040 / CEM3320 spirit)
+class ProphetLadderFilter
+{
+public:
+    void prepare(double sr) noexcept
+    {
+        sampleRate = std::max(8000.0, sr);
+        oversampledRate = sampleRate * 2.0;
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        s1 = s2 = s3 = s4 = 0.0;
+    }
+
+    double process(double input, double cutoffHz, double resonance) noexcept
+    {
+        const double fc = std::clamp(cutoffHz, 16.0, oversampledRate * 0.23);
+        const double g = std::tan(3.14159265358979323846 * fc / oversampledRate);
+        const double G = g / (1.0 + g);
+        const double k = std::clamp(resonance, 0.0, 1.0) * 3.92;
+
+        // Pass-band gain compensation so bass stays solid with high resonance
+        const double comp = 1.0 + k * 0.35;
+
+        double out = 0.0;
+        for (int os = 0; os < 2; ++os)
+        {
+            const double G2 = G * G;
+            const double G3 = G2 * G;
+            const double G4 = G2 * G2;
+
+            const double S = G3 * s1 + G2 * s2 + G * s3 + s4;
+            const double u = fastTanh((input * comp - k * S) / (1.0 + k * G4));
+
+            // 4 cascaded 1-pole ZDF sections with gentle analog nonlinearity
+            const double v1 = (u - s1) * G;
+            const double y1 = fastTanh(v1 + s1);
+            s1 = y1 + v1;
+
+            const double v2 = (y1 - s2) * G;
+            const double y2 = v2 + s2;
+            s2 = y2 + v2;
+
+            const double v3 = (y2 - s3) * G;
+            const double y3 = fastTanh(v3 + s3);
+            s3 = y3 + v3;
+
+            const double v4 = (y3 - s4) * G;
+            const double y4 = v4 + s4;
+            s4 = y4 + v4;
+
+            out = y4;
+        }
+        return out;
+    }
+
+private:
+    double sampleRate = 44100.0;
+    double oversampledRate = 88200.0;
+    double s1 = 0.0;
+    double s2 = 0.0;
+    double s3 = 0.0;
+    double s4 = 0.0;
+};
+
+class ProphetVoice
+{
+public:
+    void prepare(int idx, double sr) noexcept
+    {
+        voiceIndex = idx;
+        sampleRate = std::max(8000.0, sr);
+        filterEnv.prepare(sampleRate);
+        ampEnv.prepare(sampleRate);
+        filter.prepare(sampleRate);
+
+        // Deterministic per-voice analog component calibration offsets
+        static constexpr std::array<float, kNumVoices> kPitchOffsets { -0.055f, 0.042f, -0.021f, 0.068f, -0.034f };
+        static constexpr std::array<float, kNumVoices> kCutoffOffsets { 0.975f, 1.022f, 0.992f, 1.031f, 0.981f };
+        static constexpr std::array<float, kNumVoices> kEnvScale { 0.97f, 1.03f, 0.99f, 1.04f, 0.96f };
+        static constexpr std::array<double, kNumVoices> kDriftRates { 0.13, 0.17, 0.11, 0.19, 0.14 };
+
+        pitchToleranceSemi = kPitchOffsets[static_cast<size_t>(idx)];
+        cutoffTolerance = kCutoffOffsets[static_cast<size_t>(idx)];
+        envTimeScale = kEnvScale[static_cast<size_t>(idx)];
+        driftRateHz = kDriftRates[static_cast<size_t>(idx)];
+        driftPhase = static_cast<double>(idx) * 1.25663706;
+        noiseState = 0x9E3779B9u + static_cast<uint32_t>(idx) * 2654435761u;
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        noteNumber = -1;
+        velocity = 1.0f;
+        ageCounter = 0;
+        sustainHeld = false;
+        phaseA = 0.0;
+        phaseB = 0.0;
+        lastOscB = 0.0;
+        currentNoteFreq = 440.0;
+        targetNoteFreq = 440.0;
+        filterEnv.reset();
+        ampEnv.reset();
+        filter.reset();
+    }
+
+    void startNote(int midiNote, float vel, uint64_t age, bool hardResetPhase) noexcept
+    {
+        const double newFreq = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
+        if (noteNumber < 0)
+            currentNoteFreq = newFreq;
+
+        noteNumber = midiNote;
+        targetNoteFreq = newFreq;
+        velocity = vel;
+        ageCounter = age;
+        sustainHeld = false;
+
+        if (hardResetPhase && !ampEnv.isActive())
+        {
+            phaseA = 0.0;
+            phaseB = 0.0;
+            filter.reset();
+        }
+
+        filterEnv.noteOn();
+        ampEnv.noteOn();
+    }
+
+    void releaseNote() noexcept
+    {
+        sustainHeld = false;
+        filterEnv.noteOff();
+        ampEnv.noteOff();
+    }
+
+    void setSustainHeld(bool held) noexcept
+    {
+        sustainHeld = held;
+    }
+
+    bool isSustainHeld() const noexcept { return sustainHeld; }
+    bool isActive() const noexcept { return ampEnv.isActive(); }
+    bool isReleasing() const noexcept { return ampEnv.getStage() == AnalogEnvelope::Stage::Release; }
+    int getNoteNumber() const noexcept { return noteNumber; }
+    uint64_t getAge() const noexcept { return ageCounter; }
+
+    void renderSample(const SynthParams& p,
+                      double lfoVal,
+                      double pitchBendSemi,
+                      double unisonSpreadFactor,
+                      double& outLeft,
+                      double& outRight) noexcept
+    {
+        if (!ampEnv.isActive())
+            return;
+
+        // Smooth glide / portamento
+        if (p.glideSec > 0.001f)
+        {
+            const double glideCoeff = 1.0 - std::exp(-1.0 / (static_cast<double>(p.glideSec) * sampleRate * 0.25));
+            currentNoteFreq += (targetNoteFreq - currentNoteFreq) * glideCoeff;
+        }
+        else
+        {
+            currentNoteFreq = targetNoteFreq;
+        }
+
+        // Slow analog thermal drift
+        driftPhase += driftRateHz / sampleRate;
+        if (driftPhase >= 1.0)
+            driftPhase -= 1.0;
+        const double thermalDriftSemi = std::sin(driftPhase * kTwoPi) * 0.045 * static_cast<double>(p.vintageDrift);
+        const double staticSlopSemi = static_cast<double>(pitchToleranceSemi) * static_cast<double>(p.vintageDrift);
+        const float envScale = 1.0f + (envTimeScale - 1.0f) * p.vintageDrift;
+
+        // Envelopes
+        const double fEnv = filterEnv.process(p.filAttack, p.filDecay, p.filSustain, p.filRelease, envScale);
+        const double aEnv = ampEnv.process(p.ampAttack, p.ampDecay, p.ampSustain, p.ampRelease, envScale);
+
+        // Poly-Mod Filter Env contribution & Osc B feedback from previous sample
+        const double polyFilEnv = static_cast<double>(p.polyModFilEnv) * fEnv;
+        const double polyOscB = static_cast<double>(p.polyModOscB) * lastOscB;
+
+        // Osc B pitch & waveform first (so Osc B can sync and modulate Osc A!)
+        const double masterSemi = static_cast<double>(p.masterTuneCents) * 0.01 + pitchBendSemi + unisonSpreadFactor;
+        const double lfoFreqB = p.lfoDestFreqB ? lfoVal * 12.0 : 0.0;
+        const double oscBSemi = static_cast<double>(p.oscBFreqSemi) + static_cast<double>(p.oscBFineCents) * 0.01
+                                + masterSemi + lfoFreqB + staticSlopSemi * 1.15 - thermalDriftSemi * 0.8;
+
+        double baseFreqB = p.oscBKeyTrack ? currentNoteFreq : 261.625565;
+        if (p.oscBLoFreq)
+            baseFreqB *= 0.015; // drops into sub-audio LFO range (~0.1 Hz .. 30 Hz)
+
+        const double freqB = std::clamp(baseFreqB * std::pow(2.0, oscBSemi / 12.0), 0.05, sampleRate * 0.45);
+        const double dtB = freqB / sampleRate;
+
+        phaseB += dtB;
+        bool oscBWrapped = false;
+        double fracB = 0.0;
+        if (phaseB >= 1.0)
+        {
+            phaseB -= 1.0;
+            oscBWrapped = true;
+            fracB = (dtB > 0.0) ? (phaseB / dtB) : 0.0;
+        }
+
+        const double pwB = std::clamp(static_cast<double>(p.oscBPW) + (p.lfoDestPWB ? lfoVal * 0.40 : 0.0), 0.04, 0.96);
+
+        double sigB = 0.0;
+        int activeWavesB = 0;
+        if (p.oscBSaw)
+        {
+            double sawB = 2.0 * phaseB - 1.0;
+            sawB -= polyBlep(phaseB, dtB);
+            sigB += sawB;
+            ++activeWavesB;
+        }
+        if (p.oscBTri)
+        {
+            const double triB = 1.0 - 4.0 * std::abs(std::round(phaseB - 0.25) - (phaseB - 0.25));
+            sigB += triB;
+            ++activeWavesB;
+        }
+        if (p.oscBPulse)
+        {
+            double pulseB = (phaseB < pwB) ? 1.0 : -1.0;
+            pulseB += polyBlep(phaseB, dtB);
+            double shiftedB = phaseB - pwB;
+            if (shiftedB < 0.0)
+                shiftedB += 1.0;
+            pulseB -= polyBlep(shiftedB, dtB);
+            sigB += pulseB;
+            ++activeWavesB;
+        }
+        if (activeWavesB > 1)
+            sigB /= std::sqrt(static_cast<double>(activeWavesB));
+
+        lastOscB = sigB;
+
+        // Osc A pitch + Poly-Mod + LFO + Hard Sync
+        const double polyFreqA = p.polyDestFreqA ? (polyFilEnv * 36.0 + polyOscB * 24.0) : 0.0;
+        const double lfoFreqA = p.lfoDestFreqA ? lfoVal * 12.0 : 0.0;
+        const double oscASemi = static_cast<double>(p.oscAFreqSemi) + masterSemi + polyFreqA + lfoFreqA
+                                + staticSlopSemi + thermalDriftSemi;
+        const double freqA = std::clamp(currentNoteFreq * std::pow(2.0, oscASemi / 12.0), 8.0, sampleRate * 0.45);
+        const double dtA = freqA / sampleRate;
+
+        if (p.oscASync && oscBWrapped)
+            phaseA = std::clamp(fracB * dtA, 0.0, 0.9999);
+        else
+        {
+            phaseA += dtA;
+            if (phaseA >= 1.0)
+                phaseA -= 1.0;
+        }
+
+        const double polyPWA = p.polyDestPWA ? (polyFilEnv * 0.42 + polyOscB * 0.35) : 0.0;
+        const double lfoPWA = p.lfoDestPWA ? lfoVal * 0.40 : 0.0;
+        const double pwA = std::clamp(static_cast<double>(p.oscAPW) + polyPWA + lfoPWA, 0.04, 0.96);
+
+        double sigA = 0.0;
+        int activeWavesA = 0;
+        if (p.oscASaw)
+        {
+            double sawA = 2.0 * phaseA - 1.0;
+            sawA -= polyBlep(phaseA, dtA);
+            sigA += sawA;
+            ++activeWavesA;
+        }
+        if (p.oscAPulse)
+        {
+            double pulseA = (phaseA < pwA) ? 1.0 : -1.0;
+            pulseA += polyBlep(phaseA, dtA);
+            double shiftedA = phaseA - pwA;
+            if (shiftedA < 0.0)
+                shiftedA += 1.0;
+            pulseA -= polyBlep(shiftedA, dtA);
+            sigA += pulseA;
+            ++activeWavesA;
+        }
+        if (activeWavesA > 1)
+            sigA /= std::sqrt(static_cast<double>(activeWavesA));
+
+        // White noise generator (xorshift32)
+        noiseState ^= noiseState << 13;
+        noiseState ^= noiseState >> 17;
+        noiseState ^= noiseState << 5;
+        const double noise = (static_cast<double>(noiseState & 0xFFFFu) / 32767.5) - 1.0;
+
+        // Mixer (gentle analog mixer saturation before filter)
+        double mixed = sigA * static_cast<double>(p.mixOscA)
+                       + sigB * static_cast<double>(p.mixOscB)
+                       + noise * static_cast<double>(p.mixNoise) * 0.55;
+        mixed = fastTanh(mixed * 0.65);
+
+        // Filter cutoff modulation (Keyboard Track + Filter Env + Poly-Mod + LFO + Voice Slop)
+        const double keyTrackOctaves = ((static_cast<double>(noteNumber) - 60.0) / 12.0)
+                                       * static_cast<double>(p.filterKeyTrack);
+        const double envOctaves = fEnv * static_cast<double>(p.filterEnvAmt) * 7.5;
+        const double polyFilterOct = p.polyDestFilter ? (polyFilEnv * 4.5 + polyOscB * 2.5) : 0.0;
+        const double lfoFilterOct = p.lfoDestFilter ? lfoVal * 3.5 : 0.0;
+        const double slopCutoff = 1.0 + (static_cast<double>(cutoffTolerance) - 1.0) * static_cast<double>(p.vintageDrift);
+
+        const double totalCutoff = static_cast<double>(p.cutoffHz) * slopCutoff
+                                   * std::pow(2.0, keyTrackOctaves + envOctaves + polyFilterOct + lfoFilterOct);
+
+        const double filtered = filter.process(mixed, totalCutoff, static_cast<double>(p.resonance));
+
+        // VCA with velocity sensitivity
+        const double velGain = (1.0 - static_cast<double>(p.velocitySens))
+                               + static_cast<double>(p.velocitySens) * static_cast<double>(velocity);
+        const double voiceOut = filtered * aEnv * velGain;
+
+        // Gentle stereo pan spread only when unisonDetune > 0
+        const double panOffset = (static_cast<double>(voiceIndex - 2) / 2.0)
+                                 * static_cast<double>(p.unisonDetune) * 0.45;
+        const double panL = std::cos((panOffset + 1.0) * 0.25 * 3.14159265358979323846);
+        const double panR = std::sin((panOffset + 1.0) * 0.25 * 3.14159265358979323846);
+
+        outLeft += voiceOut * panL;
+        outRight += voiceOut * panR;
+    }
+
+private:
+    int voiceIndex = 0;
+    double sampleRate = 44100.0;
+
+    int noteNumber = -1;
+    float velocity = 1.0f;
+    uint64_t ageCounter = 0;
+    bool sustainHeld = false;
+
+    double currentNoteFreq = 440.0;
+    double targetNoteFreq = 440.0;
+    double phaseA = 0.0;
+    double phaseB = 0.0;
+    double lastOscB = 0.0;
+
+    float pitchToleranceSemi = 0.0f;
+    float cutoffTolerance = 1.0f;
+    float envTimeScale = 1.0f;
+    double driftRateHz = 0.13;
+    double driftPhase = 0.0;
+    uint32_t noiseState = 0x13579BDFu;
+
+    AnalogEnvelope filterEnv;
+    AnalogEnvelope ampEnv;
+    ProphetLadderFilter filter;
+};
+
+class Prophet5Engine
+{
+public:
+    Prophet5Engine()
+    {
+        for (auto& s : scopeRing)
+            s.store(0.0f, std::memory_order_relaxed);
+    }
+
+    void prepare(double sr) noexcept
+    {
+        sampleRate = std::max(8000.0, sr);
+        lfoPhase = 0.0;
+        pitchBendSemitones = 0.0;
+        modWheel = 0.0;
+        sustainPedal = false;
+        noteAge = 0;
+        unisonActiveNote = -1;
+        for (int i = 0; i < kNumVoices; ++i)
+            voices[static_cast<size_t>(i)].prepare(i, sampleRate);
+    }
+
+    void reset() noexcept
+    {
+        for (auto& v : voices)
+            v.reset();
+        sustainPedal = false;
+        unisonActiveNote = -1;
+        voiceMask.store(0u, std::memory_order_relaxed);
+    }
+
+    void handleNoteOn(int midiNote, float velocity, const SynthParams& p) noexcept
+    {
+        if (velocity <= 0.0f)
+        {
+            handleNoteOff(midiNote, p);
+            return;
+        }
+
+        if (p.unison)
+        {
+            const bool wasInactive = (unisonActiveNote < 0);
+            unisonActiveNote = midiNote;
+            for (int i = 0; i < kNumVoices; ++i)
+                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, wasInactive);
+            return;
+        }
+
+        // 1. Retrigger voice if already playing this note
+        for (int i = 0; i < kNumVoices; ++i)
+        {
+            if (voices[static_cast<size_t>(i)].getNoteNumber() == midiNote && voices[static_cast<size_t>(i)].isActive())
+            {
+                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, false);
+                return;
+            }
+        }
+
+        // 2. Find an inactive voice (round-robin start)
+        for (int offset = 0; offset < kNumVoices; ++offset)
+        {
+            const int idx = (nextRoundRobin + offset) % kNumVoices;
+            if (!voices[static_cast<size_t>(idx)].isActive())
+            {
+                nextRoundRobin = (idx + 1) % kNumVoices;
+                voices[static_cast<size_t>(idx)].startNote(midiNote, velocity, ++noteAge, true);
+                return;
+            }
+        }
+
+        // 3. Steal oldest releasing voice, or oldest active voice
+        int stealIdx = 0;
+        uint64_t bestAge = std::numeric_limits<uint64_t>::max();
+        bool foundReleasing = false;
+
+        for (int i = 0; i < kNumVoices; ++i)
+        {
+            const bool rel = voices[static_cast<size_t>(i)].isReleasing();
+            const uint64_t age = voices[static_cast<size_t>(i)].getAge();
+            if (rel && (!foundReleasing || age < bestAge))
+            {
+                foundReleasing = true;
+                bestAge = age;
+                stealIdx = i;
+            }
+            else if (!foundReleasing && age < bestAge)
+            {
+                bestAge = age;
+                stealIdx = i;
+            }
+        }
+
+        nextRoundRobin = (stealIdx + 1) % kNumVoices;
+        voices[static_cast<size_t>(stealIdx)].startNote(midiNote, velocity, ++noteAge, true);
+    }
+
+    void handleNoteOff(int midiNote, const SynthParams& p) noexcept
+    {
+        if (p.unison)
+        {
+            if (midiNote == unisonActiveNote)
+            {
+                if (sustainPedal)
+                {
+                    for (auto& v : voices)
+                        v.setSustainHeld(true);
+                }
+                else
+                {
+                    unisonActiveNote = -1;
+                    for (auto& v : voices)
+                        v.releaseNote();
+                }
+            }
+            return;
+        }
+
+        for (auto& v : voices)
+        {
+            if (v.getNoteNumber() == midiNote && v.isActive())
+            {
+                if (sustainPedal)
+                    v.setSustainHeld(true);
+                else
+                    v.releaseNote();
+            }
+        }
+    }
+
+    void handleSustainPedal(bool down) noexcept
+    {
+        sustainPedal = down;
+        if (!down)
+        {
+            for (auto& v : voices)
+            {
+                if (v.isSustainHeld())
+                    v.releaseNote();
+            }
+        }
+    }
+
+    void handlePitchBend(int raw14Bit) noexcept
+    {
+        const double norm = (static_cast<double>(raw14Bit) - 8192.0) / 8192.0;
+        pitchBendSemitones = norm * 2.0; // Classic +/- 2 semitones
+    }
+
+    void handleModWheel(int value7Bit) noexcept
+    {
+        modWheel = std::clamp(static_cast<double>(value7Bit) / 127.0, 0.0, 1.0);
+    }
+
+    void processSample(const SynthParams& p, double& outL, double& outR) noexcept
+    {
+        // Advance shared LFO
+        lfoPhase += static_cast<double>(p.lfoFreqHz) / sampleRate;
+        if (lfoPhase >= 1.0)
+            lfoPhase -= 1.0;
+
+        double rawLfo = 0.0;
+        if (p.lfoWave == 0) // Saw
+            rawLfo = 2.0 * lfoPhase - 1.0;
+        else if (p.lfoWave == 1) // Triangle
+            rawLfo = 1.0 - 4.0 * std::abs(std::round(lfoPhase - 0.25) - (lfoPhase - 0.25));
+        else // Square
+            rawLfo = (lfoPhase < 0.5) ? 1.0 : -1.0;
+
+        const double effectiveLfoAmt = std::max(static_cast<double>(p.lfoAmount), modWheel);
+        const double lfoVal = rawLfo * effectiveLfoAmt;
+
+        double sumL = 0.0;
+        double sumR = 0.0;
+        static constexpr std::array<double, kNumVoices> kUnisonOffsets { -0.50, -0.22, 0.0, 0.23, 0.51 };
+
+        for (int i = 0; i < kNumVoices; ++i)
+        {
+            const double spread = p.unison
+                                    ? (kUnisonOffsets[static_cast<size_t>(i)] * static_cast<double>(p.unisonDetune) * 0.45)
+                                    : 0.0;
+            voices[static_cast<size_t>(i)].renderSample(p, lfoVal, pitchBendSemitones, spread, sumL, sumR);
+        }
+
+        // Gain staging + warm analog output soft-clipper
+        const double gain = static_cast<double>(p.masterVolume) * (p.unison ? 0.34 : 0.48);
+        outL = fastTanh(sumL * gain);
+        outR = fastTanh(sumR * gain);
+
+        // Decimated oscilloscope ring update (every 4 samples)
+        if ((scopeDecim++ & 3) == 0)
+        {
+            const uint32_t idx = scopeWriteIndex.load(std::memory_order_relaxed);
+            scopeRing[idx % kScopeSize].store(static_cast<float>((outL + outR) * 0.5), std::memory_order_relaxed);
+            scopeWriteIndex.store(idx + 1, std::memory_order_release);
+        }
+    }
+
+    void publishTelemetry() noexcept
+    {
+        uint32_t mask = 0u;
+        for (int i = 0; i < kNumVoices; ++i)
+        {
+            if (voices[static_cast<size_t>(i)].isActive())
+                mask |= (1u << static_cast<uint32_t>(i));
+        }
+        voiceMask.store(mask, std::memory_order_relaxed);
+    }
+
+    uint32_t getVoiceMask() const noexcept
+    {
+        return voiceMask.load(std::memory_order_relaxed);
+    }
+
+    void copyOscilloscope(std::array<float, kScopeSize>& dest) const noexcept
+    {
+        const uint32_t writePos = scopeWriteIndex.load(std::memory_order_acquire);
+        for (int i = 0; i < kScopeSize; ++i)
+        {
+            const uint32_t readIdx = (writePos + static_cast<uint32_t>(i)) % kScopeSize;
+            dest[static_cast<size_t>(i)] = scopeRing[readIdx].load(std::memory_order_relaxed);
+        }
+    }
+
+private:
+    double sampleRate = 44100.0;
+    std::array<ProphetVoice, kNumVoices> voices;
+    int nextRoundRobin = 0;
+    int unisonActiveNote = -1;
+    uint64_t noteAge = 0;
+
+    double lfoPhase = 0.0;
+    double pitchBendSemitones = 0.0;
+    double modWheel = 0.0;
+    bool sustainPedal = false;
+
+    uint32_t scopeDecim = 0;
+    std::array<std::atomic<float>, kScopeSize> scopeRing;
+    std::atomic<uint32_t> scopeWriteIndex { 0 };
+    std::atomic<uint32_t> voiceMask { 0 };
+};
+} // namespace prophet5
