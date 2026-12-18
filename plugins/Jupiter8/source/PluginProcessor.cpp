@@ -629,7 +629,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
     const double vcfEnvDepth = readFlt(vcfEnvMod);
     const int vcfEnvSelValue = readChc(vcfEnvSel);
     const double vcfLfoDepth = readFlt(vcfLfoMod);
-    const double vcfKey = readFlt(vcfKey);
+    const double vcfKeyValue = readFlt(vcfKey);
     const bool fourPole = readChc(vcfSlope) == 1;
     const double vcaLvl = readFlt(vcaLevel);
     const double vcaLfoDepth = static_cast<double>(readChc(vcaLfo)) / 3.0;
@@ -845,7 +845,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
 
             // VCF (ZDF 4-pole ladder, 2-pole when slope = -12dB)
             const double envForFlt = (vcfEnvSelValue == 0) ? e1 : e2;
-            const double keyMul = std::pow(baseFreq / 261.63, vcfKey * 1.2);
+            const double keyMul = std::pow(baseFreq / 261.63, vcfKeyValue * 1.2);
             const double fc = juce::jlimit(20.0, 0.42 * currentSampleRate,
                                            smCutoff * keyMul * std::pow(2.0, envForFlt * vcfEnvDepth * 5.0)
                                            * std::pow(2.0, lfoVal * vcfLfoDepth * 4.0)
