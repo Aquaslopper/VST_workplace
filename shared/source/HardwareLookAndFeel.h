@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_audio_basics/juce_audio_basics.h>
 #include <array>
 
 class HardwareLookAndFeel final : public juce::LookAndFeel_V4
@@ -56,6 +57,19 @@ public:
     void drawVentGrille(juce::Graphics&, juce::Rectangle<float> bounds) const;
     void drawModuleBox(juce::Graphics&, const juce::String& title, int x, int bodyY, int w, int bodyH, int tabWidth = 0) const;
     void drawModuleBoxTab(juce::Graphics&, const juce::String& title, int tabX, int tabWidth, int bodyY) const;
+
+    // Sequential Circuits style American Black Walnut side cheek with wood grain.
+    void drawWalnutCheek(juce::Graphics&, juce::Rectangle<int> area, bool leftSide) const;
+
+    // Program bank: 12 pads (2 rows x 6) with LED strip showing active program.
+    // Draws the bank panel; mouse handling remains in the component.
+    void drawProgramBank(juce::Graphics&, juce::Rectangle<int> bounds, int activeProgram,
+                         const juce::String& programName, int hoveredIndex) const;
+
+    // Mini keyboard: 3 octaves (C3-C6) with white/black keys.
+    // Draws the keyboard; mouse handling remains in the component.
+    void drawMiniKeyboard(juce::Graphics&, juce::Rectangle<int> bounds,
+                          const juce::MidiKeyboardState& keyState) const;
 
     // Drawing only. Needle travel: 0 = rest, 1 = +3 VU, 0 VU at 10^(-3/20).
     void drawVUMeter(juce::Graphics&, juce::Rectangle<float> bounds, float needlePosition) const;
