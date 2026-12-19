@@ -25,6 +25,38 @@ std::unique_ptr<juce::AudioParameterFloat> makeBipolarPctParam(const char* id, c
             }));
 }
 
+std::unique_ptr<juce::AudioParameterFloat> makeVolumeParam(const char* id, const char* name, float defGain)
+{
+    // Stored value remains linear gain [0.0, 1.0] so saved projects and
+    // factory presets stay compatible; display and text entry are true dB
+    // matching the gain applied in Prophet5DSP.h (-inf dB .. 0.0 dB).
+    return std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(id, 1), name,
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f, 0.5f), defGain,
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(
+                [](float v, int)
+                {
+                    if (v <= 0.0005f)
+                        return juce::String("-inf dB");
+                    const float db = 20.0f * std::log10(v);
+                    if (std::abs(db) < 0.05f)
+                        return juce::String("0.0 dB");
+                    return juce::String(db, 1) + " dB";
+                })
+            .withValueFromStringFunction(
+                [](const juce::String& text)
+                {
+                    const auto trimmed = text.trim().toLowerCase();
+                    if (trimmed.startsWith("-inf") || trimmed == "inf")
+                        return 0.0f;
+                    const float db = trimmed.replace("db", "").trim().getFloatValue();
+                    if (!prophet5::finiteValue(db) || db <= -60.0f)
+                        return 0.0f;
+                    return std::clamp(std::pow(10.0f, db / 20.0f), 0.0f, 1.0f);
+                }));
+}
+
 std::unique_ptr<juce::AudioParameterFloat> makeTimeParam(const char* id, const char* name,
                                                          float minSec, float maxSec, float defSec)
 {
@@ -260,7 +292,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                 const int c = juce::roundToInt(v);
                 return (c > 0 ? "+" : "") + juce::String(c) + " ct";
             })));
-    masterGroup->addChild(makePctParam(masterVolume, "Volume", 0.75f));
+    masterGroup->addChild(makeVolumeParam(masterVolume, "Volume", 0.75f));
     layout.add(std::move(masterGroup));
 
     return layout;

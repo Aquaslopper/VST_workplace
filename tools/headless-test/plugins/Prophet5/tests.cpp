@@ -144,6 +144,27 @@ void testSmoke()
         fail("smoke: note release did not decay (tailLate rms=" + std::to_string(tailLate.rms) + ")");
     note("held rms=" + std::to_string(held.rms) + " peak=" + std::to_string(held.peak)
          + " tailLate rms=" + std::to_string(tailLate.rms));
+
+    // Verify full output headroom (no hidden 0 dBFS limiter or half-gain cut)
+    {
+        auto open = p;
+        open.cutoffHz = 18000.0f;
+        open.resonance = 0.0f;
+        open.ampAttack = 0.002f;
+        open.ampSustain = 1.0f;
+        open.masterVolume = 1.0f;
+        engine.reset();
+        for (int n : { 48, 55, 60, 64, 67 })
+            engine.handleNoteOn(n, 1.0f, open);
+        render(engine, open, 4000);
+        const auto chord = render(engine, open, 44100);
+        checkStats(chord, "smoke open 5-note chord", true);
+        if (chord.peak <= 1.0)
+            fail("smoke: open 5-note chord at 100% volume unexpectedly limited <= 1.0 (peak="
+                 + std::to_string(chord.peak) + ")");
+        note("open 5-note chord @ 100%: peak=" + std::to_string(chord.peak)
+             + " rms=" + std::to_string(chord.rms));
+    }
 }
 
 void testParamExtremes()

@@ -888,12 +888,12 @@ public:
         if (!finiteValue(sumR))
             sumR = 0.0;
 
-        // Gain staging + warm analog output soft-clipper. The final clamp is
-        // deliberately after saturation so a state error cannot create a blast.
-        const double masterVolume = finiteValue(p.masterVolume) ? std::clamp(static_cast<double>(p.masterVolume), 0.0, 1.0) : 0.0;
-        const double gain = masterVolume * (p.unison ? 0.34 : 0.48);
-        outL = std::clamp(fastTanh(sumL * gain), -2.0, 2.0);
-        outR = std::clamp(fastTanh(sumR * gain), -2.0, 2.0);
+        // Output gain staging: keep full dynamic range with no hidden 0 dBFS
+        // limiter/soft-clipper on the master bus. Only the hard [-2.0, 2.0]
+        // (+6 dBFS) safety clamp protects against math-bug blasts.
+        const double masterVolume = sanitizeParam(p.masterVolume, 0.0, 1.0, 0.0);
+        outL = std::clamp(sumL * masterVolume, -2.0, 2.0);
+        outR = std::clamp(sumR * masterVolume, -2.0, 2.0);
         if (!finiteValue(outL))
             outL = 0.0;
         if (!finiteValue(outR))
