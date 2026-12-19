@@ -215,6 +215,64 @@ void testSmoke()
             fail("smoke: voice steal caused large click jump=" + std::to_string(jump));
         note("voice steal first-sample jump=" + std::to_string(jump));
     }
+
+    // Verify poly-mode glide actually glides from the previous note
+    {
+        auto p0 = makeProbeParams();
+        auto p1 = makeProbeParams();
+        p0.glideSec = 0.0f;
+        p1.glideSec = 1.0f;
+        prophet5::Prophet5Engine e0, e1;
+        e0.prepare(44100.0);
+        e1.prepare(44100.0);
+        e0.handleNoteOn(48, 0.9f, p0);
+        e1.handleNoteOn(48, 0.9f, p1);
+        render(e0, p0, 2000);
+        render(e1, p1, 2000);
+        e0.handleNoteOn(72, 0.9f, p0);
+        e1.handleNoteOn(72, 0.9f, p1);
+        double sq = 0.0;
+        for (int i = 0; i < 8000; ++i)
+        {
+            double l0, r0, l1, r1;
+            e0.processSample(p0, l0, r0);
+            e1.processSample(p1, l1, r1);
+            sq += 0.5 * ((l0 - l1) * (l0 - l1) + (r0 - r1) * (r0 - r1));
+        }
+        const double diff = std::sqrt(sq / 8000.0);
+        if (diff < 0.05)
+            fail("smoke: poly-mode glide had no audible effect (diff=" + std::to_string(diff) + ")");
+        note("poly glide diff=" + std::to_string(diff));
+    }
+
+    // Verify vintageDrift produces measurable voice-to-voice variation at 100% vs 0%
+    {
+        auto p0 = makeProbeParams();
+        auto p1 = makeProbeParams();
+        p0.vintageDrift = 0.0f;
+        p1.vintageDrift = 1.0f;
+        prophet5::Prophet5Engine e0, e1;
+        e0.prepare(44100.0);
+        e1.prepare(44100.0);
+        e0.handleNoteOn(60, 0.9f, p0);
+        e1.handleNoteOn(60, 0.9f, p1);
+        e0.handleNoteOn(64, 0.9f, p0);
+        e1.handleNoteOn(64, 0.9f, p1);
+        e0.handleNoteOn(67, 0.9f, p0);
+        e1.handleNoteOn(67, 0.9f, p1);
+        double sq = 0.0;
+        for (int i = 0; i < 16000; ++i)
+        {
+            double l0, r0, l1, r1;
+            e0.processSample(p0, l0, r0);
+            e1.processSample(p1, l1, r1);
+            sq += 0.5 * ((l0 - l1) * (l0 - l1) + (r0 - r1) * (r0 - r1));
+        }
+        const double diff = std::sqrt(sq / 16000.0);
+        if (diff < 0.05)
+            fail("smoke: vintageDrift had no audible effect (diff=" + std::to_string(diff) + ")");
+        note("vintageDrift 100% vs 0% diff=" + std::to_string(diff));
+    }
 }
 
 void testParamExtremes()

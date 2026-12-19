@@ -383,11 +383,13 @@ public:
         ampEnv.prepare(sampleRate);
         filter.prepare(sampleRate);
 
-        // Deterministic per-voice analog component calibration offsets
-        static constexpr std::array<float, kNumVoices> kPitchOffsets { -0.055f, 0.042f, -0.021f, 0.068f, -0.034f };
-        static constexpr std::array<float, kNumVoices> kCutoffOffsets { 0.975f, 1.022f, 0.992f, 1.031f, 0.981f };
-        static constexpr std::array<float, kNumVoices> kEnvScale { 0.97f, 1.03f, 0.99f, 1.04f, 0.96f };
-        static constexpr std::array<double, kNumVoices> kDriftRates { 0.13, 0.17, 0.11, 0.19, 0.14 };
+        // Deterministic per-voice analog component calibration offsets.
+        // At the 25% default these stay warm and subtle (~4 ct / ~3%); at 100%
+        // they give unmistakable vintage Rev 1/2 drift across voices.
+        static constexpr std::array<float, kNumVoices> kPitchOffsets { -0.15f, 0.12f, -0.06f, 0.17f, -0.10f };
+        static constexpr std::array<float, kNumVoices> kCutoffOffsets { 0.89f, 1.09f, 0.96f, 1.12f, 0.93f };
+        static constexpr std::array<float, kNumVoices> kEnvScale { 0.88f, 1.12f, 0.95f, 1.14f, 0.86f };
+        static constexpr std::array<double, kNumVoices> kDriftRates { 0.18, 0.27, 0.14, 0.31, 0.22 };
 
         pitchToleranceSemi = kPitchOffsets[static_cast<size_t>(voiceIndex)];
         cutoffTolerance = kCutoffOffsets[static_cast<size_t>(voiceIndex)];
@@ -420,7 +422,7 @@ public:
         filter.reset();
     }
 
-    void startNote(int midiNote, float vel, uint64_t age, bool hardResetPhase) noexcept
+    void startNote(int midiNote, float vel, uint64_t age, bool hardResetPhase, double glideFromFreq = -1.0) noexcept
     {
         midiNote = std::clamp(midiNote, 0, 127);
         if (!finiteValue(vel))
@@ -428,7 +430,9 @@ public:
         vel = std::clamp(vel, 0.0f, 1.0f);
         const double newFreq = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
         const bool wasActive = ampEnv.isActive();
-        if (noteNumber < 0 || !wasActive)
+        if (!wasActive)
+            currentNoteFreq = (finiteValue(glideFromFreq) && glideFromFreq > 0.0) ? glideFromFreq : newFreq;
+        else if (noteNumber < 0)
             currentNoteFreq = newFreq;
 
         noteNumber = midiNote;
@@ -538,7 +542,7 @@ public:
 
         // Slow analog thermal drift
         driftPhase = wrap01(driftPhase + driftRateHz / sampleRate);
-        const double thermalDriftSemi = std::sin(driftPhase * kTwoPi) * 0.045 * vintageDrift;
+        const double thermalDriftSemi = std::sin(driftPhase * kTwoPi) * 0.10 * vintageDrift;
         const double staticSlopSemi = static_cast<double>(pitchToleranceSemi) * vintageDrift;
         const float envScale = static_cast<float>(1.0 + (static_cast<double>(envTimeScale) - 1.0) * vintageDrift);
 
@@ -755,6 +759,7 @@ public:
         nextRoundRobin = 0;
         noteAge = 0;
         unisonActiveNote = -1;
+        lastNoteFreq = -1.0;
         lfoPhase = 0.0;
         pitchBendSemitones = 0.0;
         modWheel = 0.0;
@@ -778,12 +783,16 @@ public:
             return;
         }
 
+        const double newFreq = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
+        const double glideFrom = (finiteValue(p.glideSec) && p.glideSec > 0.001f && lastNoteFreq > 0.0) ? lastNoteFreq : -1.0;
+        lastNoteFreq = newFreq;
+
         if (p.unison)
         {
             const bool wasInactive = (unisonActiveNote < 0);
             unisonActiveNote = midiNote;
             for (int i = 0; i < kNumVoices; ++i)
-                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, wasInactive);
+                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, wasInactive, glideFrom);
             return;
         }
         unisonActiveNote = -1;
@@ -793,7 +802,7 @@ public:
         {
             if (voices[static_cast<size_t>(i)].getNoteNumber() == midiNote && voices[static_cast<size_t>(i)].isActive())
             {
-                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, false);
+                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, false, glideFrom);
                 return;
             }
         }
@@ -805,7 +814,7 @@ public:
             if (!voices[static_cast<size_t>(idx)].isActive())
             {
                 nextRoundRobin = (idx + 1) % kNumVoices;
-                voices[static_cast<size_t>(idx)].startNote(midiNote, velocity, ++noteAge, true);
+                voices[static_cast<size_t>(idx)].startNote(midiNote, velocity, ++noteAge, true, glideFrom);
                 return;
             }
         }
@@ -833,7 +842,7 @@ public:
         }
 
         nextRoundRobin = (stealIdx + 1) % kNumVoices;
-        voices[static_cast<size_t>(stealIdx)].startNote(midiNote, velocity, ++noteAge, true);
+        voices[static_cast<size_t>(stealIdx)].startNote(midiNote, velocity, ++noteAge, true, glideFrom);
     }
 
     void handleNoteOff(int midiNote, const SynthParams& p) noexcept
@@ -984,6 +993,7 @@ private:
     int nextRoundRobin = 0;
     int unisonActiveNote = -1;
     uint64_t noteAge = 0;
+    double lastNoteFreq = -1.0;
 
     double lfoPhase = 0.0;
     double pitchBendSemitones = 0.0;
