@@ -32,7 +32,8 @@ private:
                    HardwareLookAndFeel::Knob style = HardwareLookAndFeel::Knob::PointerBlack);
     void placeFader(const juce::String& id, juce::Rectangle<int> bounds);
     void placeToggle(const juce::String& id, juce::Rectangle<int> bounds);
-    void placeChoice(const juce::String& id, juce::Rectangle<int> bounds);
+    void placeChoice(const juce::String& id, juce::Rectangle<int> bounds,
+                     HardwareLookAndFeel::Knob style = HardwareLookAndFeel::Knob::PointerIvory);
 
     void drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h,
                        const juce::String& text) const;

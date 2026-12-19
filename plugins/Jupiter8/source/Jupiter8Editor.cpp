@@ -105,11 +105,12 @@ void Jupiter8Editor::placeToggle(const juce::String& id, juce::Rectangle<int> bo
     }
 }
 
-void Jupiter8Editor::placeChoice(const juce::String& id, juce::Rectangle<int> bounds)
+void Jupiter8Editor::placeChoice(const juce::String& id, juce::Rectangle<int> bounds,
+                                 HardwareLookAndFeel::Knob style)
 {
     // Choice parameters rendered as small knobs (stepped)
     if (auto* p = findParam(id))
-        placeControl(*p, p->getName(32), bounds, HardwareLookAndFeel::Knob::PointerIvory);
+        placeControl(*p, p->getName(32), bounds, style);
 }
 
 // ---------------------------------------------------------------------------
