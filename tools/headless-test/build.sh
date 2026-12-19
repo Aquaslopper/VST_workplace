@@ -65,7 +65,6 @@ compile() { # src out
 compile "$JUCE/modules/juce_core/juce_core.cpp"                 "$OUT/juce_core.o"
 compile "$JUCE/modules/juce_events/juce_events.cpp"             "$OUT/juce_events.o"
 compile "$JUCE/modules/juce_audio_basics/juce_audio_basics.cpp" "$OUT/juce_audio_basics.o"
-compile "$JUCE/modules/juce_data_structures/juce_data_structures.cpp" "$OUT/juce_data_structures.o"
 compile "tools/headless-test/juce_ap_headless_partial.cpp"      "$OUT/ap_headless.o"
 compile "tools/headless-test/juce_ap_editor_partial.cpp"        "$OUT/ap_editor.o"
 compile "$PROC"                                                 "$OUT/processor.o"
@@ -81,7 +80,7 @@ done
 
 if [ "$FAIL" -ne 0 ]; then exit 1; fi
 
-OBJS=("$OUT/juce_core.o" "$OUT/juce_events.o" "$OUT/juce_audio_basics.o" "$OUT/juce_data_structures.o"
+OBJS=("$OUT/juce_core.o" "$OUT/juce_events.o" "$OUT/juce_audio_basics.o"
       "$OUT/ap_headless.o" "$OUT/ap_editor.o" "$OUT/processor.o" "$OUT/harness.o")
 
 echo "PROBE LINK"

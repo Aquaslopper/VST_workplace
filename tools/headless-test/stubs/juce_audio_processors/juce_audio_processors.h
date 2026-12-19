@@ -29,8 +29,5 @@
 #include <juce_audio_processors_headless/utilities/juce_AudioParameterChoice.h>
 
 #include <juce_gui_basics/juce_gui_basics.h>
-#include <juce_data_structures/juce_data_structures.h>
 #include <juce_audio_processors/processors/juce_AudioProcessorEditorHostContext.h>
 #include <juce_audio_processors/processors/juce_AudioProcessorEditor.h>
-#include <juce_audio_processors/utilities/juce_ParameterAttachments.h>
-#include <juce_audio_processors/utilities/juce_AudioProcessorValueTreeState.h>
