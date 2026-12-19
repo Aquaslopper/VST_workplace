@@ -134,7 +134,8 @@ public:
 
         nameLabel.setText(displayLabel.toUpperCase(), juce::dontSendNotification);
         nameLabel.setJustificationType(juce::Justification::centred);
-        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 10.5f : 12.0f));
+        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 11.5f : 13.0f));
+        nameLabel.setMinimumHorizontalScale(0.72f);
         const auto* paramWithId = dynamic_cast<const juce::AudioProcessorParameterWithID*>(&param);
         const bool isWarningParam = (paramWithId != nullptr && paramWithId->paramID == "bus_drive");
         nameLabel.setColour(juce::Label::textColourId, isWarningParam ? kWarningLabelColour : kLabelColour);
@@ -162,7 +163,7 @@ public:
         }
 
         valueLabel.setJustificationType(juce::Justification::centred);
-        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 11.0f : 12.5f));
+        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 11.5f : 13.0f));
         valueLabel.setColour(juce::Label::textColourId, kValueColour);
         valueLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(valueLabel);
@@ -191,9 +192,19 @@ public:
     void resized() override
     {
         auto area = getLocalBounds();
-        const int labelH = isCompact ? 15 : 19;
+        const bool narrow = area.getWidth() < 48;
+        const int labelH = narrow ? 11 : (isCompact ? 15 : 19);
+        if (narrow)
+        {
+            nameLabel.setFont(editor.lookAndFeel.makeBoldFont(8.0f));
+            nameLabel.setMinimumHorizontalScale(0.65f);
+            valueLabel.setFont(editor.lookAndFeel.makeBoldFont(7.5f));
+        }
         nameLabel.setBounds(area.removeFromTop(labelH));
-        valueLabel.setBounds(area.removeFromBottom(labelH));
+        if (valueLabel.isVisible())
+            valueLabel.setBounds(area.removeFromBottom(labelH));
+        else
+            valueLabel.setBounds(0, 0, 0, 0);
         if (isLamp) return;
         if (button)
         {
@@ -203,7 +214,7 @@ public:
         }
         if (slider.isVertical())
         {
-            slider.setBounds(area.withSizeKeepingCentre(46, area.getHeight()));
+            slider.setBounds(area.withSizeKeepingCentre(juce::jmin(46, area.getWidth()), area.getHeight()));
             const float travel = slider.getPositionOfValue(0.0) - slider.getPositionOfValue(1.0);
             slider.setMouseDragSensitivity(juce::jmax(1, juce::roundToInt(travel)));
             return;
@@ -216,7 +227,7 @@ public:
     int setKnob(const KnobSpec& knob)
     {
         HardwareLookAndFeel::setKnobStyle(slider, knob.style);
-        knobDiameter = juce::jlimit(40, 108, knob.diameter);
+        knobDiameter = juce::jlimit(10, 108, knob.diameter);
         return knobDiameter;
     }
 
@@ -235,6 +246,20 @@ public:
     }
 
     void refreshDisplay() { syncFromParam(); }
+    bool isDiscrete() const { return button != nullptr || dynamic_cast<const juce::AudioParameterChoice*>(&param) != nullptr; }
+    void showDiscreteLegend()
+    {
+        showSwitchLegend = button != nullptr;
+        valueLabel.setFont(editor.lookAndFeel.makeBoldFont(button ? 8.0f : 10.0f));
+        valueLabel.setMinimumHorizontalScale(0.55f);
+        setValueLabelVisible(true);
+        refreshValueText();
+    }
+    void setValueLabelVisible(bool visible)
+    {
+        valueLabel.setVisible(visible);
+        resized();
+    }
 
 private:
     void configureSlider()
@@ -309,7 +334,17 @@ private:
 
     void refreshValueText()
     {
-        valueLabel.setText(param.getCurrentValueAsText(), juce::dontSendNotification);
+        if (showSwitchLegend)
+        {
+            auto low = param.getText(0.0f, 20).toUpperCase();
+            auto high = param.getText(1.0f, 20).toUpperCase();
+            if (low == "NORMAL") low = "NORM";
+            if (high == "INVERSE") high = "INV";
+            valueLabel.setText(juce::String::fromUTF8("↑") + high + "  "
+                               + juce::String::fromUTF8("↓") + low, juce::dontSendNotification);
+        }
+        else
+            valueLabel.setText(param.getCurrentValueAsText(), juce::dontSendNotification);
     }
 
     void updateValueColour()
@@ -325,6 +360,7 @@ private:
     juce::Label valueLabel;
     std::atomic<bool> dirty { false };
     int knobDiameter = 0;
+    bool showSwitchLegend = false;
     bool isCompact = false;
     bool isLamp = false;
     bool isDragging = false;
@@ -348,11 +384,18 @@ public:
         fileChooser.reset();
     }
 
+    void setPanelStyle(bool enabled) { panelStyle = enabled; repaint(); }
+
     void paint(juce::Graphics& g) override
     {
         const auto b = getLocalBounds().toFloat();
         if (b.getWidth() < static_cast<float>(kPresetMinWidth))
             return;
+        if (panelStyle)
+        {
+            paintPanel(g);
+            return;
+        }
 
         // Recessed hardware OLED bar sitting inside the dark header strip.
         g.setColour(kBarBorderLight.withAlpha(0.55f));
@@ -456,20 +499,55 @@ public:
 private:
     enum class Zone { None, Prev, Name, Next, Save };
 
+    void paintPanel(juce::Graphics& g)
+    {
+        auto display = nameBounds().toFloat();
+        g.setColour(juce::Colour(0xff77736c));
+        g.fillRoundedRectangle(display, 2.0f);
+        g.setColour(juce::Colour(0xff171615));
+        g.fillRoundedRectangle(display.reduced(3.0f), 1.5f);
+        g.setColour(juce::Colour(0xff050505));
+        g.fillRoundedRectangle(display.reduced(7.0f), 1.0f);
+        g.setColour(juce::Colour(0xffffaa43));
+        g.setFont(ui.makeBoldFont(11.0f));
+        g.drawFittedText(currentName, nameBounds().reduced(11, 9), juce::Justification::centredLeft, 1, 0.7f);
+        auto button = [&](juce::Rectangle<int> bounds, const char* label, juce::Colour colour, bool enabled)
+        {
+            g.setColour(juce::Colour(0xffe6dfd5));
+            g.setFont(ui.makeBoldFont(7.0f));
+            g.drawText(label, bounds.withHeight(11), juce::Justification::centred, false);
+            auto cap = bounds.toFloat().withTrimmedTop(12.0f).reduced(2.0f, 1.0f);
+            g.setColour(juce::Colours::black);
+            g.fillRoundedRectangle(cap.expanded(1.0f), 1.0f);
+            g.setGradientFill(juce::ColourGradient(colour.brighter(enabled ? 0.2f : -0.2f),
+                                                   cap.getCentreX(), cap.getY(), colour.darker(0.4f),
+                                                   cap.getCentreX(), cap.getBottom(), false));
+            g.fillRoundedRectangle(cap, 1.0f);
+            ui.drawIndicatorLamp(g, {cap.getCentreX() - 2.5f, cap.getY() + 3.0f, 5.0f, 5.0f}, enabled, colour);
+        };
+        button(prevBounds(), "DEC", juce::Colour(0xff6ab74d), !presetFiles.empty());
+        button(nextBounds(), "INC", juce::Colour(0xff6ab74d), !presetFiles.empty());
+        button(saveBounds(), "SAVE", juce::Colour(0xff397bc0), true);
+    }
+
     juce::Rectangle<int> prevBounds() const noexcept
     {
+        if (panelStyle) return { getWidth() - 72, 3, 23, getHeight() - 6 };
         return { 1, 1, kPresetArrowWidth, getHeight() - 2 };
     }
     juce::Rectangle<int> saveBounds() const noexcept
     {
+        if (panelStyle) return { getWidth() - 24, 3, 23, getHeight() - 6 };
         return { getWidth() - 1 - kPresetSaveWidth, 1, kPresetSaveWidth, getHeight() - 2 };
     }
     juce::Rectangle<int> nextBounds() const noexcept
     {
+        if (panelStyle) return { getWidth() - 48, 3, 23, getHeight() - 6 };
         return { getWidth() - 1 - kPresetSaveWidth - kPresetArrowWidth, 1, kPresetArrowWidth, getHeight() - 2 };
     }
     juce::Rectangle<int> nameBounds() const noexcept
     {
+        if (panelStyle) return { 3, 6, getWidth() - 77, getHeight() - 12 };
         const int x = 1 + kPresetArrowWidth;
         const int right = getWidth() - 1 - kPresetSaveWidth - kPresetArrowWidth;
         return { x, 1, juce::jmax(0, right - x), getHeight() - 2 };
@@ -706,6 +784,7 @@ private:
     juce::String currentName { "Default" };
     int activeIndex = -1;
     Zone hoverZone = Zone::None;
+    bool panelStyle = false;
     std::unique_ptr<juce::FileChooser> fileChooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PresetBar)
@@ -760,6 +839,18 @@ void BasePluginEditor::initPresetBar()
 void BasePluginEditor::layoutPresetBar()
 {
     if (!presetBar) return;
+    if (presetBarSuppressed)
+    {
+        presetBar->setVisible(false);
+        return;
+    }
+
+    if (!customPresetBounds.isEmpty())
+    {
+        presetBar->setVisible(true);
+        presetBar->setBounds(customPresetBounds);
+        return;
+    }
 
     juce::String spacedTitle;
     const auto upper = processor.getName().toUpperCase();
@@ -792,11 +883,11 @@ void BasePluginEditor::layoutPresetBar()
 
 void BasePluginEditor::placeControl(juce::AudioProcessorParameter& param, const juce::String& label,
                                     juce::Rectangle<int> bounds, Knob style, const SwitchSpec* spec,
-                                    bool verticalFader)
+                                    bool verticalFader, int knobDiameter)
 {
     auto ctrl = std::make_unique<ParameterControl>(*this, param, label, bounds.getHeight() < 90, verticalFader, spec);
-    if (!verticalFader && style != Knob::Standard)
-        ctrl->setKnob({ {}, style, bounds.getHeight() - 32 });
+    if (!verticalFader && (style != Knob::Standard || knobDiameter > 0))
+        ctrl->setKnob({ {}, style, knobDiameter > 0 ? knobDiameter : bounds.getHeight() - 32 });
     addAndMakeVisible(*ctrl);
     ctrl->setBounds(bounds);
     panelControls.push_back(std::move(ctrl));
@@ -818,6 +909,31 @@ void BasePluginEditor::setControlDragSensitivity(juce::AudioProcessorParameter& 
     for (auto& ctrl : panelControls)
         if (ctrl->matchesParameter(param))
             ctrl->setDragSensitivity(pixels);
+}
+
+void BasePluginEditor::setPanelValueLabelsVisible(bool visible)
+{
+    for (auto& ctrl : panelControls)
+        ctrl->setValueLabelVisible(visible);
+}
+
+void BasePluginEditor::setDiscretePanelValueLabelsVisible()
+{
+    for (auto& ctrl : panelControls)
+        if (ctrl->isDiscrete()) ctrl->showDiscreteLegend();
+}
+
+void BasePluginEditor::setPresetBarBounds(juce::Rectangle<int> bounds)
+{
+    customPresetBounds = bounds;
+    if (presetBar) presetBar->setPanelStyle(!bounds.isEmpty());
+    layoutPresetBar();
+}
+
+void BasePluginEditor::setPresetBarVisible(bool visible)
+{
+    presetBarSuppressed = !visible;
+    if (presetBar) presetBar->setVisible(visible);
 }
 
 BasePluginEditor::~BasePluginEditor()

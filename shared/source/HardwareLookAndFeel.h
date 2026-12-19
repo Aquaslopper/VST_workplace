@@ -69,7 +69,8 @@ public:
     // Mini keyboard: 3 octaves (C3-C6) with white/black keys.
     // Draws the keyboard; mouse handling remains in the component.
     void drawMiniKeyboard(juce::Graphics&, juce::Rectangle<int> bounds,
-                          const juce::MidiKeyboardState& keyState) const;
+                          const juce::MidiKeyboardState& keyState,
+                          int startNote = 48, int endNote = 84) const;
 
     // Drawing only. Needle travel: 0 = rest, 1 = +3 VU, 0 VU at 10^(-3/20).
     void drawVUMeter(juce::Graphics&, juce::Rectangle<float> bounds, float needlePosition) const;
