@@ -25,7 +25,7 @@ struct SynthParams
 
     // Oscillator B
     float oscBFreqSemi = 0.0f;    // -24 .. +24
-    float oscBFineCents = 0.0f;   // -100 .. +100
+    float oscBFineCents = 6.0f;   // -100 .. +100
     bool oscBSaw = true;
     bool oscBTri = false;
     bool oscBPulse = false;
@@ -34,8 +34,8 @@ struct SynthParams
     bool oscBKeyTrack = true;
 
     // Mixer & Glide
-    float mixOscA = 0.75f;        // 0 .. 1
-    float mixOscB = 0.70f;        // 0 .. 1
+    float mixOscA = 0.78f;        // 0 .. 1
+    float mixOscB = 0.72f;        // 0 .. 1
     float mixNoise = 0.0f;        // 0 .. 1
     float glideSec = 0.0f;        // 0 .. 2.0
 
@@ -69,14 +69,14 @@ struct SynthParams
     // Amplifier Envelope
     float ampAttack = 0.008f;     // 0.002 .. 5.0
     float ampDecay = 0.35f;       // 0.005 .. 8.0
-    float ampSustain = 0.75f;     // 0 .. 1
-    float ampRelease = 0.30f;     // 0.005 .. 8.0
+    float ampSustain = 0.78f;     // 0 .. 1
+    float ampRelease = 0.32f;     // 0.005 .. 8.0
     float velocitySens = 0.35f;   // 0 .. 1
 
     // Master & Voice Mode
     bool unison = false;
-    float unisonDetune = 0.25f;   // 0 .. 1
-    float vintageDrift = 0.22f;   // 0 .. 1
+    float unisonDetune = 0.22f;   // 0 .. 1
+    float vintageDrift = 0.25f;   // 0 .. 1
     float masterTuneCents = 0.0f; // -100 .. +100
     float masterVolume = 0.75f;   // 0 .. 1
 };
@@ -211,8 +211,10 @@ public:
             case Stage::Attack:
             {
                 const double atkTime = std::max(0.0015, safeAttack * scale);
-                const double coeff = 1.0 - std::exp(-1.0 / (atkTime * sampleRate * 0.38));
-                // Analog RC charging aimed slightly above 1.0 for punchy snap
+                // Analog RC charging aimed at 1.18: tau = T / ln(1.18 / 0.18)
+                // so level reaches exactly 1.0 at t = atkTime.
+                static constexpr double kAttackTauScale = 1.0 / 1.8803128839009652;
+                const double coeff = 1.0 - std::exp(-1.0 / (atkTime * sampleRate * kAttackTauScale));
                 level += (1.18 - level) * coeff;
                 if (level >= 1.0)
                 {
@@ -287,7 +289,19 @@ public:
         s1 = s2 = s3 = s4 = 0.0;
     }
 
-    double process(double input, double cutoffHz, double resonance) noexcept
+    // Advance a single 2x-oversampled step of the exact 4-pole nonlinear
+    // transistor/OTA ladder ODE (Stilson & Smith / Huovilainen / Zavalishin,
+    // The Art of VA Filter Design, Sec. 5.5):
+    //   dy1/dt = wc * (tanh(x - k*y4) - tanh(y1))
+    //   dy_i/dt = wc * (tanh(y_{i-1}) - tanh(y_i)),  i = 2..4
+    // Discretized with exact trapezoidal integration (TPT/ZDF):
+    //   F_i = y_i - s_i - g * (tanh(y_{i-1}) - tanh(y_i)) = 0
+    //   s_i <- 2*y_i - s_i
+    // Solved with exact analytical 4-D Newton-Raphson (all pivots >= 1.0).
+    // Small-signal limit equals exact H(s) = 1 / ((1 + s/wc)^4 + 4*res);
+    // exact Barkhausen self-oscillation boundary is k = 4 (res = 1.0) at
+    // every cutoff frequency, with no passband boost or arbitrary clamps.
+    double processSubSample(double input, double cutoffHz, double resonance) noexcept
     {
         if (!finiteValue(input) || !finiteValue(cutoffHz) || !finiteValue(resonance)
             || !finiteValue(s1) || !finiteValue(s2) || !finiteValue(s3) || !finiteValue(s4)
@@ -312,89 +326,81 @@ public:
 
         const double k = 4.0 * std::clamp(resonance, 0.0, 1.0);
 
-        // Exact 4-pole nonlinear transistor/OTA ladder ODE (Stilson & Smith /
-        // Huovilainen / Zavalishin, The Art of VA Filter Design, Sec. 5.5):
-        //   dy1/dt = wc * (tanh(x - k*y4) - tanh(y1))
-        //   dy_i/dt = wc * (tanh(y_{i-1}) - tanh(y_i)),  i = 2..4
-        // Discretized with exact trapezoidal integration (TPT/ZDF) at 2x
-        // oversampling:
-        //   F_i = y_i - s_i - g * (tanh(y_{i-1}) - tanh(y_i)) = 0
-        //   s_i <- 2*y_i - s_i
-        // Solved with exact analytical 4-D Newton-Raphson (all pivots >= 1.0).
-        // Small-signal limit equals exact H(s) = 1 / ((1 + s/wc)^4 + 4*res);
-        // exact Barkhausen self-oscillation boundary is k = 4 (res = 1.0) at
-        // every cutoff frequency, with no passband boost or arbitrary clamps.
-        double out = 0.0;
-        for (int os = 0; os < 2; ++os)
+        double y1 = s1;
+        double y2 = s2;
+        double y3 = s3;
+        double y4 = s4;
+
+        for (int it = 0; it < 8; ++it)
         {
-            double y1 = s1;
-            double y2 = s2;
-            double y3 = s3;
-            double y4 = s4;
+            const double t0 = std::tanh(input - k * y4);
+            const double t1 = std::tanh(y1);
+            const double t2 = std::tanh(y2);
+            const double t3 = std::tanh(y3);
+            const double t4 = std::tanh(y4);
 
-            for (int it = 0; it < 8; ++it)
-            {
-                const double t0 = std::tanh(input - k * y4);
-                const double t1 = std::tanh(y1);
-                const double t2 = std::tanh(y2);
-                const double t3 = std::tanh(y3);
-                const double t4 = std::tanh(y4);
+            const double d0 = 1.0 - t0 * t0;
+            const double d1 = 1.0 - t1 * t1;
+            const double d2 = 1.0 - t2 * t2;
+            const double d3 = 1.0 - t3 * t3;
+            const double d4 = 1.0 - t4 * t4;
 
-                const double d0 = 1.0 - t0 * t0;
-                const double d1 = 1.0 - t1 * t1;
-                const double d2 = 1.0 - t2 * t2;
-                const double d3 = 1.0 - t3 * t3;
-                const double d4 = 1.0 - t4 * t4;
+            const double F1 = y1 - s1 - g * (t0 - t1);
+            const double F2 = y2 - s2 - g * (t1 - t2);
+            const double F3 = y3 - s3 - g * (t2 - t3);
+            const double F4 = y4 - s4 - g * (t3 - t4);
 
-                const double F1 = y1 - s1 - g * (t0 - t1);
-                const double F2 = y2 - s2 - g * (t1 - t2);
-                const double F3 = y3 - s3 - g * (t2 - t3);
-                const double F4 = y4 - s4 - g * (t3 - t4);
+            const double maxF = std::max(std::max(std::abs(F1), std::abs(F2)),
+                                         std::max(std::abs(F3), std::abs(F4)));
+            if (maxF < 1.0e-12)
+                break;
 
-                const double maxF = std::max(std::max(std::abs(F1), std::abs(F2)),
-                                             std::max(std::abs(F3), std::abs(F4)));
-                if (maxF < 1.0e-12)
-                    break;
+            // Exact forward substitution for J * dy = -F.
+            // Since g > 0, k >= 0, d_i in (0, 1], every a_i >= 1 and q_i <= 0,
+            // so (a4 - g*d3*q3) >= a4 >= 1.0 unconditionally.
+            const double a1 = 1.0 + g * d1;
+            const double a2 = 1.0 + g * d2;
+            const double a3 = 1.0 + g * d3;
+            const double a4 = 1.0 + g * d4;
 
-                // Exact forward substitution for J * dy = -F.
-                // Since g > 0, k >= 0, d_i in (0, 1], every a_i >= 1 and q_i <= 0,
-                // so (a4 - g*d3*q3) >= a4 >= 1.0 unconditionally.
-                const double a1 = 1.0 + g * d1;
-                const double a2 = 1.0 + g * d2;
-                const double a3 = 1.0 + g * d3;
-                const double a4 = 1.0 + g * d4;
+            const double p1 = -F1 / a1;
+            const double q1 = -(g * k * d0) / a1;
 
-                const double p1 = -F1 / a1;
-                const double q1 = -(g * k * d0) / a1;
+            const double p2 = (-F2 + g * d1 * p1) / a2;
+            const double q2 = (g * d1 * q1) / a2;
 
-                const double p2 = (-F2 + g * d1 * p1) / a2;
-                const double q2 = (g * d1 * q1) / a2;
+            const double p3 = (-F3 + g * d2 * p2) / a3;
+            const double q3 = (g * d2 * q2) / a3;
 
-                const double p3 = (-F3 + g * d2 * p2) / a3;
-                const double q3 = (g * d2 * q2) / a3;
-
-                const double dy4 = (-F4 + g * d3 * p3) / (a4 - g * d3 * q3);
-                y1 += p1 + q1 * dy4;
-                y2 += p2 + q2 * dy4;
-                y3 += p3 + q3 * dy4;
-                y4 += dy4;
-            }
-
-            s1 = 2.0 * y1 - s1;
-            s2 = 2.0 * y2 - s2;
-            s3 = 2.0 * y3 - s3;
-            s4 = 2.0 * y4 - s4;
-
-            out += y4;
+            const double dy4 = (-F4 + g * d3 * p3) / (a4 - g * d3 * q3);
+            y1 += p1 + q1 * dy4;
+            y2 += p2 + q2 * dy4;
+            y3 += p3 + q3 * dy4;
+            y4 += dy4;
         }
 
-        // Two-tap decimation avoids returning only one of the oversampled
-        // samples and gives the nonlinear stages a simple anti-alias stage.
-        const double averaged = out * 0.5;
-        if (!finiteValue(averaged) || std::abs(averaged) > 100.0
+        s1 = 2.0 * y1 - s1;
+        s2 = 2.0 * y2 - s2;
+        s3 = 2.0 * y3 - s3;
+        s4 = 2.0 * y4 - s4;
+
+        if (!finiteValue(y4) || std::abs(y4) > 100.0
             || !finiteValue(s1) || !finiteValue(s2) || !finiteValue(s3) || !finiteValue(s4)
             || std::abs(s1) > 100.0 || std::abs(s2) > 100.0
             || std::abs(s3) > 100.0 || std::abs(s4) > 100.0)
+        {
+            reset();
+            return 0.0;
+        }
+        return y4;
+    }
+
+    double process(double input, double cutoffHz, double resonance) noexcept
+    {
+        const double y0 = processSubSample(input, cutoffHz, resonance);
+        const double y1 = processSubSample(input, cutoffHz, resonance);
+        const double averaged = 0.5 * (y0 + y1);
+        if (!finiteValue(averaged) || std::abs(averaged) > 100.0)
         {
             reset();
             return 0.0;
@@ -435,6 +441,7 @@ public:
         envTimeScale = kEnvScale[static_cast<size_t>(voiceIndex)];
         driftRateHz = kDriftRates[static_cast<size_t>(voiceIndex)];
         declickTotal = std::clamp(static_cast<int>(sampleRate * 0.0015), 16, 256);
+        dcR = std::exp(-kTwoPi * 5.0 / (sampleRate * 2.0));
         reset();
     }
 
@@ -447,6 +454,11 @@ public:
         phaseA = 0.0;
         phaseB = 0.0;
         lastOscB = 0.0;
+        prevOscASaw = 0.0;
+        prevOscAPulse = 0.0;
+        hasPrevOscA = false;
+        dcX1 = 0.0;
+        dcY1 = 0.0;
         currentNoteFreq = 440.0;
         targetNoteFreq = 440.0;
         driftPhase = static_cast<double>(voiceIndex) * 1.25663706;
@@ -493,6 +505,11 @@ public:
             phaseA = 0.0;
             phaseB = 0.0;
             lastOscB = 0.0;
+            prevOscASaw = 0.0;
+            prevOscAPulse = 0.0;
+            hasPrevOscA = false;
+            dcX1 = 0.0;
+            dcY1 = 0.0;
             filter.reset();
         }
 
@@ -589,9 +606,8 @@ public:
         const double fEnv = filterEnv.process(p.filAttack, p.filDecay, p.filSustain, p.filRelease, envScale);
         const double aEnv = ampEnv.process(p.ampAttack, p.ampDecay, p.ampSustain, p.ampRelease, envScale);
 
-        // Poly-Mod Filter Env contribution & Osc B feedback from previous sample
+        // Poly-Mod Filter Env contribution (Osc B feedback updated per 2x sub-sample)
         const double polyFilEnv = polyFilAmt * fEnv;
-        const double polyOscB = polyOscBAmt * lastOscB;
 
         // Osc B pitch & waveform first (so Osc B can sync and modulate Osc A!)
         const double masterSemi = masterTune * 0.01 + safePitchBend + safeSpread;
@@ -605,109 +621,171 @@ public:
 
         const double rawFreqB = baseFreqB * std::pow(2.0, oscBSemi / 12.0);
         const double freqB = finiteValue(rawFreqB) ? std::clamp(rawFreqB, 0.05, sampleRate * 0.45) : 0.05;
-        const double dtB = freqB / sampleRate;
-
-        const double nextPhaseB = phaseB + dtB;
-        const bool oscBWrapped = nextPhaseB >= 1.0;
-        phaseB = wrap01(nextPhaseB);
-        const double fracB = oscBWrapped && dtB > 0.0 ? std::clamp(phaseB / dtB, 0.0, 1.0) : 0.0;
+        const double oversampledRate = sampleRate * 2.0;
+        const double dtB = freqB / oversampledRate;
 
         const double pwB = std::clamp(oscBPW + (p.lfoDestPWB ? safeLfoVal * 0.40 : 0.0), 0.04, 0.96);
+        const double pulseDcB = 2.0 * pwB - 1.0;
 
-        double sigB = 0.0;
-        int activeWavesB = 0;
-        if (p.oscBSaw)
-        {
-            double sawB = 2.0 * phaseB - 1.0;
-            sawB -= polyBlep(phaseB, dtB);
-            sigB += sawB;
-            ++activeWavesB;
-        }
-        if (p.oscBTri)
-        {
-            const double triB = 1.0 - 4.0 * std::abs(std::round(phaseB - 0.25) - (phaseB - 0.25));
-            sigB += triB;
-            ++activeWavesB;
-        }
-        if (p.oscBPulse)
-        {
-            double pulseB = (phaseB < pwB) ? 1.0 : -1.0;
-            pulseB += polyBlep(phaseB, dtB);
-            double shiftedB = phaseB - pwB;
-            if (shiftedB < 0.0)
-                shiftedB += 1.0;
-            pulseB -= polyBlep(shiftedB, dtB);
-            sigB += pulseB;
-            ++activeWavesB;
-        }
-        if (activeWavesB > 1)
-            sigB /= std::sqrt(static_cast<double>(activeWavesB));
-        if (!finiteValue(sigB))
-            sigB = 0.0;
-
-        lastOscB = sigB;
-
-        // Osc A pitch + Poly-Mod + LFO + Hard Sync
-        const double polyFreqA = p.polyDestFreqA ? (polyFilEnv * 36.0 + polyOscB * 24.0) : 0.0;
-        const double lfoFreqA = p.lfoDestFreqA ? safeLfoVal * 12.0 : 0.0;
-        const double oscASemi = oscAFreqSemi + masterSemi + polyFreqA + lfoFreqA
-                                + staticSlopSemi + thermalDriftSemi;
-        const double rawFreqA = currentNoteFreq * std::pow(2.0, oscASemi / 12.0);
-        const double freqA = finiteValue(rawFreqA) ? std::clamp(rawFreqA, 8.0, sampleRate * 0.45) : 8.0;
-        const double dtA = freqA / sampleRate;
-
-        if (p.oscASync && oscBWrapped)
-            phaseA = std::clamp(fracB * dtA, 0.0, 0.9999);
-        else
-            phaseA = wrap01(phaseA + dtA);
-
-        const double polyPWA = p.polyDestPWA ? (polyFilEnv * 0.42 + polyOscB * 0.35) : 0.0;
-        const double lfoPWA = p.lfoDestPWA ? safeLfoVal * 0.40 : 0.0;
-        const double pwA = std::clamp(oscAPW + polyPWA + lfoPWA, 0.04, 0.96);
-
-        double sigA = 0.0;
-        int activeWavesA = 0;
-        if (p.oscASaw)
-        {
-            double sawA = 2.0 * phaseA - 1.0;
-            sawA -= polyBlep(phaseA, dtA);
-            sigA += sawA;
-            ++activeWavesA;
-        }
-        if (p.oscAPulse)
-        {
-            double pulseA = (phaseA < pwA) ? 1.0 : -1.0;
-            pulseA += polyBlep(phaseA, dtA);
-            double shiftedA = phaseA - pwA;
-            if (shiftedA < 0.0)
-                shiftedA += 1.0;
-            pulseA -= polyBlep(shiftedA, dtA);
-            sigA += pulseA;
-            ++activeWavesA;
-        }
-        if (activeWavesA > 1)
-            sigA /= std::sqrt(static_cast<double>(activeWavesA));
-        if (!finiteValue(sigA))
-            sigA = 0.0;
-
-        // White noise generator (xorshift32)
-        xorshift32(noiseState);
-        const double noise = (static_cast<double>(noiseState & 0xFFFFu) / 32767.5) - 1.0;
-
-        // Clean linear mixer (no hidden limiter / 0.65 cut before the filter)
-        const double mixed = (sigA * mixOscA + sigB * mixOscB + noise * mixNoise * 0.55) * 0.5;
-
-        // Filter cutoff modulation (Keyboard Track + Filter Env + Poly-Mod + LFO + Voice Slop)
+        // Filter cutoff base (updated once per sample; polyOscB/lfo updated per sub-sample)
         const double keyTrackOctaves = ((static_cast<double>(noteNumber) - 60.0) / 12.0) * filterKeyTrack;
         const double envOctaves = fEnv * filterEnvAmt * 7.5;
-        const double polyFilterOct = p.polyDestFilter ? (polyFilEnv * 4.5 + polyOscB * 2.5) : 0.0;
         const double lfoFilterOct = p.lfoDestFilter ? safeLfoVal * 3.5 : 0.0;
         const double slopCutoff = 1.0 + (static_cast<double>(cutoffTolerance) - 1.0) * vintageDrift;
+        const double lfoFreqA = p.lfoDestFreqA ? safeLfoVal * 12.0 : 0.0;
+        const double lfoPWA = p.lfoDestPWA ? safeLfoVal * 0.40 : 0.0;
 
-        const double totalCutoff = cutoffHz * slopCutoff
-                                   * std::pow(2.0, keyTrackOctaves + envOctaves + polyFilterOct + lfoFilterOct);
+        // Run oscillators, mixer, AC-coupling DC blocker, and 4-pole ladder filter
+        // at true 2x oversampling so there is zero zero-order-hold imaging,
+        // 4x less PolyBLEP sinc^2 high-frequency fundamental droop, and clean
+        // narrow-pulse/hard-sync behavior across the playable range.
+        double filtSum = 0.0;
+        for (int os = 0; os < 2; ++os)
+        {
+            // Advance Osc B
+            const double pB0 = phaseB;
+            const double nextPhaseB = pB0 + dtB;
+            const bool oscBWrapped = nextPhaseB >= 1.0;
+            double uB = 0.0;
+            double fracB = 0.0;
+            if (oscBWrapped)
+            {
+                uB = (dtB > 0.0) ? std::clamp((1.0 - pB0) / dtB, 0.0, 1.0) : 0.0;
+                fracB = 1.0 - uB;
+                phaseB = wrap01(nextPhaseB);
+            }
+            else
+            {
+                phaseB = nextPhaseB;
+            }
 
-        const double filtered = filter.process(mixed, totalCutoff, resonance);
+            double sigB = 0.0;
+            int activeWavesB = 0;
+            if (p.oscBSaw)
+            {
+                // Descending sawtooth shares +sin(2*pi*t) fundamental phase with
+                // Triangle and Pulse so combined waveforms add constructively.
+                double sawB = (1.0 - 2.0 * phaseB) + polyBlep(phaseB, dtB);
+                sigB += sawB;
+                ++activeWavesB;
+            }
+            if (p.oscBTri)
+            {
+                const double triB = 1.0 - 4.0 * std::abs(std::round(phaseB - 0.25) - (phaseB - 0.25));
+                sigB += triB;
+                ++activeWavesB;
+            }
+            if (p.oscBPulse)
+            {
+                // Subtract analytical DC mean (2*pw - 1) so pulse waves never
+                // inject DC into the nonlinear filter, Poly-Mod, or output.
+                double pulseB = ((phaseB < pwB) ? 1.0 : -1.0) - pulseDcB;
+                pulseB += polyBlep(phaseB, dtB);
+                pulseB -= polyBlep(wrap01(phaseB - pwB), dtB);
+                sigB += pulseB;
+                ++activeWavesB;
+            }
+            if (activeWavesB > 1)
+                sigB /= std::sqrt(static_cast<double>(activeWavesB));
+            if (!finiteValue(sigB))
+                sigB = 0.0;
+
+            const double subPolyOscB = polyOscBAmt * lastOscB;
+            lastOscB = sigB;
+
+            // Osc A pitch + Poly-Mod + LFO + Hard Sync
+            const double polyFreqA = p.polyDestFreqA ? (polyFilEnv * 36.0 + subPolyOscB * 24.0) : 0.0;
+            const double oscASemi = oscAFreqSemi + masterSemi + polyFreqA + lfoFreqA
+                                    + staticSlopSemi + thermalDriftSemi;
+            const double rawFreqA = currentNoteFreq * std::pow(2.0, oscASemi / 12.0);
+            const double freqA = finiteValue(rawFreqA) ? std::clamp(rawFreqA, 8.0, sampleRate * 0.45) : 8.0;
+            const double dtA = freqA / oversampledRate;
+
+            const double polyPWA = p.polyDestPWA ? (polyFilEnv * 0.42 + subPolyOscB * 0.35) : 0.0;
+            const double pwA = std::clamp(oscAPW + polyPWA + lfoPWA, 0.04, 0.96);
+            const double pulseDcA = 2.0 * pwA - 1.0;
+
+            double curSawA = 0.0;
+            double curPulseA = 0.0;
+            const double pA0 = phaseA;
+            if (p.oscASync && oscBWrapped)
+            {
+                // Exact two-sided height-scaled PolyBLEP at fractional reset point uB:
+                // descending saw jumps from (1 - 2*pSyncMod) to +1 (height = 2*pSyncMod);
+                // pulse jumps from -1 to +1 iff pSyncMod >= pwA (height = 2 or 0).
+                const double pSyncMod = wrap01(pA0 + dtA * uB);
+                const double pReset = fracB * dtA;
+                const double blepLeft = fracB * fracB;
+                const double blepRight = -(uB * uB);
+
+                const double hSaw = pSyncMod;
+                curSawA = (1.0 - 2.0 * pReset) + hSaw * blepRight;
+
+                const double hPulse = (pSyncMod >= pwA) ? 1.0 : 0.0;
+                curPulseA = ((pReset < pwA) ? 1.0 : -1.0) - pulseDcA + hPulse * blepRight;
+                curPulseA -= polyBlep(wrap01(pReset - pwA), dtA);
+
+                if (hasPrevOscA)
+                {
+                    prevOscASaw += hSaw * blepLeft;
+                    prevOscAPulse += hPulse * blepLeft;
+                }
+                phaseA = wrap01(pReset);
+            }
+            else
+            {
+                phaseA = wrap01(pA0 + dtA);
+                curSawA = (1.0 - 2.0 * phaseA) + polyBlep(phaseA, dtA);
+                curPulseA = ((phaseA < pwA) ? 1.0 : -1.0) - pulseDcA;
+                curPulseA += polyBlep(phaseA, dtA);
+                curPulseA -= polyBlep(wrap01(phaseA - pwA), dtA);
+            }
+
+            const double emitSawA = hasPrevOscA ? prevOscASaw : curSawA;
+            const double emitPulseA = hasPrevOscA ? prevOscAPulse : curPulseA;
+            prevOscASaw = curSawA;
+            prevOscAPulse = curPulseA;
+            hasPrevOscA = true;
+
+            double sigA = 0.0;
+            int activeWavesA = 0;
+            if (p.oscASaw)
+            {
+                sigA += emitSawA;
+                ++activeWavesA;
+            }
+            if (p.oscAPulse)
+            {
+                sigA += emitPulseA;
+                ++activeWavesA;
+            }
+            if (activeWavesA > 1)
+                sigA /= std::sqrt(static_cast<double>(activeWavesA));
+            if (!finiteValue(sigA))
+                sigA = 0.0;
+
+            // White noise generator (xorshift32)
+            xorshift32(noiseState);
+            const double noise = (static_cast<double>(noiseState & 0xFFFFu) / 32767.5) - 1.0;
+
+            // Clean linear mixer (no hidden limiter / 0.65 cut before the filter)
+            const double mixed = (sigA * mixOscA + sigB * mixOscB + noise * mixNoise * 0.55) * 0.5;
+
+            // Textbook 5 Hz AC-coupling DC blocker before the nonlinear ladder
+            // filter (matching Prophet-5 hardware schematic AC coupling; removes
+            // residual DC from asymmetric hard-sync waves without touching bass).
+            const double dcFree = mixed - dcX1 + dcR * dcY1;
+            dcX1 = finiteValue(mixed) ? mixed : 0.0;
+            dcY1 = finiteValue(dcFree) ? dcFree : 0.0;
+
+            const double polyFilterOct = p.polyDestFilter ? (polyFilEnv * 4.5 + subPolyOscB * 2.5) : 0.0;
+            const double totalCutoff = cutoffHz * slopCutoff
+                                       * std::pow(2.0, keyTrackOctaves + envOctaves + polyFilterOct + lfoFilterOct);
+
+            filtSum += filter.processSubSample(dcY1, totalCutoff, resonance);
+        }
+
+        const double filtered = 0.5 * filtSum;
 
         // VCA with velocity sensitivity
         const double velGain = (1.0 - velocitySens) + velocitySens * static_cast<double>(velocity);
@@ -755,6 +833,12 @@ private:
     double phaseA = 0.0;
     double phaseB = 0.0;
     double lastOscB = 0.0;
+    double prevOscASaw = 0.0;
+    double prevOscAPulse = 0.0;
+    bool hasPrevOscA = false;
+    double dcR = 0.99964;
+    double dcX1 = 0.0;
+    double dcY1 = 0.0;
     double lastVoiceOutL = 0.0;
     double lastVoiceOutR = 0.0;
     double declickL = 0.0;
@@ -923,11 +1007,17 @@ public:
         sustainPedal = down;
         if (!down)
         {
+            bool anySustainHeld = false;
             for (auto& v : voices)
             {
                 if (v.isSustainHeld())
+                {
+                    anySustainHeld = true;
                     v.releaseNote();
+                }
             }
+            if (anySustainHeld)
+                unisonActiveNote = -1;
         }
     }
 
