@@ -1,37 +1,26 @@
-## AUDIT
+# Jupiter-8 UI audit
 
-- **The current panel feels compressed and crowded.** It tries to fit the synth’s controls, section labels, and lower-row functions into a small panel, leaving little room for clear grouping or readable labels.
-- **It doesn’t follow the reference’s hierarchy.** The reference has a broad control surface above a prominent keyboard, with a separate, generous lower panel. The current design is a compact two-row control layout without that visual structure.
-- **The control arrangement is not consistently faithful to the reference.** Some broad categories are present, but controls are grouped, omitted, or substituted in ways that change the layout and make it harder to scan.
-- **The control language is inconsistent.** The reference uses faders, knobs, switches, and buttons for distinct purposes; the current layout uses the wrong kind of control in several places.
+## Highest-priority issues
 
-## Labels and section layout
+- **The current concept is shown at a much smaller scale than its reference.** In UJ2, the redesigned interface occupies only the lower portion of a composite image, so its labels and controls are considerably smaller than the reference panel above. At realistic plugin-window size, many labels, markings, and control distinctions will be difficult to read or operate. Judge the UI on its own at the intended editor dimensions, and increase the effective size of the control graphics and typography.
+- **The main control surface is still very dense.** The long row of orange section headers and tightly packed controls leaves little breathing room, especially around the VCO, VCF, VCA, and envelope sections. Improve spacing and alignment before adding more detail; avoid solving density by shrinking labels or controls.
+- **The command/patch strip is missing.** The reference includes patch/name display and adjacent patch navigation, save, patch send/get, option, setting, help, and about controls. None of these are clearly represented in the current redesigned panel. Add a dedicated, legible strip for them rather than squeezing them into the synth-control columns.
+- **Three effect-type selectors are missing.** The reference has separate Effect Type, Delay Type, and Reverb Type controls. The current design has the six performance-effect knobs (Tone/Time/Depth/Level), but those do not replace the three type selectors. Add both groups and distinguish their functions.
+- **The oscillator level/mixer controls are not grouped clearly.** The reference has separate VCO-1 and VCO-2 level controls in a mixer area between the oscillators and filter. In the current concept the two level controls are compressed into a very narrow VCO-1/VCO-2 block, without a clear Mixer identity. Give the mixer its own readable section and preserve the signal-flow order.
 
-- **The red subsection labels are visually intrusive.** They’re very short, brightly colored chips positioned close to the orange headers and controls. In the current view they look crowded and overlap the visual space needed to understand the panel.
-- **There are too many competing header treatments.** Orange section headers, red chips, control labels, and lower-row titles all compete for attention instead of creating a clear hierarchy.
-- **The orange section headers don’t span the full width.** The right edge stops short of the panel edge, leaving an awkward gap.
-- **Section widths and control density are uneven.** Some sections have very little room for their controls, while others have excess space relative to the number of controls.
-- **The current labels are abbreviated and generic in places**—for example “Sel,” “Pol,” “Reso,” and “Mod.” The reference uses compact hardware-style markings too, but the current labels don’t consistently clarify what each control does.
-- **The lower-section titles and the upper-section headers don’t read as one coherent panel system.** They differ in size, position, and treatment, which adds to the cramped impression.
+## Layout and hierarchy
 
-## Control types and missing hardware
+- **The orange headers dominate the panel.** Their saturated color, dark inset labels, borders, and repeated separators compete with the actual control labels. Keep the orange as a section cue, but reduce its visual weight and make the hierarchy consistent across the upper controls and lower performance row.
+- **Section widths do not consistently match their contents.** The oscillator-level and HPF areas are especially narrow, while the denser VCF and envelope regions need more room. Rebalance the columns around control count and label length; maintain consistent gaps and alignment.
+- **Some control groups are split across distant rows.** Core synthesis controls sit in the top bank while portamento, bend, assign, arpeggio, chorus, master, and modulation sit below. The broad structure is reasonable, but related settings need clear sub-grouping and a consistent reading order so users can find a control without scanning the whole panel.
+- **The right-side FX controls feel detached from the main layout.** The six knobs beside the keyboard are useful and match the reference's performance FX cluster, but their relationship to the missing effect-type selectors is unclear. Visually connect the two groups while keeping keyboard-adjacent performance controls accessible.
+- **The keyboard has been restored, but its surrounding performance area needs clearer boundaries.** The bend/mod sensitivity controls at left and FX knobs at right should read as intentional end-caps to the keybed, with consistent margins and baseline alignment.
 
-- **Knobs and sliders are assigned to the wrong controls in places.** The reference makes a clear distinction between rotary controls and vertical sliders. The current layout renders many values as faders where the reference shows knobs, and uses rotary controls for some functions that should read as sliders.
-- **The expected buttons are missing.** The current editor mostly uses toggle controls and choice controls; it doesn’t reproduce the reference’s visible button treatment for the relevant functions.
-- **The MIDI keyboard is missing entirely.** There is no playable keyboard area, despite the reference placing a large keyboard across most of the instrument’s width.
-- **The keyboard-related controls are also not represented as a complete, visible group.** The reference includes performance controls beside the keyboard; the current panel doesn’t recreate that overall arrangement.
-- **The lower-left performance section is incomplete.** The reference shows a set of vertical sliders there, but the current layout has no matching slider bank in that position.
-- **The right-hand side is especially incomplete.** The reference has additional control clusters at the center-right and lower-right; the current layout leaves out many of those visible knobs and controls.
-- **Tempo is missing.**
-- **Tempo sync is missing.** These are distinct reference controls and should not be treated as interchangeable with the current arpeggiator rate control.
-- **The reference’s right-side effect controls are absent.** The visible effect type, delay type, and reverb type controls aren’t represented in the current editor.
-- **The reference includes additional top-row control and mode areas**—including patch/name, send, and option/settings/help/about-style buttons—that are not present in the current layout.
+## Control fidelity and interaction clarity
 
-## Specific mismatches in the current control mapping
-
-- **VCO-1 is incomplete in its section.** Its range, waveform, and cross-modulation controls are shown, but the section’s visible oscillator-level fader is placed under the separate “MIXER” heading.
-- **The mixer and HPF areas are too narrow.** The mixer is reduced to two faders, and the HPF to a single fader, rather than matching the reference’s broader grouping and visual treatment.
-- **VCA/ENV-1 are combined and crowded differently from the reference.** The current layout gives VCA only a level fader and LFO choice, then packs the envelope sliders and switches into nearby space.
-- **ENV-2 is treated as a narrow ADSR strip**, rather than part of the more complete modulation/envelope area shown in the reference.
-- **The lower row is a substitute for, not a reproduction of, the reference’s lower panel.** Portamento, bend, assign, arpeggio, chorus, master, and mod are present as headings, but their control layout and completeness don’t match the reference.
-- **The lower-right “MOD” area has only one control** in the current layout, while the reference shows a fuller group of controls on the right.
+- **Control types and visual states need a systematic pass.** The reference distinguishes faders, rotary controls, toggles, and momentary buttons. In the current concept, compact controls and labels make those roles harder to tell apart. Use sliders for continuous fader functions, knobs for rotary functions, and visibly distinct button/toggle treatments for modes and commands.
+- **Text and markings are too small and abbreviated.** Section labels and parameter names become hard to parse at the displayed scale. Prefer recognizable full labels where space allows, use a consistent abbreviation scheme where it does not, and ensure each control has a readable name and value/unit.
+- **The visual order of controls should follow the hardware's signal and modulation flow.** Keep oscillator controls together, place oscillator levels in the mixer, then present HPF/VCF, amplifier, and envelopes in a clear progression. Make modulation destinations and source assignments easy to associate with their controls.
+- **Repeated envelope layouts need stronger consistency.** ENV-1 and ENV-2 should use the same spacing, control order, and labeling conventions wherever their functions match. Make any differences (such as key-flw or modulation routing) explicit rather than relying on tiny tags.
+- **Buttons and switches need unambiguous states.** Mode, sync, waveform, assignment, and patch commands should have clear selected/unselected or on/off states, adequate hit areas, and enough contrast to identify the current setting.
+- **The control value readouts need consistent units and precision.** Keep frequency, time, level, and percentage values formatted consistently, with enough precision to be useful but not so much that labels crowd the panel.
