@@ -424,8 +424,6 @@ void testLifecycleAndPrecision()
 
 int main()
 {
-    // APVTS owns a Timer; initialise JUCE's message thread without creating a window.
-    juce::ScopedJuceInitialiser_GUI juceInitialiser;
     std::printf("=== Prophet5 headless ASan+UBSan suite ===\n");
     testDspHelpers();
     testParametersAndState();
