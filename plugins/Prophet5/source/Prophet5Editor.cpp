@@ -16,9 +16,9 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        const int activeProg = processor.getCurrentProgram();
+        const int activeProg = processor.getFactoryPresetIndex();
         ui.drawProgramBank(g, getLocalBounds(), activeProg,
-                           processor.getProgramName(activeProg), hoveredIndex);
+                           processor.getFactoryPresetName(activeProg), hoveredIndex);
     }
 
     void mouseMove(const juce::MouseEvent& e) override
@@ -47,7 +47,7 @@ public:
         const int idx = indexAt(e.getPosition());
         if (idx >= 0)
         {
-            processor.setCurrentProgram(idx);
+            processor.setFactoryPreset(idx);
             repaint();
         }
     }
