@@ -17,13 +17,14 @@ private:
 
     void placeKnob  (const juce::String& id, const juce::String& label,
                      juce::Rectangle<int> bounds,
-                     HardwareLookAndFeel::Knob style = HardwareLookAndFeel::Knob::PointerBlack);
+                     HardwareLookAndFeel::Knob style = HardwareLookAndFeel::Knob::FlutedSilver);
     void placeFader (const juce::String& id, const juce::String& label, juce::Rectangle<int> bounds);
     void placeToggle(const juce::String& id, const juce::String& label, juce::Rectangle<int> bounds);
     void placeChoice(const juce::String& id, const juce::String& label, juce::Rectangle<int> bounds);
 
     void drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h, const juce::String& text);
-    void drawRedChip      (juce::Graphics& g, int x, int y, int w, int h, const juce::String& text);
+
+    juce::MidiKeyboardState keyboardState;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Jupiter8Editor)
 };
