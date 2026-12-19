@@ -304,47 +304,86 @@ public:
         const double maxCutoff = std::min(oversampledRate * 0.23, sampleRate * 0.45);
         const double fc = std::clamp(cutoffHz, 16.0, maxCutoff);
         const double g = std::tan(3.14159265358979323846 * fc / oversampledRate);
-        const double G = g / (1.0 + g);
-        if (!finiteValue(g) || !finiteValue(G))
+        if (!finiteValue(g))
         {
             reset();
             return 0.0;
         }
 
-        const double k = std::clamp(resonance, 0.0, 1.0) * 3.85;
-        const double G2 = G * G;
-        const double G3 = G2 * G;
-        const double G4 = G2 * G2;
+        const double k = 4.0 * std::clamp(resonance, 0.0, 1.0);
 
-        // Pass-band gain compensation so bass stays solid with high resonance
-        const double comp = 1.0 + k * 0.50;
-
+        // Exact 4-pole nonlinear transistor/OTA ladder ODE (Stilson & Smith /
+        // Huovilainen / Zavalishin, The Art of VA Filter Design, Sec. 5.5):
+        //   dy1/dt = wc * (tanh(x - k*y4) - tanh(y1))
+        //   dy_i/dt = wc * (tanh(y_{i-1}) - tanh(y_i)),  i = 2..4
+        // Discretized with exact trapezoidal integration (TPT/ZDF) at 2x
+        // oversampling:
+        //   F_i = y_i - s_i - g * (tanh(y_{i-1}) - tanh(y_i)) = 0
+        //   s_i <- 2*y_i - s_i
+        // Solved with exact analytical 4-D Newton-Raphson (all pivots >= 1.0).
+        // Small-signal limit equals exact H(s) = 1 / ((1 + s/wc)^4 + 4*res);
+        // exact Barkhausen self-oscillation boundary is k = 4 (res = 1.0) at
+        // every cutoff frequency, with no passband boost or arbitrary clamps.
         double out = 0.0;
         for (int os = 0; os < 2; ++os)
         {
-            const double S = G3 * s1 + G2 * s2 + G * s3 + s4;
-            // Soft-clip only the feedback state with generous headroom (+/- 1.5)
-            // so the filter stays punchy and resonant while preventing blowups.
-            // No hidden +/- 1.0 tanh limiters on u, y1, or y3.
-            const double satS = 1.5 * fastTanh(S / 1.5);
-            const double u = (input * comp - k * satS) / (1.0 + k * G4);
+            double y1 = s1;
+            double y2 = s2;
+            double y3 = s3;
+            double y4 = s4;
 
-            // 4 cascaded linear 1-pole ZDF sections
-            const double v1 = (u - s1) * G;
-            const double y1 = v1 + s1;
-            s1 = y1 + v1;
+            for (int it = 0; it < 8; ++it)
+            {
+                const double t0 = std::tanh(input - k * y4);
+                const double t1 = std::tanh(y1);
+                const double t2 = std::tanh(y2);
+                const double t3 = std::tanh(y3);
+                const double t4 = std::tanh(y4);
 
-            const double v2 = (y1 - s2) * G;
-            const double y2 = v2 + s2;
-            s2 = y2 + v2;
+                const double d0 = 1.0 - t0 * t0;
+                const double d1 = 1.0 - t1 * t1;
+                const double d2 = 1.0 - t2 * t2;
+                const double d3 = 1.0 - t3 * t3;
+                const double d4 = 1.0 - t4 * t4;
 
-            const double v3 = (y2 - s3) * G;
-            const double y3 = v3 + s3;
-            s3 = y3 + v3;
+                const double F1 = y1 - s1 - g * (t0 - t1);
+                const double F2 = y2 - s2 - g * (t1 - t2);
+                const double F3 = y3 - s3 - g * (t2 - t3);
+                const double F4 = y4 - s4 - g * (t3 - t4);
 
-            const double v4 = (y3 - s4) * G;
-            const double y4 = v4 + s4;
-            s4 = y4 + v4;
+                const double maxF = std::max(std::max(std::abs(F1), std::abs(F2)),
+                                             std::max(std::abs(F3), std::abs(F4)));
+                if (maxF < 1.0e-12)
+                    break;
+
+                // Exact forward substitution for J * dy = -F.
+                // Since g > 0, k >= 0, d_i in (0, 1], every a_i >= 1 and q_i <= 0,
+                // so (a4 - g*d3*q3) >= a4 >= 1.0 unconditionally.
+                const double a1 = 1.0 + g * d1;
+                const double a2 = 1.0 + g * d2;
+                const double a3 = 1.0 + g * d3;
+                const double a4 = 1.0 + g * d4;
+
+                const double p1 = -F1 / a1;
+                const double q1 = -(g * k * d0) / a1;
+
+                const double p2 = (-F2 + g * d1 * p1) / a2;
+                const double q2 = (g * d1 * q1) / a2;
+
+                const double p3 = (-F3 + g * d2 * p2) / a3;
+                const double q3 = (g * d2 * q2) / a3;
+
+                const double dy4 = (-F4 + g * d3 * p3) / (a4 - g * d3 * q3);
+                y1 += p1 + q1 * dy4;
+                y2 += p2 + q2 * dy4;
+                y3 += p3 + q3 * dy4;
+                y4 += dy4;
+            }
+
+            s1 = 2.0 * y1 - s1;
+            s2 = 2.0 * y2 - s2;
+            s3 = 2.0 * y3 - s3;
+            s4 = 2.0 * y4 - s4;
 
             out += y4;
         }

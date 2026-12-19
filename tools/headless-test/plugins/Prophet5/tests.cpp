@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -166,35 +167,78 @@ void testSmoke()
              + " rms=" + std::to_string(chord.rms));
     }
 
-    // Verify resonance actually produces a strong peak at normal amplitude (no hidden tanh damping)
+    // Verify ladder filter obeys exact 4-pole DSP law:
+    //   1. Small-signal response matches |1 / ((1 + j*f/fc)^4 + 4*res)|
+    //   2. Strictly stable (no self-oscillation) for res < 1.0 at all cutoffs
+    //   3. Bounded output even for full-scale square wave at res = 1.0
     {
-        auto measurePeak = [](double res)
+        const double sr = 44100.0;
+        prophet5::ProphetLadderFilter flt;
+        flt.prepare(sr);
+
+        double maxErrDb = 0.0;
+        const double fc = 1000.0;
+        const double inAmp = 1.0e-4;
+        const double inRms = inAmp / std::sqrt(2.0);
+        for (double res : { 0.0, 0.25, 0.50, 0.75, 0.90, 0.95 })
         {
-            const double sr = 44100.0;
-            prophet5::ProphetLadderFilter flt;
-            flt.prepare(sr);
-            double best = 0.0;
-            for (double f : { 100.0, 500.0, 800.0, 900.0, 950.0, 1000.0 })
+            const double k = 4.0 * res;
+            for (double tf : { 100.0, 900.0, 1000.0 })
             {
                 flt.reset();
                 double sq = 0.0;
-                const int skip = 4000, n = 8000;
+                const int skip = 12000, n = 8000;
                 for (int i = 0; i < skip + n; ++i)
                 {
-                    const double y = flt.process(0.5 * std::sin(prophet5::kTwoPi * f * i / sr), 1000.0, res);
+                    const double y = flt.process(inAmp * std::sin(prophet5::kTwoPi * tf * i / sr), fc, res);
                     if (i >= skip)
                         sq += y * y;
                 }
-                best = std::max(best, std::sqrt(sq / n));
+                const double simDb = 20.0 * std::log10(std::max(1.0e-12, std::sqrt(sq / n) / inRms));
+                const std::complex<double> pC(1.0, tf / fc);
+                const std::complex<double> H = 1.0 / (pC * pC * pC * pC + k);
+                const double theoryDb = 20.0 * std::log10(std::abs(H));
+                maxErrDb = std::max(maxErrDb, std::abs(simDb - theoryDb));
             }
-            return best;
-        };
-        const double rms0 = measurePeak(0.0);
-        const double rms75 = measurePeak(0.75);
-        const double boostDb = 20.0 * std::log10(rms75 / std::max(1.0e-12, rms0));
-        if (boostDb < 6.0)
-            fail("smoke: resonance 75% barely boosts peak (boostDb=" + std::to_string(boostDb) + ")");
-        note("ladder resonance 75% vs 0% @ amp=0.5: " + std::to_string(boostDb) + " dB");
+        }
+        if (maxErrDb > 0.1)
+            fail("smoke: ladder small-signal response deviates from theory (maxErrDb="
+                 + std::to_string(maxErrDb) + ")");
+
+        double maxSubCritTail = 0.0;
+        for (double testFc : { 200.0, 703.0, 3000.0, 10000.0 })
+        {
+            for (double res : { 0.75, 0.90, 0.95 })
+            {
+                flt.reset();
+                double tailPk = 0.0;
+                for (int i = 0; i < 44100; ++i)
+                {
+                    const double y = flt.process(i == 0 ? 0.5 : 0.0, testFc, res);
+                    if (i > 40000)
+                        tailPk = std::max(tailPk, std::abs(y));
+                }
+                maxSubCritTail = std::max(maxSubCritTail, tailPk);
+            }
+        }
+        if (maxSubCritTail > 1.0e-4)
+            fail("smoke: ladder self-oscillates below res=1.0 (tailPk="
+                 + std::to_string(maxSubCritTail) + ")");
+
+        flt.reset();
+        double sqMaxPk = 0.0;
+        for (int i = 0; i < 44100; ++i)
+        {
+            const double x = (i % 441 < 220) ? 1.0 : -1.0;
+            sqMaxPk = std::max(sqMaxPk, std::abs(flt.process(x, 3000.0, 1.0)));
+        }
+        if (sqMaxPk >= 1.0)
+            fail("smoke: ladder exceeded unity on full-scale square @ res=1.0 (pk="
+                 + std::to_string(sqMaxPk) + ")");
+
+        note("ladder theory maxErr=" + std::to_string(maxErrDb) + " dB"
+             + " subCritTail=" + std::to_string(maxSubCritTail)
+             + " sq@res1.0 pk=" + std::to_string(sqMaxPk));
     }
 
     // Verify voice stealing crossfades without a sharp click/step
