@@ -46,6 +46,8 @@ protected:
                       Knob = Knob::Standard, const SwitchSpec* = nullptr, bool verticalFader = false);
     void setControlEnabled(juce::AudioProcessorParameter&, bool enabled, float disabledAlpha = 0.32f);
     void setControlDragSensitivity(juce::AudioProcessorParameter&, int pixels);
+    void setPanelValueLabelsVisible(bool visible);
+    void setPresetBarVisible(bool visible);
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return lookAndFeel; }
     void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);
@@ -77,6 +79,7 @@ private:
 
     HardwareLookAndFeel lookAndFeel;
     std::unique_ptr<PresetBar> presetBar;
+    bool presetBarSuppressed = false;
     std::vector<ColumnSection> sections;
     std::vector<std::unique_ptr<ParameterControl>> panelControls;
     int maxSectionHeight = 0;

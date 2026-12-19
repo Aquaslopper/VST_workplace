@@ -63,3 +63,22 @@ You have **zero** of these five things.
 
 
 You are not close. But now you know exactly how far. **Go build it.**
+
+---
+
+## Implementation follow-up
+
+The current Jupiter-8 implementation addresses the ten findings above:
+
+1. **Control scale:** the fixed panel is now 1960 × 620, with ~40 px knob faces and longer fader paths.
+2. **Knob material:** rotary controls use shaded, fluted metal/resin faces, cast shadows, indicator lines, and perimeter ticks.
+3. **Function buttons:** Assign, Arpeggio Range, and Arpeggio Mode are working, host-automatable latch banks with state LEDs; they are not decorative paint.
+4. **Typography:** section tabs and names use larger, bold, high-contrast type with horizontal fitting for narrow controls.
+5. **Faders:** travel is longer, slots are recessed, caps are bevelled and shadowed, with tick marks and value-position arrows.
+6. **Keyboard:** the keybed shows four octaves (C2–C6), shaded key lips, wider/deeper black keys, and supports mouse note input.
+7. **Palette/material:** the panel uses a warm charcoal-brown brushed-metal texture, gradients, seams, and chassis framing.
+8. **Hardware detail:** rotary range controls and the VCF slope lever are distinct; feedback-dependent DSP is saturated in-loop and output is sanitized/clamped at ±2.0.
+9. **MIDI/headroom:** MIDI velocity now affects amplitude, note-off/arp transitions release voices, the clickable keyboard uses a bounded lock-free event queue, the default patch is tested below full scale, and every output path has the required hard guard.
+10. **Lower controls:** Portamento, Bend, Assign, Arpeggio, Chorus, Master, Modulation, and the separate Bender/FX bays now have functional, parameter-bound controls.
+
+Manual ASan/UBSan coverage lives in `tools/headless-test/plugins/Jupiter8/tests.cpp`. The GUI files also pass JUCE-header syntax checks; full VST3/pluginval validation remains a CI task.

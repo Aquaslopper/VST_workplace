@@ -69,9 +69,12 @@ juce::Image HardwareLookAndFeel::createBrushedPanelTexture()
         return static_cast<float>(rng & 0xFFFFu) / 65535.0f;
     };
 
+    // Anodized brushed aluminium: strong horizontal micro-scratches (row bias)
+    // with faint vertical variation, so the faceplate catches light across
+    // horizontal grain instead of reading as flat grey.
     float columnBias[kTextureSize] {};
     for (int x = 0; x < kTextureSize; ++x)
-        columnBias[x] = (nextFloat() - 0.5f) * 6.0f;
+        columnBias[x] = (nextFloat() - 0.5f) * 3.0f;
 
     const float baseR = static_cast<float>(kPanelBase.getRed());
     const float baseG = static_cast<float>(kPanelBase.getGreen());
@@ -79,10 +82,10 @@ juce::Image HardwareLookAndFeel::createBrushedPanelTexture()
 
     for (int y = 0; y < kTextureSize; ++y)
     {
-        const float rowBias = (nextFloat() - 0.5f) * 1.5f;
+        const float rowBias = (nextFloat() - 0.5f) * 7.0f;
         for (int x = 0; x < kTextureSize; ++x)
         {
-            const float grain = (nextFloat() - 0.5f) * 5.0f;
+            const float grain = (nextFloat() - 0.5f) * 4.0f;
             const float delta = columnBias[x] + rowBias + grain;
             const auto r = static_cast<juce::uint8>(juce::jlimit(0, 255, juce::roundToInt(baseR + delta)));
             const auto g = static_cast<juce::uint8>(juce::jlimit(0, 255, juce::roundToInt(baseG + delta)));
@@ -185,8 +188,8 @@ void HardwareLookAndFeel::drawSectionTitle(juce::Graphics& g, const juce::String
                                            int x, int y, int w, int height) const
 {
     g.setColour(kTitleText);
-    g.setFont(makeBoldFont(11.5f));
-    g.drawFittedText(title, x, y, w, height, juce::Justification::centred, 1, 0.85f);
+    g.setFont(makeBoldFont(13.5f));
+    g.drawFittedText(title, x, y, w, height, juce::Justification::centred, 1, 0.82f);
 }
 
 namespace
@@ -291,7 +294,12 @@ void drawSilverKnob(juce::Graphics& g, float angle, bool hover)
     for (float r = 3; r < 23; r += 2) g.drawEllipse(disc(r), 0.6f);
     g.setColour(kTextPrimary);
     g.drawEllipse(disc(23), 0.8f);
-    g.drawLine({ origin.getPointOnCircumference(23, angle), origin.getPointOnCircumference(40, angle) }, 3.0f);
+    // Crisp pointer with cast shadow so the setting reads at a glance.
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.drawLine({ origin.getPointOnCircumference(23, angle).translated(0.0f, 1.0f),
+                 origin.getPointOnCircumference(40, angle).translated(0.0f, 1.0f) }, 4.2f);
+    g.setColour(kTextPrimary);
+    g.drawLine({ origin.getPointOnCircumference(23, angle), origin.getPointOnCircumference(40, angle) }, 3.2f);
 }
 
 void drawSilverRedKnob(juce::Graphics& g, float angle, bool hover)
@@ -500,13 +508,15 @@ void HardwareLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int 
         const float left = static_cast<float>(x);
         const float travel = static_cast<float>(width);
 
-        // Recessed slot with a lower lip and paired silk-screen graduations.
-        g.setColour(kGrooveLight);
-        g.fillRoundedRectangle(left - 3.0f, cy - 2.5f, travel + 7.0f, 7.0f, 3.5f);
+        // Recessed slot cut into the sheet metal with guide track and lip.
+        g.setColour(kGrooveLight.withAlpha(0.85f));
+        g.fillRoundedRectangle(left - 3.0f, cy - 3.0f, travel + 7.0f, 8.0f, 3.5f);
         g.setColour(kGrooveDark);
-        g.fillRoundedRectangle(left - 4.0f, cy - 3.5f, travel + 7.0f, 7.0f, 3.5f);
+        g.fillRoundedRectangle(left - 4.0f, cy - 4.0f, travel + 7.0f, 8.0f, 3.5f);
         g.setColour(juce::Colour(0xFF0C0B0A));
-        g.fillRoundedRectangle(left - 2.0f, cy - 2.0f, travel + 4.0f, 4.0f, 2.0f);
+        g.fillRoundedRectangle(left - 2.0f, cy - 2.5f, travel + 4.0f, 5.0f, 2.0f);
+        g.setColour(juce::Colour(0xFF3A3833).withAlpha(0.9f));
+        g.fillRect(left, cy - 0.5f, travel, 1.0f);
         for (int i = 0; i <= 10; ++i)
         {
             const float tx = left + travel * static_cast<float>(i) / 10.0f;
@@ -517,25 +527,29 @@ void HardwareLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int 
             g.drawLine(tx, cy + 9.0f, tx, cy + end, major ? 1.4f : 1.0f);
         }
 
-        // Tall ribbed cap with bevel and an ivory hairline index at the actual value.
+        // Tall rectangular cap with sharp bevel and crisp centre index.
         const juce::Rectangle<float> cap(sliderPos - 8.0f, cy - 13.0f, 16.0f, 26.0f);
-        g.setColour(juce::Colours::black.withAlpha(0.45f));
-        g.fillRoundedRectangle(cap.expanded(1.0f).translated(0.0f, 2.0f), 2.0f);
-        juce::ColourGradient face(juce::Colour(0xFF68655D), sliderPos, cap.getY(),
+        g.setColour(juce::Colours::black.withAlpha(0.60f));
+        g.fillRoundedRectangle(cap.expanded(1.0f).translated(0.0f, 2.5f), 1.0f);
+        juce::ColourGradient face(juce::Colour(0xFF6E6B62), sliderPos, cap.getY(),
                                   kGrooveDark, sliderPos, cap.getBottom(), false);
         face.addColour(0.16, juce::Colour(0xFF474540));
         face.addColour(0.80, juce::Colour(0xFF242320));
         g.setGradientFill(face);
-        g.fillRoundedRectangle(cap, 1.5f);
+        g.fillRoundedRectangle(cap, 1.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.28f));
+        g.drawVerticalLine(static_cast<int>(cap.getX()), cap.getY() + 1.0f, cap.getBottom() - 1.0f);
         g.setColour(slider.isMouseOverOrDragging() ? kAccentAmber.withAlpha(0.75f) : kGrooveLight);
-        g.drawRoundedRectangle(cap, 1.5f, 1.0f);
+        g.drawRoundedRectangle(cap, 1.0f, 1.0f);
         for (float offset : { -5.0f, -3.0f, 3.0f, 5.0f })
         {
             g.setColour(kGrooveDark);
             g.drawLine(sliderPos + offset, cy - 10.0f, sliderPos + offset, cy + 10.0f);
-            g.setColour(juce::Colours::white.withAlpha(0.12f));
+            g.setColour(juce::Colours::white.withAlpha(0.14f));
             g.drawLine(sliderPos + offset + 1.0f, cy - 10.0f, sliderPos + offset + 1.0f, cy + 10.0f);
         }
+        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        g.fillRect(sliderPos - 1.0f + 1.0f, cy - 12.0f, 2.0f, 24.0f);
         g.setColour(kTextPrimary);
         g.fillRect(sliderPos - 1.0f, cy - 12.0f, 2.0f, 24.0f);
         return;
@@ -551,13 +565,18 @@ void HardwareLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int 
     const float top = static_cast<float>(y);
     const float travel = static_cast<float>(height);
 
-    // Recessed slot with a lower lip and paired silk-screen graduations.
-    g.setColour(kGrooveLight);
-    g.fillRoundedRectangle(cx - 3.5f, top - 3.0f, 7.0f, travel + 7.0f, 3.5f);
+    // Recessed slot cut into the sheet metal: dark dust-felt well, metal guide
+    // track down the centre, and a lower lip highlight so it reads as a hole.
+    g.setColour(kGrooveLight.withAlpha(0.85f));
+    g.fillRoundedRectangle(cx - 4.0f, top - 3.0f, 8.0f, travel + 7.0f, 3.5f);
     g.setColour(kGrooveDark);
-    g.fillRoundedRectangle(cx - 3.5f, top - 4.0f, 7.0f, travel + 7.0f, 3.5f);
+    g.fillRoundedRectangle(cx - 4.0f, top - 4.0f, 8.0f, travel + 7.0f, 3.5f);
     g.setColour(juce::Colour(0xFF0C0B0A));
-    g.fillRoundedRectangle(cx - 2.0f, top - 2.0f, 4.0f, travel + 4.0f, 2.0f);
+    g.fillRoundedRectangle(cx - 2.5f, top - 2.0f, 5.0f, travel + 4.0f, 2.0f);
+    g.setColour(juce::Colour(0xFF3A3833).withAlpha(0.9f));
+    g.fillRect(cx - 0.5f, top, 1.0f, travel);
+    g.setColour(juce::Colours::white.withAlpha(0.10f));
+    g.fillRect(cx + 0.5f, top, 1.0f, travel);
     for (int i = 0; i <= 10; ++i)
     {
         const float ty = top + travel * static_cast<float>(i) / 10.0f;
@@ -568,25 +587,41 @@ void HardwareLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int 
         g.drawLine(cx + 9.0f, ty, cx + end, ty, major ? 1.4f : 1.0f);
     }
 
-    // Short, wide ribbed cap with a bevel and an ivory index at the actual value.
+    // Small amber index arrow beside the slot, matching the value position.
+    juce::Path marker;
+    marker.startNewSubPath(cx - 25.0f, sliderPos);
+    marker.lineTo(cx - 19.0f, sliderPos - 4.0f);
+    marker.lineTo(cx - 19.0f, sliderPos + 4.0f);
+    marker.closeSubPath();
+    g.setColour(kAccentAmber);
+    g.fillPath(marker);
+
+    // Short, wide rectangular cap: sharp micro-bevel, cast shadow, and a crisp
+    // centre white line so it reads as cast metal, not soft rubber.
     const juce::Rectangle<float> cap(cx - 13.0f, sliderPos - 8.0f, 26.0f, 16.0f);
-    g.setColour(juce::Colours::black.withAlpha(0.45f));
-    g.fillRoundedRectangle(cap.expanded(1.0f).translated(0.0f, 2.0f), 2.0f);
-    juce::ColourGradient face(juce::Colour(0xFF68655D), cx, cap.getY(),
+    g.setColour(juce::Colours::black.withAlpha(0.60f));
+    g.fillRoundedRectangle(cap.expanded(1.0f).translated(0.0f, 2.5f), 1.0f);
+    juce::ColourGradient face(juce::Colour(0xFF6E6B62), cx, cap.getY(),
                               kGrooveDark, cx, cap.getBottom(), false);
     face.addColour(0.16, juce::Colour(0xFF474540));
     face.addColour(0.80, juce::Colour(0xFF242320));
     g.setGradientFill(face);
-    g.fillRoundedRectangle(cap, 1.5f);
+    g.fillRoundedRectangle(cap, 1.0f);
+    g.setColour(juce::Colours::white.withAlpha(0.28f));
+    g.drawHorizontalLine(static_cast<int>(cap.getY()), cap.getX() + 1.0f, cap.getRight() - 1.0f);
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.drawHorizontalLine(static_cast<int>(cap.getBottom()) - 1, cap.getX() + 1.0f, cap.getRight() - 1.0f);
     g.setColour(slider.isMouseOverOrDragging() ? kAccentAmber.withAlpha(0.75f) : kGrooveLight);
-    g.drawRoundedRectangle(cap, 1.5f, 1.0f);
+    g.drawRoundedRectangle(cap, 1.0f, 1.0f);
     for (float offset : { -5.0f, -3.0f, 3.0f, 5.0f })
     {
         g.setColour(kGrooveDark);
         g.drawLine(cx - 10.0f, sliderPos + offset, cx + 10.0f, sliderPos + offset);
-        g.setColour(juce::Colours::white.withAlpha(0.12f));
+        g.setColour(juce::Colours::white.withAlpha(0.14f));
         g.drawLine(cx - 10.0f, sliderPos + offset + 1.0f, cx + 10.0f, sliderPos + offset + 1.0f);
     }
+    g.setColour(juce::Colours::black.withAlpha(0.6f));
+    g.fillRect(cx - 12.0f, sliderPos - 1.0f + 1.0f, 24.0f, 2.0f);
     g.setColour(kTextPrimary);
     g.fillRect(cx - 12.0f, sliderPos - 1.0f, 24.0f, 2.0f);
 }
@@ -669,37 +704,41 @@ void HardwareLookAndFeel::drawToggleLever(juce::Graphics& g, juce::Rectangle<flo
     g.setColour(juce::Colours::black.withAlpha(0.55f));
     g.fillEllipse(socket.expanded(u).translated(0.0f, 1.5f * u));
 
-    // Faceted retaining nut, recessed washer and pivot.
+    // Heavy faceted retaining nut, recessed washer and pivot.
     juce::Path nut;
-    nut.addPolygon({ cx, cy }, 6, 11 * u);
-    juce::ColourGradient steel(kTextMuted, cx, cy - 11 * u, kGrooveDark, cx, cy + 11 * u, false);
+    nut.addPolygon({ cx, cy }, 6, 12 * u);
+    juce::ColourGradient steel(kTextMuted, cx, cy - 12 * u, kGrooveDark, cx, cy + 12 * u, false);
     steel.addColour(0.38, kGrooveLight);
     steel.addColour(0.78, juce::Colour(0xFF656158));
     g.setGradientFill(steel);
     g.fillPath(nut);
+    g.setColour(juce::Colours::black.withAlpha(0.5f));
+    g.strokePath(nut, juce::PathStrokeType(0.8f), juce::AffineTransform::translation(0.0f, 1.0f));
     g.setColour(highlighted ? kAccentAmber : kTextMuted.withAlpha(0.55f));
     g.strokePath(nut, juce::PathStrokeType(0.8f));
     g.setColour(kGrooveDark);
     g.fillEllipse(socket.reduced(2 * u));
     g.setColour(kGrooveLight);
     g.fillEllipse(socket.reduced(4 * u));
-    g.setColour(juce::Colours::black.withAlpha(0.5f));
-    g.drawLine(cx + u, cy + 2 * u, cx + u, tip + 2 * u, 8 * u);
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.drawLine(cx + u, cy + 2 * u, cx + u, tip + 2 * u, 9 * u);
 
-    // Polished tapered lever with an elliptical end face.
+    // Polished tapered chrome lever with an elliptical end face.
     juce::Path stem;
-    stem.startNewSubPath(cx - 2.4f * u, cy);
-    stem.lineTo(cx - 4 * u, tip);
-    stem.lineTo(cx + 4 * u, tip);
-    stem.lineTo(cx + 2.4f * u, cy);
+    stem.startNewSubPath(cx - 2.6f * u, cy);
+    stem.lineTo(cx - 4.5 * u, tip);
+    stem.lineTo(cx + 4.5 * u, tip);
+    stem.lineTo(cx + 2.6f * u, cy);
     stem.closeSubPath();
-    juce::ColourGradient chrome(kGrooveDark, cx - 4 * u, cy, kGrooveLight, cx + 4 * u, cy, false);
+    juce::ColourGradient chrome(kGrooveDark, cx - 4.5 * u, cy, kGrooveLight, cx + 4.5 * u, cy, false);
     chrome.addColour(0.32, kTextPrimary);
     chrome.addColour(0.58, kTextMuted);
     chrome.addColour(0.83, kHeaderTop);
     g.setGradientFill(chrome);
     g.fillPath(stem);
-    const juce::Rectangle<float> end(cx - 4 * u, tip - 2.6f * u, 8 * u, 5.2f * u);
+    g.setColour(juce::Colours::white.withAlpha(0.35f));
+    g.drawLine(juce::Line<float>(cx - 1.2f * u, cy, cx - 2.4f * u, tip), 1.0f);
+    const juce::Rectangle<float> end(cx - 4.5 * u, tip - 2.8f * u, 9 * u, 5.6f * u);
     g.setColour(kTextMuted);
     g.fillEllipse(end);
     g.setColour(kTextPrimary);
@@ -721,7 +760,7 @@ void HardwareLookAndFeel::drawLatch(juce::Graphics& g, juce::Rectangle<float> bo
         case Finish::Slate: pigment = juce::Colour(0xFF617887); break;
     }
     const float u = juce::jmin(bounds.getWidth(), bounds.getHeight()) / 40.0f;
-    const auto bezel = bounds.withSizeKeepingCentre(21 * u, 33 * u);
+    const auto bezel = bounds.withSizeKeepingCentre(36 * u, 33 * u);
     g.setColour(kGrooveLight);
     g.fillRoundedRectangle(bezel.translated(0.0f, u), 2 * u);
     g.setColour(kGrooveDark);
@@ -1401,17 +1440,37 @@ void HardwareLookAndFeel::drawMiniKeyboard(juce::Graphics& g, juce::Rectangle<in
                                            const juce::MidiKeyboardState& keyState) const
 {
     const auto b = bounds.toFloat();
-    g.setColour(juce::Colour(0xFF141311));
+    // Chassis bed: deep charcoal with a top rim highlight so the key bed
+    // reads as a recessed well cut into the panel.
+    juce::ColourGradient bed(juce::Colour(0xFF1E1D1A), b.getCentreX(), b.getY(),
+                             juce::Colour(0xFF0E0D0B), b.getCentreX(), b.getBottom(), false);
+    g.setGradientFill(bed);
     g.fillRoundedRectangle(b, 4.0f);
+    g.setColour(kGrooveLight.withAlpha(0.5f));
+    g.drawRoundedRectangle(b.reduced(0.5f), 4.0f, 1.0f);
 
     const float innerX = b.getX() + 3.0f;
     const float innerY = b.getY() + 3.0f;
     const float innerW = b.getWidth() - 6.0f;
     const float innerH = b.getHeight() - 6.0f;
 
-    // 22 white keys: C3 (48) .. C6 (84) -> 3 octaves + top C = 22 white keys
-    constexpr int kNumWhite = 22;
-    constexpr int kStartNote = 48; // C3
+    // Red/black felt strip lining the rear of the bed, behind the keys.
+    {
+        const float feltH = juce::jmin(7.0f, innerH * 0.10f);
+        juce::ColourGradient felt(juce::Colour(0xFF3A1210), innerX, innerY,
+                                  juce::Colour(0xFF0A0A0A), innerX, innerY + feltH, false);
+        g.setGradientFill(felt);
+        g.fillRect(innerX, innerY, innerW, feltH);
+        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        g.drawHorizontalLine(static_cast<int>(innerY + feltH), innerX, innerX + innerW);
+    }
+    // Keep the felt visible behind the upper key lips.
+    const float keyTop = innerY + 7.0f;
+    const float keyHeight = innerH - 7.0f;
+
+    // Four complete octaves: C2 (36) through C6 (84), 29 white keys.
+    constexpr int kNumWhite = 29;
+    constexpr int kStartNote = 36; // C2
     constexpr int kEndNote   = 84; // C6
     const float whiteW = innerW / static_cast<float>(kNumWhite);
 
@@ -1421,7 +1480,8 @@ void HardwareLookAndFeel::drawMiniKeyboard(juce::Graphics& g, juce::Rectangle<in
         return n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
     };
 
-    // Pass 1: White keys
+    // Pass 1: White keys — neutral white plastic with a key-lip bevel and
+    // ambient-occlusion shadow in the gap to the next key.
     int whiteIdx = 0;
     for (int note = kStartNote; note <= kEndNote; ++note)
     {
@@ -1429,25 +1489,33 @@ void HardwareLookAndFeel::drawMiniKeyboard(juce::Graphics& g, juce::Rectangle<in
             continue;
 
         const float kx = innerX + static_cast<float>(whiteIdx) * whiteW;
-        const juce::Rectangle<float> kr(kx + 0.5f, innerY, whiteW - 1.0f, innerH);
+        const juce::Rectangle<float> kr(kx + 0.5f, keyTop, whiteW - 1.0f, keyHeight);
         const bool down = keyState.isNoteOn(1, note);
 
-        juce::ColourGradient grad(down ? juce::Colour(0xFFE3A145) : juce::Colour(0xFFE8E2D0),
+        juce::ColourGradient grad(down ? juce::Colour(0xFFE3A145) : juce::Colour(0xFFF6F3EA),
                                   kr.getCentreX(), kr.getY(),
-                                  down ? juce::Colour(0xFFB37424) : juce::Colour(0xFFCBC3AC),
+                                  down ? juce::Colour(0xFFB37424) : juce::Colour(0xFFCFC9B8),
                                   kr.getCentreX(), kr.getBottom(), false);
         g.setGradientFill(grad);
-        g.fillRoundedRectangle(kr, 2.0f);
+        g.fillRoundedRectangle(kr, 1.5f);
 
+        // Key-lip bevel: bright top edge, shaded bottom edge.
+        g.setColour(juce::Colours::white.withAlpha(0.85f));
+        g.drawHorizontalLine(static_cast<int>(kr.getY()) + 1, kr.getX() + 1.0f, kr.getRight() - 1.0f);
+        g.setColour(juce::Colour(0xFF8A8578).withAlpha(0.8f));
+        g.drawHorizontalLine(static_cast<int>(kr.getBottom()) - 2, kr.getX() + 1.0f, kr.getRight() - 1.0f);
+        // Ambient occlusion in the inter-key gap.
+        g.setColour(juce::Colours::black.withAlpha(0.45f));
+        g.drawVerticalLine(static_cast<int>(kr.getRight()), kr.getY() + 2.0f, kr.getBottom() - 2.0f);
         g.setColour(juce::Colour(0xFF23211E).withAlpha(0.55f));
-        g.drawRoundedRectangle(kr, 2.0f, 0.8f);
+        g.drawRoundedRectangle(kr, 1.5f, 0.8f);
         ++whiteIdx;
     }
 
     // Pass 2: Black keys
     whiteIdx = 0;
-    const float blackW = whiteW * 0.60f;
-    const float blackH = innerH * 0.62f;
+    const float blackW = whiteW * 0.68f;
+    const float blackH = keyHeight * 0.62f;
     for (int note = kStartNote; note <= kEndNote; ++note)
     {
         if (!isBlackKey(note))
@@ -1457,16 +1525,23 @@ void HardwareLookAndFeel::drawMiniKeyboard(juce::Graphics& g, juce::Rectangle<in
         }
 
         const float kx = innerX + static_cast<float>(whiteIdx) * whiteW - blackW * 0.5f;
-        const juce::Rectangle<float> kr(kx, innerY, blackW, blackH);
+        const juce::Rectangle<float> kr(kx, keyTop, blackW, blackH);
         const bool down = keyState.isNoteOn(1, note);
 
-        juce::ColourGradient grad(down ? juce::Colour(0xFFD9953B) : juce::Colour(0xFF2D2B28),
+        // Cast shadow onto the white keys below and to the right.
+        g.setColour(juce::Colours::black.withAlpha(0.45f));
+        g.fillRoundedRectangle(kr.translated(1.5f, 3.0f), 1.5f);
+
+        juce::ColourGradient grad(down ? juce::Colour(0xFFD9953B) : juce::Colour(0xFF3A3835),
                                   kr.getCentreX(), kr.getY(),
-                                  down ? juce::Colour(0xFF8C5214) : juce::Colour(0xFF141311),
+                                  down ? juce::Colour(0xFF8C5214) : juce::Colour(0xFF0A0A0A),
                                   kr.getCentreX(), kr.getBottom(), false);
         g.setGradientFill(grad);
         g.fillRoundedRectangle(kr, 1.5f);
 
+        // Top bevel highlight so the black key reads as raised plastic.
+        g.setColour(juce::Colours::white.withAlpha(0.22f));
+        g.drawHorizontalLine(static_cast<int>(kr.getY()) + 1, kr.getX() + 1.0f, kr.getRight() - 1.0f);
         g.setColour(juce::Colour(0xFF0A0908));
         g.drawRoundedRectangle(kr, 1.5f, 0.8f);
     }

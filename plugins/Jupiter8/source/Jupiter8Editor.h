@@ -1,6 +1,10 @@
 #pragma once
 
 #include "BasePluginEditor.h"
+#include <array>
+#include <memory>
+
+class PluginProcessor;
 
 // Jupiter-8 hardware layout on top of the shared BasePluginEditor panel.
 // Controls are created once in the constructor; BasePluginEditor owns the
@@ -25,6 +29,9 @@ private:
     void drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h, const juce::String& text);
 
     juce::MidiKeyboardState keyboardState;
+    PluginProcessor& processor;
+    std::array<std::unique_ptr<juce::Component>, 3> selectorButtons;
+    std::unique_ptr<juce::Component> keyboardInput;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Jupiter8Editor)
 };
