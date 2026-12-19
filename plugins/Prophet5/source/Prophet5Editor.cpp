@@ -78,13 +78,15 @@ private:
 class Prophet5Editor::MiniKeyboard final : public juce::Component
 {
 public:
-    MiniKeyboard(juce::MidiKeyboardState& state, HardwareLookAndFeel& look)
-        : keyState(state), ui(look) {}
+    MiniKeyboard(PluginProcessor& p, juce::MidiKeyboardState& state, HardwareLookAndFeel& look)
+        : processor(p), keyState(state), ui(look) {}
 
     ~MiniKeyboard() override
     {
         releaseMouseNote();
     }
+
+    int getActiveMouseNote() const noexcept { return activeMouseNote; }
 
     void paint(juce::Graphics& g) override
     {
@@ -109,6 +111,15 @@ public:
 private:
     static constexpr int kStartNote = 48; // C3
     static constexpr int kEndNote   = 84; // C6
+
+    bool isHostNoteOn(int midiNote) const noexcept
+    {
+        if (midiNote < 0 || midiNote > 127)
+            return false;
+        if (midiNote < 64)
+            return (processor.getActiveNoteMaskLo() & (uint64_t { 1 } << static_cast<unsigned>(midiNote))) != 0u;
+        return (processor.getActiveNoteMaskHi() & (uint64_t { 1 } << static_cast<unsigned>(midiNote - 64))) != 0u;
+    }
 
     static bool isBlackKey(int midiNote) noexcept
     {
@@ -169,6 +180,7 @@ private:
         if (note >= 0)
         {
             activeMouseNote = note;
+            processor.pushUiNote(note, true, 0.85f);
             keyState.noteOn(1, note, 0.85f);
             repaint();
         }
@@ -178,12 +190,16 @@ private:
     {
         if (activeMouseNote >= 0)
         {
-            keyState.noteOff(1, activeMouseNote, 0.0f);
+            const int note = activeMouseNote;
             activeMouseNote = -1;
+            processor.pushUiNote(note, false, 0.0f);
+            if (!isHostNoteOn(note))
+                keyState.noteOff(1, note, 0.0f);
             repaint();
         }
     }
 
+    PluginProcessor& processor;
     juce::MidiKeyboardState& keyState;
     HardwareLookAndFeel& ui;
     int activeMouseNote = -1;
@@ -198,7 +214,7 @@ Prophet5Editor::Prophet5Editor(PluginProcessor& processorRef)
     programBank = std::make_unique<ProgramBank>(proc, hardware());
     addAndMakeVisible(*programBank);
 
-    miniKeyboard = std::make_unique<MiniKeyboard>(proc.getKeyboardState(), hardware());
+    miniKeyboard = std::make_unique<MiniKeyboard>(proc, proc.getKeyboardState(), hardware());
     addAndMakeVisible(*miniKeyboard);
 
     setSize(kEditorWidth, kEditorHeight);
@@ -377,6 +393,11 @@ void Prophet5Editor::refreshMeters()
     using namespace prophet5::ParamIDs;
     auto& apvts = proc.getAPVTS();
 
+    auto adsrDiff = [](const HardwareLookAndFeel::ADSR& a, const HardwareLookAndFeel::ADSR& b) noexcept
+    {
+        return a.attack != b.attack || a.decay != b.decay || a.sustain != b.sustain || a.release != b.release;
+    };
+
     proc.getEngine().copyOscilloscope(scopeSamples);
     displayedVoiceMask = proc.getEngine().getVoiceMask();
 
@@ -390,13 +411,55 @@ void Prophet5Editor::refreshMeters()
     ampAdsr.sustain = normaliseParam(apvts.getParameter(ampSustain));
     ampAdsr.release = normaliseParam(apvts.getParameter(ampRelease));
 
-    if (programBank)
-        programBank->repaint();
-    if (miniKeyboard)
-        miniKeyboard->repaint();
+    const int progIdx = proc.getFactoryPresetIndex();
+    if (!metersInitialized || progIdx != lastProgramIndex)
+    {
+        lastProgramIndex = progIdx;
+        if (programBank)
+            programBank->repaint();
+    }
 
-    repaint(kFilterAdsrRect);
-    repaint(kAmpAdsrRect);
-    repaint(kVoiceLedRect);
-    repaint(kScopeRect);
+    const uint64_t hostLo = proc.getActiveNoteMaskLo();
+    const uint64_t hostHi = proc.getActiveNoteMaskHi();
+    if (!metersInitialized || hostLo != lastHostNoteLo || hostHi != lastHostNoteHi)
+    {
+        lastHostNoteLo = hostLo;
+        lastHostNoteHi = hostHi;
+        auto& keyState = proc.getKeyboardState();
+        const int uiNote = miniKeyboard ? miniKeyboard->getActiveMouseNote() : -1;
+        for (int note = 48; note <= 84; ++note)
+        {
+            const bool hostOn = (note < 64)
+                                    ? ((hostLo & (uint64_t { 1 } << static_cast<unsigned>(note))) != 0u)
+                                    : ((hostHi & (uint64_t { 1 } << static_cast<unsigned>(note - 64))) != 0u);
+            if (hostOn || note == uiNote)
+                keyState.noteOn(1, note, 0.85f);
+            else
+                keyState.noteOff(1, note, 0.0f);
+        }
+        if (miniKeyboard)
+            miniKeyboard->repaint();
+    }
+
+    if (!metersInitialized || adsrDiff(filterAdsr, lastFilterAdsr))
+    {
+        lastFilterAdsr = filterAdsr;
+        repaint(kFilterAdsrRect.expanded(1, 2));
+    }
+    if (!metersInitialized || adsrDiff(ampAdsr, lastAmpAdsr))
+    {
+        lastAmpAdsr = ampAdsr;
+        repaint(kAmpAdsrRect.expanded(1, 2));
+    }
+    if (!metersInitialized || displayedVoiceMask != lastVoiceMask)
+    {
+        lastVoiceMask = displayedVoiceMask;
+        repaint(kVoiceLedRect.expanded(6));
+    }
+    if (!metersInitialized || scopeSamples != lastScopeSamples)
+    {
+        lastScopeSamples = scopeSamples;
+        repaint(kScopeRect.expanded(1, 2));
+    }
+    metersInitialized = true;
 }

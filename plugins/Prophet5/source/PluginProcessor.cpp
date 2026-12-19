@@ -3,13 +3,37 @@
 
 namespace
 {
+bool parseFloatStrict(const juce::String& raw, float& out) noexcept
+{
+    const auto s = raw.trim();
+    if (s.isEmpty() || !s.containsOnly("0123456789.-+eE") || !s.containsAnyOf("0123456789"))
+        return false;
+    const auto lower = s.toLowerCase();
+    if (lower.contains("inf") || lower.contains("nan"))
+        return false;
+    const float val = s.getFloatValue();
+    if (!prophet5::finiteValue(val))
+        return false;
+    out = val;
+    return true;
+}
+
 std::unique_ptr<juce::AudioParameterFloat> makePctParam(const char* id, const char* name, float defVal)
 {
     return std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID(id, 1), name,
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), defVal,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; }));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(
+                [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })
+            .withValueFromStringFunction(
+                [defVal](const juce::String& text)
+                {
+                    float pct = 0.0f;
+                    if (!parseFloatStrict(text.trim().replace("%", ""), pct))
+                        return defVal;
+                    return std::clamp(pct * 0.01f, 0.0f, 1.0f);
+                }));
 }
 
 std::unique_ptr<juce::AudioParameterFloat> makeBipolarPctParam(const char* id, const char* name, float defVal)
@@ -17,12 +41,21 @@ std::unique_ptr<juce::AudioParameterFloat> makeBipolarPctParam(const char* id, c
     return std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID(id, 1), name,
         juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), defVal,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int)
-            {
-                const int pct = juce::roundToInt(v * 100.0f);
-                return (pct > 0 ? "+" : "") + juce::String(pct) + "%";
-            }));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(
+                [](float v, int)
+                {
+                    const int pct = juce::roundToInt(v * 100.0f);
+                    return (pct > 0 ? "+" : "") + juce::String(pct) + "%";
+                })
+            .withValueFromStringFunction(
+                [defVal](const juce::String& text)
+                {
+                    float pct = 0.0f;
+                    if (!parseFloatStrict(text.trim().replace("%", ""), pct))
+                        return defVal;
+                    return std::clamp(pct * 0.01f, -1.0f, 1.0f);
+                }));
 }
 
 std::unique_ptr<juce::AudioParameterFloat> makeVolumeParam(const char* id, const char* name, float defGain)
@@ -48,10 +81,10 @@ std::unique_ptr<juce::AudioParameterFloat> makeVolumeParam(const char* id, const
                 [](const juce::String& text)
                 {
                     const auto trimmed = text.trim().toLowerCase();
-                    if (trimmed.startsWith("-inf") || trimmed == "inf")
+                    if (trimmed.isEmpty() || trimmed.contains("inf") || trimmed.contains("nan"))
                         return 0.0f;
-                    const float db = trimmed.replace("db", "").trim().getFloatValue();
-                    if (!prophet5::finiteValue(db) || db <= -60.0f)
+                    float db = 0.0f;
+                    if (!parseFloatStrict(trimmed.replace("db", ""), db) || db <= -60.0f)
                         return 0.0f;
                     return std::clamp(std::pow(10.0f, db / 20.0f), 0.0f, 1.0f);
                 }));
@@ -68,13 +101,54 @@ std::unique_ptr<juce::AudioParameterFloat> makeTimeParam(const char* id, const c
         range.setSkewForCentre(std::sqrt(minSec * maxSec) * 1.4f);
     return std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID(id, 1), name, range, defSec,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int)
-            {
-                if (v < 1.0f)
-                    return juce::String(juce::roundToInt(v * 1000.0f)) + " ms";
-                return juce::String(v, 2) + " s";
-            }));
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(
+                [](float v, int)
+                {
+                    const int ms = juce::roundToInt(v * 1000.0f);
+                    if (ms < 1000)
+                        return juce::String(ms) + " ms";
+                    return juce::String(v, 2) + " s";
+                })
+            .withValueFromStringFunction(
+                [minSec, maxSec, defSec](const juce::String& text)
+                {
+                    auto lower = text.trim().toLowerCase();
+                    bool isMs = false;
+                    if (lower.endsWith("ms"))
+                    {
+                        isMs = true;
+                        lower = lower.dropLastCharacters(2);
+                    }
+                    else if (lower.endsWith("s"))
+                    {
+                        lower = lower.dropLastCharacters(1);
+                    }
+                    float val = 0.0f;
+                    if (!parseFloatStrict(lower, val))
+                        return defSec;
+                    if (isMs)
+                        val *= 0.001f;
+                    return std::clamp(val, minSec, maxSec);
+                }));
+}
+
+std::unique_ptr<juce::AudioParameterFloat> makePwParam(const char* id, const char* name, float defVal)
+{
+    return std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(id, 1), name,
+        juce::NormalisableRange<float>(0.05f, 0.95f, 0.005f), defVal,
+        juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction(
+                [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })
+            .withValueFromStringFunction(
+                [defVal](const juce::String& text)
+                {
+                    float pct = 0.0f;
+                    if (!parseFloatStrict(text.trim().replace("%", ""), pct))
+                        return defVal;
+                    return std::clamp(pct * 0.01f, 0.05f, 0.95f);
+                }));
 }
 
 template <typename T>
@@ -154,6 +228,7 @@ PluginProcessor::PluginProcessor()
     raw.vintageDrift   = apvts.getRawParameterValue(vintageDrift);
     raw.masterTune     = apvts.getRawParameterValue(masterTune);
     raw.masterVolume   = apvts.getRawParameterValue(masterVolume);
+    lastParams         = readSynthParams();
 }
 
 PluginProcessor::~PluginProcessor() = default;
@@ -202,11 +277,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
             })));
     oscAGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscASaw, 1), "Saw A", true));
     oscAGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscAPulse, 1), "Pulse A", false));
-    oscAGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(oscAPW, 1), "PW A",
-        juce::NormalisableRange<float>(0.05f, 0.95f, 0.005f), 0.50f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
+    oscAGroup->addChild(makePwParam(oscAPW, "PW A", 0.50f));
     oscAGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscASync, 1), "Sync", false));
     layout.add(std::move(oscAGroup));
 
@@ -232,11 +303,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     oscBGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscBSaw, 1), "Saw B", true));
     oscBGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscBTri, 1), "Tri B", false));
     oscBGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscBPulse, 1), "Pulse B", false));
-    oscBGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(oscBPW, 1), "PW B",
-        juce::NormalisableRange<float>(0.05f, 0.95f, 0.005f), 0.50f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
+    oscBGroup->addChild(makePwParam(oscBPW, "PW B", 0.50f));
     oscBGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscBLoFreq, 1), "Lo-Freq", false));
     oscBGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscBKeyTrack, 1), "Keyboard", true));
     layout.add(std::move(oscBGroup));
@@ -254,13 +321,40 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
         cutRange.setSkewForCentre(1100.0f);
         filterGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID(cutoff, 1), "Cutoff", cutRange, 2800.0f,
-            juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-                [](float v, int)
-                {
-                    if (v >= 1000.0f)
-                        return juce::String(v * 0.001f, 2) + " kHz";
-                    return juce::String(juce::roundToInt(v)) + " Hz";
-                })));
+            juce::AudioParameterFloatAttributes()
+                .withStringFromValueFunction(
+                    [](float v, int)
+                    {
+                        if (v >= 1000.0f)
+                            return juce::String(v * 0.001f, 2) + " kHz";
+                        return juce::String(juce::roundToInt(v)) + " Hz";
+                    })
+                .withValueFromStringFunction(
+                    [](const juce::String& text)
+                    {
+                        auto lower = text.trim().toLowerCase();
+                        bool isKhz = false;
+                        if (lower.endsWith("khz"))
+                        {
+                            isKhz = true;
+                            lower = lower.dropLastCharacters(3);
+                        }
+                        else if (lower.endsWith("k"))
+                        {
+                            isKhz = true;
+                            lower = lower.dropLastCharacters(1);
+                        }
+                        else if (lower.endsWith("hz"))
+                        {
+                            lower = lower.dropLastCharacters(2);
+                        }
+                        float hz = 0.0f;
+                        if (!parseFloatStrict(lower, hz))
+                            return 2800.0f;
+                        if (isKhz)
+                            hz *= 1000.0f;
+                        return std::clamp(hz, 20.0f, 18000.0f);
+                    })));
     }
     filterGroup->addChild(makePctParam(resonance, "Resonance", 0.18f));
     filterGroup->addChild(makeBipolarPctParam(filterEnvAmt, "Env Amt", 0.35f));
@@ -576,7 +670,13 @@ bool PluginProcessor::producesMidi() const { return false; }
 
 bool PluginProcessor::isMidiEffect() const { return false; }
 
-double PluginProcessor::getTailLengthSeconds() const { return 2.0; }
+double PluginProcessor::getTailLengthSeconds() const
+{
+    const float rel = (raw.ampRelease != nullptr) ? raw.ampRelease->load(std::memory_order_relaxed) : 0.32f;
+    const double safeRel = prophet5::sanitizeParam(rel, 0.005, 8.0, 0.32);
+    // Worst-case vintageDrift scale (1.16) * ln(1e5) * 0.28 exponential decay to -100 dB
+    return std::clamp(safeRel * 1.16 * 3.23, 0.1, 30.0);
+}
 
 int PluginProcessor::getNumPrograms()
 {
@@ -613,7 +713,7 @@ int PluginProcessor::getFactoryPresetCount() const noexcept
 
 int PluginProcessor::getFactoryPresetIndex() const noexcept
 {
-    return currentProgramIndex;
+    return currentProgramIndex.load(std::memory_order_relaxed);
 }
 
 void PluginProcessor::setFactoryPreset(int index)
@@ -621,8 +721,10 @@ void PluginProcessor::setFactoryPreset(int index)
     const auto& presets = getFactoryPresets();
     if (index < 0 || index >= static_cast<int>(presets.size()))
         return;
-    currentProgramIndex = index;
+    currentProgramIndex.store(index, std::memory_order_relaxed);
+    presetEpoch.fetch_add(1u, std::memory_order_acq_rel);
     applyParamsToAPVTS(presets[static_cast<size_t>(index)].params);
+    presetEpoch.fetch_add(1u, std::memory_order_release);
 }
 
 const juce::String PluginProcessor::getFactoryPresetName(int index) const
@@ -633,11 +735,48 @@ const juce::String PluginProcessor::getFactoryPresetName(int index) const
     return "Default";
 }
 
+void PluginProcessor::pushUiNote(int midiNote, bool isNoteOn, float velocity) noexcept
+{
+    if (midiNote < 0 || midiNote > 127)
+        return;
+    const auto scope = uiNoteFifo.write(1);
+    if (scope.blockSize1 > 0)
+    {
+        auto& ev = uiNoteRing[static_cast<size_t>(scope.startIndex1)];
+        ev.note = static_cast<uint8_t>(midiNote);
+        ev.velocity = static_cast<uint8_t>(juce::jlimit(0, 127, juce::roundToInt(velocity * 127.0f)));
+        ev.isNoteOn = isNoteOn ? 1u : 0u;
+    }
+}
+
+void PluginProcessor::setHostNoteBit(int midiNote, bool down) noexcept
+{
+    if (midiNote < 0 || midiNote > 127)
+        return;
+    if (midiNote < 64)
+    {
+        const uint64_t bit = uint64_t { 1 } << static_cast<unsigned>(midiNote);
+        if (down)
+            activeNoteMaskLo.fetch_or(bit, std::memory_order_relaxed);
+        else
+            activeNoteMaskLo.fetch_and(~bit, std::memory_order_relaxed);
+    }
+    else
+    {
+        const uint64_t bit = uint64_t { 1 } << static_cast<unsigned>(midiNote - 64);
+        if (down)
+            activeNoteMaskHi.fetch_or(bit, std::memory_order_relaxed);
+        else
+            activeNoteMaskHi.fetch_and(~bit, std::memory_order_relaxed);
+    }
+}
+
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     juce::ignoreUnused(samplesPerBlock);
     engine.prepare(sampleRate);
-    keyboardState.reset();
+    activeNoteMaskLo.store(0u, std::memory_order_relaxed);
+    activeNoteMaskHi.store(0u, std::memory_order_relaxed);
     fpdL = 0x783AD71Bu;
     fpdR = 0xB67026D3u;
 }
@@ -650,7 +789,8 @@ void PluginProcessor::releaseResources()
 void PluginProcessor::reset()
 {
     engine.reset();
-    keyboardState.reset();
+    activeNoteMaskLo.store(0u, std::memory_order_relaxed);
+    activeNoteMaskHi.store(0u, std::memory_order_relaxed);
     fpdL = 0x783AD71Bu;
     fpdR = 0xB67026D3u;
 }
@@ -698,9 +838,35 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
     for (int ch = 0; ch < numChannels; ++ch)
         buffer.clear(ch, 0, numSamples);
 
-    keyboardState.processNextMidiBuffer(midiMessages, 0, numSamples, true);
+    const uint32_t epochBefore = presetEpoch.load(std::memory_order_acquire);
+    if ((epochBefore & 1u) == 0u)
+    {
+        const prophet5::SynthParams candidate = readSynthParams();
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (presetEpoch.load(std::memory_order_relaxed) == epochBefore)
+            lastParams = candidate;
+    }
+    const prophet5::SynthParams params = lastParams;
 
-    const prophet5::SynthParams params = readSynthParams();
+    // Lock-free drain of UI MiniKeyboard note events (no CriticalSection or allocations).
+    {
+        const int ready = uiNoteFifo.getNumReady();
+        if (ready > 0)
+        {
+            const auto scope = uiNoteFifo.read(ready);
+            auto dispatch = [this, &params](const UiNoteEvent& ev) noexcept
+            {
+                if (ev.isNoteOn && ev.velocity > 0)
+                    engine.handleNoteOn(ev.note, static_cast<float>(ev.velocity) / 127.0f, params);
+                else
+                    engine.handleNoteOff(ev.note, params);
+            };
+            for (int i = 0; i < scope.blockSize1; ++i)
+                dispatch(uiNoteRing[static_cast<size_t>(scope.startIndex1 + i)]);
+            for (int i = 0; i < scope.blockSize2; ++i)
+                dispatch(uiNoteRing[static_cast<size_t>(scope.startIndex2 + i)]);
+        }
+    }
 
     auto* outL = buffer.getWritePointer(0);
     auto* outR = (numChannels > 1) ? buffer.getWritePointer(1) : nullptr;
@@ -727,12 +893,31 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
         }
 
         const auto msg = metadata.getMessage();
-        if (msg.isNoteOn())
-            engine.handleNoteOn(msg.getNoteNumber(), msg.getFloatVelocity(), params);
-        else if (msg.isNoteOff())
-            engine.handleNoteOff(msg.getNoteNumber(), params);
-        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
-            engine.reset();
+        if (msg.isNoteOn(false))
+        {
+            const int note = msg.getNoteNumber();
+            const float vel = msg.getFloatVelocity();
+            engine.handleNoteOn(note, vel, params);
+            setHostNoteBit(note, vel > 0.0f);
+        }
+        else if (msg.isNoteOff(true))
+        {
+            const int note = msg.getNoteNumber();
+            engine.handleNoteOff(note, params);
+            setHostNoteBit(note, false);
+        }
+        else if (msg.isAllNotesOff())
+        {
+            engine.allNotesOff();
+            activeNoteMaskLo.store(0u, std::memory_order_relaxed);
+            activeNoteMaskHi.store(0u, std::memory_order_relaxed);
+        }
+        else if (msg.isAllSoundOff())
+        {
+            engine.allSoundOff();
+            activeNoteMaskLo.store(0u, std::memory_order_relaxed);
+            activeNoteMaskHi.store(0u, std::memory_order_relaxed);
+        }
         else if (msg.isPitchWheel())
             engine.handlePitchBend(msg.getPitchWheelValue());
         else if (msg.isController())
@@ -779,7 +964,7 @@ juce::AudioProcessorEditor* PluginProcessor::createEditor()
 void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
-    state.setProperty("currentProgram", currentProgramIndex, nullptr);
+    state.setProperty("currentProgram", currentProgramIndex.load(std::memory_order_relaxed), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary(*xml, destData);
 }
@@ -791,8 +976,12 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     {
         auto tree = juce::ValueTree::fromXml(*xmlState);
         if (tree.hasProperty("currentProgram"))
-            currentProgramIndex = juce::jlimit(0, getFactoryPresetCount() - 1, static_cast<int>(tree.getProperty("currentProgram")));
+            currentProgramIndex.store(
+                juce::jlimit(0, getFactoryPresetCount() - 1, static_cast<int>(tree.getProperty("currentProgram"))),
+                std::memory_order_relaxed);
+        presetEpoch.fetch_add(1u, std::memory_order_acq_rel);
         apvts.replaceState(tree);
+        presetEpoch.fetch_add(1u, std::memory_order_release);
     }
 }
 

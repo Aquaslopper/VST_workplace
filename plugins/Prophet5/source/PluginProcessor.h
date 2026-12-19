@@ -110,12 +110,26 @@ public:
     const prophet5::Prophet5Engine& getEngine() const noexcept { return engine; }
     juce::MidiKeyboardState& getKeyboardState() noexcept { return keyboardState; }
 
+    // Lock-free UI-keyboard -> audio thread note queue and host MIDI note mask.
+    void pushUiNote(int midiNote, bool isNoteOn, float velocity) noexcept;
+    uint64_t getActiveNoteMaskLo() const noexcept { return activeNoteMaskLo.load(std::memory_order_relaxed); }
+    uint64_t getActiveNoteMaskHi() const noexcept { return activeNoteMaskHi.load(std::memory_order_relaxed); }
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     prophet5::SynthParams readSynthParams() const noexcept;
 
     template <typename SampleType>
     void processBlockInternal(juce::AudioBuffer<SampleType>& buffer, juce::MidiBuffer& midiMessages);
+
+    void setHostNoteBit(int midiNote, bool down) noexcept;
+
+    struct UiNoteEvent
+    {
+        uint8_t note = 0;
+        uint8_t velocity = 0;
+        uint8_t isNoteOn = 0;
+    };
 
     struct FactoryPreset
     {
@@ -128,8 +142,16 @@ private:
     juce::AudioProcessorValueTreeState apvts;
     prophet5::Prophet5Engine engine;
     juce::MidiKeyboardState keyboardState;
-    int currentProgramIndex = 0;
+    std::atomic<int> currentProgramIndex { 11 }; // Matches APVTS defaults ("Init Raw Saw")
+    std::atomic<uint32_t> presetEpoch { 0 };     // Odd while writing a preset/state; guards torn reads
+    prophet5::SynthParams lastParams {}; // Audio-thread-only snapshot avoiding torn preset loads
     uint32_t fpdL = 0x783AD71Bu, fpdR = 0xB67026D3u;
+
+    static constexpr int kUiNoteFifoSize = 64;
+    juce::AbstractFifo uiNoteFifo { kUiNoteFifoSize };
+    std::array<UiNoteEvent, kUiNoteFifoSize> uiNoteRing {};
+    std::atomic<uint64_t> activeNoteMaskLo { 0 };
+    std::atomic<uint64_t> activeNoteMaskHi { 0 };
 
     // Cached atomic parameter pointers for zero-lookup audio-thread access
     struct RawParams
