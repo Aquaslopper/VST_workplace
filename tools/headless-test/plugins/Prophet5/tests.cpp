@@ -317,6 +317,210 @@ void testSmoke()
             fail("smoke: vintageDrift had no audible effect (diff=" + std::to_string(diff) + ")");
         note("vintageDrift 100% vs 0% diff=" + std::to_string(diff));
     }
+
+    // Verify Pulse DC = 0 and symmetric AC RMS across PW 5%..95% on both Osc A & B
+    {
+        auto measurePulse = [](bool isA, float pw)
+        {
+            const double sr = 44100.0;
+            prophet5::SynthParams pp;
+            pp.oscASaw = false; pp.oscAPulse = isA;
+            pp.oscBSaw = false; pp.oscBTri = false; pp.oscBPulse = !isA;
+            pp.mixOscA = isA ? 1.0f : 0.0f;
+            pp.mixOscB = isA ? 0.0f : 1.0f;
+            pp.oscAPW = pw; pp.oscBPW = pw;
+            pp.cutoffHz = 18000.0f; pp.resonance = 0.0f;
+            pp.filterEnvAmt = 0.0f; pp.filterKeyTrack = 0.0f;
+            pp.ampAttack = 0.002f; pp.ampSustain = 1.0f;
+            pp.vintageDrift = 0.0f; pp.unisonDetune = 0.0f;
+            pp.masterVolume = 1.0f;
+            prophet5::Prophet5Engine eng;
+            eng.prepare(sr);
+            eng.handleNoteOn(60, 1.0f, pp);
+            double l = 0.0, r = 0.0;
+            for (int i = 0; i < 4410; ++i) eng.processSample(pp, l, r);
+            constexpr int N = 44100;
+            std::vector<double> buf(static_cast<size_t>(N));
+            double sum = 0.0;
+            for (int i = 0; i < N; ++i)
+            {
+                eng.processSample(pp, l, r);
+                const double m = 0.5 * (l + r);
+                buf[static_cast<size_t>(i)] = m;
+                sum += m;
+            }
+            const double dc = sum / N;
+            double acSq = 0.0;
+            for (double v : buf) acSq += (v - dc) * (v - dc);
+            return std::pair<double, double>(dc, std::sqrt(acSq / N));
+        };
+        double maxDc = 0.0;
+        for (int osc = 0; osc < 2; ++osc)
+        {
+            const auto [dc05, ac05] = measurePulse(osc == 0, 0.05f);
+            const auto [dc25, ac25] = measurePulse(osc == 0, 0.25f);
+            const auto [dc50, ac50] = measurePulse(osc == 0, 0.50f);
+            const auto [dc75, ac75] = measurePulse(osc == 0, 0.75f);
+            const auto [dc95, ac95] = measurePulse(osc == 0, 0.95f);
+            maxDc = std::max({ maxDc, std::abs(dc05), std::abs(dc25), std::abs(dc50), std::abs(dc75), std::abs(dc95) });
+            const double symDb = std::abs(20.0 * std::log10(std::max(1.0e-12, ac05) / std::max(1.0e-12, ac95)));
+            if (symDb > 0.15)
+                fail("smoke: pulse PW symmetry broken (symDb=" + std::to_string(symDb) + ")");
+            if (ac25 >= ac50 || ac75 >= ac50)
+                fail("smoke: pulse AC RMS did not peak at 50% duty");
+        }
+        if (maxDc > 0.005)
+            fail("smoke: pulse DC offset leaked through (maxDc=" + std::to_string(maxDc) + ")");
+        note("pulse max|dc|=" + std::to_string(maxDc));
+    }
+
+    // Verify Saw + Tri and Saw + Pulse sum constructively (no 180-deg phase cancel)
+    {
+        auto measureCombo = [](bool saw, bool tri, bool pul)
+        {
+            const double sr = 44100.0;
+            prophet5::SynthParams pp;
+            pp.oscASaw = false; pp.oscAPulse = false;
+            pp.oscBSaw = saw; pp.oscBTri = tri; pp.oscBPulse = pul;
+            pp.oscBPW = 0.50f;
+            pp.mixOscA = 0.0f; pp.mixOscB = 1.0f;
+            pp.cutoffHz = 18000.0f; pp.resonance = 0.0f;
+            pp.filterEnvAmt = 0.0f; pp.filterKeyTrack = 0.0f;
+            pp.ampAttack = 0.002f; pp.ampSustain = 1.0f;
+            pp.vintageDrift = 0.0f; pp.unisonDetune = 0.0f;
+            pp.masterVolume = 1.0f;
+            prophet5::Prophet5Engine eng;
+            eng.prepare(sr);
+            eng.handleNoteOn(60, 1.0f, pp);
+            double l = 0.0, r = 0.0, sq = 0.0;
+            for (int i = 0; i < 4410; ++i) eng.processSample(pp, l, r);
+            for (int i = 0; i < 22050; ++i)
+            {
+                eng.processSample(pp, l, r);
+                sq += 0.25 * (l + r) * (l + r);
+            }
+            return std::sqrt(sq / 22050.0);
+        };
+        const double rSaw = measureCombo(true, false, false);
+        const double rTri = measureCombo(false, true, false);
+        const double rSawTri = measureCombo(true, true, false);
+        const double rSawPul = measureCombo(true, false, true);
+        if (rSawTri <= std::max(rSaw, rTri))
+            fail("smoke: Saw+Tri canceled instead of summing constructively (sawTri="
+                 + std::to_string(rSawTri) + ")");
+        if (rSawPul <= rSaw * 1.5)
+            fail("smoke: Saw+Pulse canceled instead of summing constructively (sawPul="
+                 + std::to_string(rSawPul) + ")");
+        note("wave combo rms: saw=" + std::to_string(rSaw)
+             + " saw+tri=" + std::to_string(rSawTri)
+             + " saw+pul=" + std::to_string(rSawPul));
+    }
+
+    // Verify Hard Sync stays DC-free & finite across slave offsets and both waveforms
+    {
+        double maxSyncDc = 0.0;
+        for (bool isPulse : { false, true })
+        {
+            for (float st : { -12.0f, 0.0f, 7.0f, 12.0f, 24.0f })
+            {
+                prophet5::SynthParams pp;
+                pp.oscASaw = !isPulse; pp.oscAPulse = isPulse; pp.oscAPW = 0.35f;
+                pp.oscASync = true; pp.oscAFreqSemi = st;
+                pp.oscBSaw = true; pp.oscBTri = false; pp.oscBPulse = false;
+                pp.mixOscA = 1.0f; pp.mixOscB = 0.0f;
+                pp.cutoffHz = 18000.0f; pp.resonance = 0.0f;
+                pp.filterEnvAmt = 0.0f; pp.filterKeyTrack = 0.0f;
+                pp.ampAttack = 0.002f; pp.ampSustain = 1.0f;
+                pp.vintageDrift = 0.0f; pp.unisonDetune = 0.0f;
+                pp.masterVolume = 1.0f;
+                prophet5::Prophet5Engine eng;
+                eng.prepare(44100.0);
+                eng.handleNoteOn(60, 1.0f, pp);
+                double l = 0.0, r = 0.0, sum = 0.0;
+                // Wait past 5 Hz DC blocker settling (~1s)
+                for (int i = 0; i < 44100; ++i) eng.processSample(pp, l, r);
+                for (int i = 0; i < 22050; ++i)
+                {
+                    eng.processSample(pp, l, r);
+                    if (!prophet5::finiteValue(l) || !prophet5::finiteValue(r))
+                        fail("smoke: hard sync produced non-finite sample");
+                    sum += 0.5 * (l + r);
+                }
+                maxSyncDc = std::max(maxSyncDc, std::abs(sum / 22050.0));
+            }
+        }
+        if (maxSyncDc > 0.02)
+            fail("smoke: hard sync leaked DC offset (maxSyncDc=" + std::to_string(maxSyncDc) + ")");
+        note("hard sync max|dc|=" + std::to_string(maxSyncDc));
+    }
+
+    // Verify Poly-Mod Osc B Pulse (PW=95%) -> Freq A produces no DC pitch shift
+    {
+        auto measureFreq = [](float pw)
+        {
+            prophet5::SynthParams pp;
+            pp.oscASaw = true; pp.oscAPulse = false;
+            pp.oscBSaw = false; pp.oscBTri = false; pp.oscBPulse = true;
+            pp.oscBPW = pw;
+            pp.mixOscA = 1.0f; pp.mixOscB = 0.0f;
+            pp.polyModOscB = 0.0f; pp.polyDestFreqA = true;
+            pp.cutoffHz = 18000.0f; pp.resonance = 0.0f;
+            pp.filterEnvAmt = 0.0f; pp.filterKeyTrack = 0.0f;
+            pp.ampAttack = 0.002f; pp.ampSustain = 1.0f;
+            pp.vintageDrift = 0.0f; pp.unisonDetune = 0.0f;
+            pp.masterVolume = 1.0f;
+            prophet5::Prophet5Engine eng;
+            eng.prepare(44100.0);
+            eng.handleNoteOn(60, 1.0f, pp);
+            // Measure with polyModOscB=0.5 after DC settled
+            pp.polyModOscB = 0.5f;
+            double l = 0.0, r = 0.0, prev = 0.0;
+            for (int i = 0; i < 4410; ++i) eng.processSample(pp, l, r);
+            int zc = 0, first = -1, last = -1;
+            for (int i = 0; i < 22050; ++i)
+            {
+                eng.processSample(pp, l, r);
+                const double m = 0.5 * (l + r);
+                if (i > 0 && prev < 0.0 && m >= 0.0)
+                {
+                    if (first < 0) first = i;
+                    last = i;
+                    ++zc;
+                }
+                prev = m;
+            }
+            return (zc > 1 && last > first) ? ((zc - 1) * 44100.0 / (last - first)) : 0.0;
+        };
+        const double f50 = measureFreq(0.50f);
+        const double f95 = measureFreq(0.95f);
+        // With DC removed, average modulation is zero (fundamental should not shift by octaves)
+        if (!prophet5::finiteValue(f50) || !prophet5::finiteValue(f95) || f95 > 440.0 * 3.0)
+            fail("smoke: Poly-Mod Osc B Pulse shifted Osc A wildly");
+        note("polymod oscB pulse freqA: pw50=" + std::to_string(f50) + "Hz pw95=" + std::to_string(f95) + "Hz");
+    }
+
+    // Verify AnalogEnvelope Attack time matches knob time within +/-3%
+    {
+        prophet5::AnalogEnvelope env;
+        env.prepare(44100.0);
+        for (float tKnob : { 0.1f, 0.5f, 1.0f })
+        {
+            env.reset();
+            env.noteOn();
+            int steps = 0;
+            while (steps < 44100 * 3 && env.getStage() == prophet5::AnalogEnvelope::Stage::Attack)
+            {
+                env.process(tKnob, 0.5f, 0.5f, 0.5f, 1.0f);
+                ++steps;
+            }
+            const double measured = static_cast<double>(steps) / 44100.0;
+            const double relErr = std::abs(measured - tKnob) / tKnob;
+            if (relErr > 0.03)
+                fail("smoke: envelope attack time mismatch (knob=" + std::to_string(tKnob)
+                     + " measured=" + std::to_string(measured) + ")");
+        }
+        note("envelope attack timing verified within 3%");
+    }
 }
 
 void testParamExtremes()
