@@ -134,7 +134,8 @@ public:
 
         nameLabel.setText(displayLabel.toUpperCase(), juce::dontSendNotification);
         nameLabel.setJustificationType(juce::Justification::centred);
-        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 10.5f : 12.0f));
+        nameLabel.setFont(editor.lookAndFeel.makeMediumFont(isCompact ? 11.5f : 13.0f));
+        nameLabel.setMinimumHorizontalScale(0.72f);
         const auto* paramWithId = dynamic_cast<const juce::AudioProcessorParameterWithID*>(&param);
         const bool isWarningParam = (paramWithId != nullptr && paramWithId->paramID == "bus_drive");
         nameLabel.setColour(juce::Label::textColourId, isWarningParam ? kWarningLabelColour : kLabelColour);
@@ -162,7 +163,7 @@ public:
         }
 
         valueLabel.setJustificationType(juce::Justification::centred);
-        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 11.0f : 12.5f));
+        valueLabel.setFont(editor.lookAndFeel.makeRegularFont(isCompact ? 11.5f : 13.0f));
         valueLabel.setColour(juce::Label::textColourId, kValueColour);
         valueLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(valueLabel);
@@ -193,7 +194,10 @@ public:
         auto area = getLocalBounds();
         const int labelH = isCompact ? 15 : 19;
         nameLabel.setBounds(area.removeFromTop(labelH));
-        valueLabel.setBounds(area.removeFromBottom(labelH));
+        if (valueLabel.isVisible())
+            valueLabel.setBounds(area.removeFromBottom(labelH));
+        else
+            valueLabel.setBounds(0, 0, 0, 0);
         if (isLamp) return;
         if (button)
         {
@@ -235,6 +239,11 @@ public:
     }
 
     void refreshDisplay() { syncFromParam(); }
+    void setValueLabelVisible(bool visible)
+    {
+        valueLabel.setVisible(visible);
+        resized();
+    }
 
 private:
     void configureSlider()
@@ -760,6 +769,11 @@ void BasePluginEditor::initPresetBar()
 void BasePluginEditor::layoutPresetBar()
 {
     if (!presetBar) return;
+    if (presetBarSuppressed)
+    {
+        presetBar->setVisible(false);
+        return;
+    }
 
     juce::String spacedTitle;
     const auto upper = processor.getName().toUpperCase();
@@ -818,6 +832,18 @@ void BasePluginEditor::setControlDragSensitivity(juce::AudioProcessorParameter& 
     for (auto& ctrl : panelControls)
         if (ctrl->matchesParameter(param))
             ctrl->setDragSensitivity(pixels);
+}
+
+void BasePluginEditor::setPanelValueLabelsVisible(bool visible)
+{
+    for (auto& ctrl : panelControls)
+        ctrl->setValueLabelVisible(visible);
+}
+
+void BasePluginEditor::setPresetBarVisible(bool visible)
+{
+    presetBarSuppressed = !visible;
+    if (presetBar) presetBar->setVisible(visible);
 }
 
 BasePluginEditor::~BasePluginEditor()
