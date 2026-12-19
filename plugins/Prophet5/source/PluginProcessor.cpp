@@ -378,15 +378,28 @@ prophet5::SynthParams PluginProcessor::readSynthParams() const noexcept
     return p;
 }
 
+// Preset #1 ("Init Raw Saw") is identical to the parameter defaults, so the program bank
+// highlights the right pad when the plugin loads. LFO amounts are chosen for the squared
+// depth law (vibrato about 0.3 semitone, PWM and filter sweeps keep their original depth).
 const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactoryPresets()
 {
     static const std::array<FactoryPreset, 12> kPresets {{
+        { "Init Raw Saw", prophet5::SynthParams {
+            0.0f, true, false, 0.50f, false,
+            0.0f, 6.0f, true, false, false, 0.50f, false, true,
+            0.78f, 0.72f, 0.0f, 0.0f,
+            0.0f, 0.0f, false, false, false,
+            3.5f, 1, 0.0f, false, false, false, false, false,
+            2800.0f, 0.18f, 0.35f, 0.50f, 0.015f, 0.45f, 0.35f, 0.35f,
+            0.008f, 0.35f, 0.78f, 0.32f, 0.35f,
+            false, 0.22f, 0.25f, 0.0f, 0.75f
+        }},
         { "Prophet Brass", prophet5::SynthParams {
             0.0f, true, false, 0.50f, false,
             0.0f, 8.0f, true, false, false, 0.50f, false, true,
             0.82f, 0.78f, 0.0f, 0.0f,
             0.0f, 0.0f, false, false, false,
-            4.2f, 1, 0.08f, true, true, false, false, false,
+            4.2f, 1, 0.18f, true, true, false, false, false,
             820.0f, 0.24f, 0.58f, 0.65f, 0.045f, 0.42f, 0.55f, 0.22f,
             0.025f, 0.30f, 0.85f, 0.22f, 0.45f,
             false, 0.24f, 0.28f, 0.0f, 0.78f
@@ -396,7 +409,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             0.0f, 0.0f, true, false, false, 0.50f, false, true,
             0.90f, 0.25f, 0.0f, 0.05f,
             0.62f, 0.0f, true, false, false,
-            5.5f, 1, 0.06f, true, false, false, false, false,
+            5.5f, 1, 0.16f, true, false, false, false, false,
             4800.0f, 0.22f, 0.32f, 0.80f, 0.008f, 0.55f, 0.38f, 0.28f,
             0.005f, 0.25f, 0.90f, 0.25f, 0.25f,
             true, 0.22f, 0.18f, 0.0f, 0.74f
@@ -406,7 +419,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             0.0f, 11.0f, true, false, true, 0.35f, false, true,
             0.72f, 0.72f, 0.04f, 0.0f,
             0.0f, 0.0f, false, false, false,
-            3.2f, 1, 0.22f, false, false, true, true, false,
+            3.2f, 1, 0.47f, false, false, true, true, false,
             1950.0f, 0.12f, 0.28f, 0.55f, 0.28f, 1.10f, 0.75f, 0.85f,
             0.32f, 0.75f, 0.85f, 0.92f, 0.30f,
             false, 0.48f, 0.32f, 0.0f, 0.76f
@@ -426,7 +439,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             7.0f, 3.0f, false, true, false, 0.50f, false, true,
             0.85f, 0.35f, 0.0f, 0.0f,
             0.12f, 0.48f, true, false, true,
-            2.4f, 1, 0.05f, false, false, true, false, false,
+            2.4f, 1, 0.22f, false, false, true, false, false,
             3400.0f, 0.28f, 0.42f, 0.75f, 0.002f, 0.85f, 0.10f, 1.10f,
             0.002f, 1.20f, 0.15f, 1.35f, 0.55f,
             false, 0.30f, 0.20f, 0.0f, 0.74f
@@ -436,7 +449,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             12.0f, -6.0f, false, false, true, 0.25f, false, true,
             0.76f, 0.64f, 0.0f, 0.0f,
             0.0f, 0.0f, false, false, false,
-            1.8f, 1, 0.15f, false, false, false, true, false,
+            1.8f, 1, 0.39f, false, false, false, true, false,
             1400.0f, 0.18f, 0.46f, 0.60f, 0.004f, 0.48f, 0.30f, 0.35f,
             0.004f, 0.55f, 0.58f, 0.42f, 0.50f,
             false, 0.35f, 0.25f, 0.0f, 0.76f
@@ -446,7 +459,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             -12.0f, 9.0f, true, false, false, 0.50f, false, true,
             0.72f, 0.78f, 0.06f, 0.0f,
             0.0f, 0.0f, false, false, false,
-            0.35f, 1, 0.35f, false, false, true, false, true,
+            0.35f, 1, 0.59f, false, false, true, false, true,
             680.0f, 0.64f, 0.52f, 0.50f, 0.85f, 2.20f, 0.45f, 1.40f,
             0.45f, 1.20f, 0.82f, 1.35f, 0.20f,
             false, 0.55f, 0.30f, 0.0f, 0.72f
@@ -466,7 +479,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             7.0f, 5.0f, true, false, true, 0.40f, false, true,
             0.78f, 0.68f, 0.0f, 0.0f,
             0.0f, 0.0f, false, false, false,
-            0.85f, 1, 0.18f, false, false, false, true, true,
+            0.85f, 1, 0.42f, false, false, false, true, true,
             1250.0f, 0.22f, 0.40f, 0.65f, 0.18f, 0.90f, 0.60f, 0.80f,
             0.09f, 0.60f, 0.80f, 0.85f, 0.30f,
             false, 0.42f, 0.26f, 0.0f, 0.74f
@@ -476,7 +489,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             -17.0f, -15.0f, false, true, true, 0.30f, true, false,
             0.85f, 0.45f, 0.12f, 0.12f,
             0.45f, 0.65f, true, true, true,
-            4.8f, 2, 0.28f, false, true, false, false, true,
+            4.8f, 2, 0.53f, false, true, false, false, true,
             1800.0f, 0.72f, -0.45f, 0.50f, 0.06f, 0.85f, 0.40f, 0.65f,
             0.015f, 0.50f, 0.75f, 0.65f, 0.20f,
             false, 0.35f, 0.40f, 0.0f, 0.70f
@@ -486,20 +499,10 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             0.0f, 0.0f, false, true, false, 0.50f, false, true,
             0.35f, 0.85f, 0.14f, 0.04f,
             0.0f, 0.0f, false, false, false,
-            5.4f, 1, 0.14f, true, true, false, false, false,
+            5.4f, 1, 0.17f, true, true, false, false, false,
             1150.0f, 0.14f, 0.22f, 0.85f, 0.04f, 0.28f, 0.65f, 0.24f,
             0.055f, 0.25f, 0.88f, 0.28f, 0.40f,
             false, 0.15f, 0.22f, 0.0f, 0.78f
-        }},
-        { "Init Raw Saw", prophet5::SynthParams {
-            0.0f, true, false, 0.50f, false,
-            0.0f, 6.0f, true, false, false, 0.50f, false, true,
-            0.78f, 0.72f, 0.0f, 0.0f,
-            0.0f, 0.0f, false, false, false,
-            3.5f, 1, 0.0f, false, false, false, false, false,
-            2800.0f, 0.18f, 0.35f, 0.50f, 0.015f, 0.45f, 0.35f, 0.35f,
-            0.008f, 0.35f, 0.78f, 0.32f, 0.35f,
-            false, 0.22f, 0.25f, 0.0f, 0.75f
         }}
     }};
     return kPresets;
@@ -583,7 +586,14 @@ const juce::String PluginProcessor::getName() const { return JucePlugin_Name; }
 bool PluginProcessor::acceptsMidi() const { return true; }
 bool PluginProcessor::producesMidi() const { return false; }
 bool PluginProcessor::isMidiEffect() const { return false; }
-double PluginProcessor::getTailLengthSeconds() const { return 2.0; }
+
+// Amp release is an RT60-style time (-60 dB at the knob value); the slowest voice runs 14 % long
+// and the envelope is only declared finished at -80 dB, so ~1.6x covers the audible tail.
+double PluginProcessor::getTailLengthSeconds() const
+{
+    const double release = static_cast<double>(raw.ampRelease->load(std::memory_order_relaxed));
+    return juce::jlimit(0.1, 14.0, release * 1.6);
+}
 
 int PluginProcessor::getNumPrograms() { return 1; }
 int PluginProcessor::getCurrentProgram() { return 0; }
