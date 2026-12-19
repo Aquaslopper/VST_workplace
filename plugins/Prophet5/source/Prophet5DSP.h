@@ -304,43 +304,86 @@ public:
         const double maxCutoff = std::min(oversampledRate * 0.23, sampleRate * 0.45);
         const double fc = std::clamp(cutoffHz, 16.0, maxCutoff);
         const double g = std::tan(3.14159265358979323846 * fc / oversampledRate);
-        const double G = g / (1.0 + g);
-        if (!finiteValue(g) || !finiteValue(G))
+        if (!finiteValue(g))
         {
             reset();
             return 0.0;
         }
 
-        const double k = std::clamp(resonance, 0.0, 1.0) * 3.92;
-        const double G2 = G * G;
-        const double G3 = G2 * G;
-        const double G4 = G2 * G2;
+        const double k = 4.0 * std::clamp(resonance, 0.0, 1.0);
 
-        // Pass-band gain compensation so bass stays solid with high resonance
-        const double comp = 1.0 + k * 0.35;
-
+        // Exact 4-pole nonlinear transistor/OTA ladder ODE (Stilson & Smith /
+        // Huovilainen / Zavalishin, The Art of VA Filter Design, Sec. 5.5):
+        //   dy1/dt = wc * (tanh(x - k*y4) - tanh(y1))
+        //   dy_i/dt = wc * (tanh(y_{i-1}) - tanh(y_i)),  i = 2..4
+        // Discretized with exact trapezoidal integration (TPT/ZDF) at 2x
+        // oversampling:
+        //   F_i = y_i - s_i - g * (tanh(y_{i-1}) - tanh(y_i)) = 0
+        //   s_i <- 2*y_i - s_i
+        // Solved with exact analytical 4-D Newton-Raphson (all pivots >= 1.0).
+        // Small-signal limit equals exact H(s) = 1 / ((1 + s/wc)^4 + 4*res);
+        // exact Barkhausen self-oscillation boundary is k = 4 (res = 1.0) at
+        // every cutoff frequency, with no passband boost or arbitrary clamps.
         double out = 0.0;
         for (int os = 0; os < 2; ++os)
         {
-            const double S = G3 * s1 + G2 * s2 + G * s3 + s4;
-            const double u = fastTanh((input * comp - k * S) / (1.0 + k * G4));
+            double y1 = s1;
+            double y2 = s2;
+            double y3 = s3;
+            double y4 = s4;
 
-            // 4 cascaded 1-pole ZDF sections with gentle analog nonlinearity
-            const double v1 = (u - s1) * G;
-            const double y1 = fastTanh(v1 + s1);
-            s1 = y1 + v1;
+            for (int it = 0; it < 8; ++it)
+            {
+                const double t0 = std::tanh(input - k * y4);
+                const double t1 = std::tanh(y1);
+                const double t2 = std::tanh(y2);
+                const double t3 = std::tanh(y3);
+                const double t4 = std::tanh(y4);
 
-            const double v2 = (y1 - s2) * G;
-            const double y2 = v2 + s2;
-            s2 = y2 + v2;
+                const double d0 = 1.0 - t0 * t0;
+                const double d1 = 1.0 - t1 * t1;
+                const double d2 = 1.0 - t2 * t2;
+                const double d3 = 1.0 - t3 * t3;
+                const double d4 = 1.0 - t4 * t4;
 
-            const double v3 = (y2 - s3) * G;
-            const double y3 = fastTanh(v3 + s3);
-            s3 = y3 + v3;
+                const double F1 = y1 - s1 - g * (t0 - t1);
+                const double F2 = y2 - s2 - g * (t1 - t2);
+                const double F3 = y3 - s3 - g * (t2 - t3);
+                const double F4 = y4 - s4 - g * (t3 - t4);
 
-            const double v4 = (y3 - s4) * G;
-            const double y4 = v4 + s4;
-            s4 = y4 + v4;
+                const double maxF = std::max(std::max(std::abs(F1), std::abs(F2)),
+                                             std::max(std::abs(F3), std::abs(F4)));
+                if (maxF < 1.0e-12)
+                    break;
+
+                // Exact forward substitution for J * dy = -F.
+                // Since g > 0, k >= 0, d_i in (0, 1], every a_i >= 1 and q_i <= 0,
+                // so (a4 - g*d3*q3) >= a4 >= 1.0 unconditionally.
+                const double a1 = 1.0 + g * d1;
+                const double a2 = 1.0 + g * d2;
+                const double a3 = 1.0 + g * d3;
+                const double a4 = 1.0 + g * d4;
+
+                const double p1 = -F1 / a1;
+                const double q1 = -(g * k * d0) / a1;
+
+                const double p2 = (-F2 + g * d1 * p1) / a2;
+                const double q2 = (g * d1 * q1) / a2;
+
+                const double p3 = (-F3 + g * d2 * p2) / a3;
+                const double q3 = (g * d2 * q2) / a3;
+
+                const double dy4 = (-F4 + g * d3 * p3) / (a4 - g * d3 * q3);
+                y1 += p1 + q1 * dy4;
+                y2 += p2 + q2 * dy4;
+                y3 += p3 + q3 * dy4;
+                y4 += dy4;
+            }
+
+            s1 = 2.0 * y1 - s1;
+            s2 = 2.0 * y2 - s2;
+            s3 = 2.0 * y3 - s3;
+            s4 = 2.0 * y4 - s4;
 
             out += y4;
         }
@@ -379,16 +422,19 @@ public:
         ampEnv.prepare(sampleRate);
         filter.prepare(sampleRate);
 
-        // Deterministic per-voice analog component calibration offsets
-        static constexpr std::array<float, kNumVoices> kPitchOffsets { -0.055f, 0.042f, -0.021f, 0.068f, -0.034f };
-        static constexpr std::array<float, kNumVoices> kCutoffOffsets { 0.975f, 1.022f, 0.992f, 1.031f, 0.981f };
-        static constexpr std::array<float, kNumVoices> kEnvScale { 0.97f, 1.03f, 0.99f, 1.04f, 0.96f };
-        static constexpr std::array<double, kNumVoices> kDriftRates { 0.13, 0.17, 0.11, 0.19, 0.14 };
+        // Deterministic per-voice analog component calibration offsets.
+        // At the 25% default these stay warm and subtle (~4 ct / ~3%); at 100%
+        // they give unmistakable vintage Rev 1/2 drift across voices.
+        static constexpr std::array<float, kNumVoices> kPitchOffsets { -0.15f, 0.12f, -0.06f, 0.17f, -0.10f };
+        static constexpr std::array<float, kNumVoices> kCutoffOffsets { 0.89f, 1.09f, 0.96f, 1.12f, 0.93f };
+        static constexpr std::array<float, kNumVoices> kEnvScale { 0.88f, 1.12f, 0.95f, 1.14f, 0.86f };
+        static constexpr std::array<double, kNumVoices> kDriftRates { 0.18, 0.27, 0.14, 0.31, 0.22 };
 
         pitchToleranceSemi = kPitchOffsets[static_cast<size_t>(voiceIndex)];
         cutoffTolerance = kCutoffOffsets[static_cast<size_t>(voiceIndex)];
         envTimeScale = kEnvScale[static_cast<size_t>(voiceIndex)];
         driftRateHz = kDriftRates[static_cast<size_t>(voiceIndex)];
+        declickTotal = std::clamp(static_cast<int>(sampleRate * 0.0015), 16, 256);
         reset();
     }
 
@@ -405,19 +451,27 @@ public:
         targetNoteFreq = 440.0;
         driftPhase = static_cast<double>(voiceIndex) * 1.25663706;
         noiseState = 0x9E3779B9u + static_cast<uint32_t>(voiceIndex) * 2654435761u;
+        lastVoiceOutL = 0.0;
+        lastVoiceOutR = 0.0;
+        declickL = 0.0;
+        declickR = 0.0;
+        declickLeft = 0;
         filterEnv.reset();
         ampEnv.reset();
         filter.reset();
     }
 
-    void startNote(int midiNote, float vel, uint64_t age, bool hardResetPhase) noexcept
+    void startNote(int midiNote, float vel, uint64_t age, bool hardResetPhase, double glideFromFreq = -1.0) noexcept
     {
         midiNote = std::clamp(midiNote, 0, 127);
         if (!finiteValue(vel))
             vel = 0.0f;
         vel = std::clamp(vel, 0.0f, 1.0f);
         const double newFreq = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
-        if (noteNumber < 0)
+        const bool wasActive = ampEnv.isActive();
+        if (!wasActive)
+            currentNoteFreq = (finiteValue(glideFromFreq) && glideFromFreq > 0.0) ? glideFromFreq : newFreq;
+        else if (noteNumber < 0)
             currentNoteFreq = newFreq;
 
         noteNumber = midiNote;
@@ -426,7 +480,15 @@ public:
         ageCounter = age;
         sustainHeld = false;
 
-        if (hardResetPhase)
+        if (wasActive)
+        {
+            // Keep oscillators/filter continuous and crossfade from the previous
+            // output over ~1.5 ms to eliminate clicks when stealing/retriggering.
+            declickL = lastVoiceOutL;
+            declickR = lastVoiceOutR;
+            declickLeft = declickTotal;
+        }
+        else if (hardResetPhase)
         {
             phaseA = 0.0;
             phaseB = 0.0;
@@ -464,7 +526,12 @@ public:
                       double& outRight) noexcept
     {
         if (!ampEnv.isActive())
+        {
+            lastVoiceOutL = 0.0;
+            lastVoiceOutR = 0.0;
+            declickLeft = 0;
             return;
+        }
 
         if (!finiteValue(currentNoteFreq) || !finiteValue(targetNoteFreq))
         {
@@ -514,7 +581,7 @@ public:
 
         // Slow analog thermal drift
         driftPhase = wrap01(driftPhase + driftRateHz / sampleRate);
-        const double thermalDriftSemi = std::sin(driftPhase * kTwoPi) * 0.045 * vintageDrift;
+        const double thermalDriftSemi = std::sin(driftPhase * kTwoPi) * 0.10 * vintageDrift;
         const double staticSlopSemi = static_cast<double>(pitchToleranceSemi) * vintageDrift;
         const float envScale = static_cast<float>(1.0 + (static_cast<double>(envTimeScale) - 1.0) * vintageDrift);
 
@@ -627,11 +694,8 @@ public:
         xorshift32(noiseState);
         const double noise = (static_cast<double>(noiseState & 0xFFFFu) / 32767.5) - 1.0;
 
-        // Mixer (gentle analog mixer saturation before filter)
-        double mixed = sigA * mixOscA
-                       + sigB * mixOscB
-                       + noise * mixNoise * 0.55;
-        mixed = fastTanh(mixed * 0.65);
+        // Clean linear mixer (no hidden limiter / 0.65 cut before the filter)
+        const double mixed = (sigA * mixOscA + sigB * mixOscB + noise * mixNoise * 0.55) * 0.5;
 
         // Filter cutoff modulation (Keyboard Track + Filter Env + Poly-Mod + LFO + Voice Slop)
         const double keyTrackOctaves = ((static_cast<double>(noteNumber) - 60.0) / 12.0) * filterKeyTrack;
@@ -656,8 +720,24 @@ public:
 
         if (finiteValue(voiceOut) && finiteValue(panL) && finiteValue(panR))
         {
-            outLeft += voiceOut * panL;
-            outRight += voiceOut * panR;
+            double vL = voiceOut * panL;
+            double vR = voiceOut * panR;
+            if (declickLeft > 0)
+            {
+                const double fade = static_cast<double>(declickLeft) / static_cast<double>(declickTotal);
+                vL += (declickL - vL) * fade;
+                vR += (declickR - vR) * fade;
+                --declickLeft;
+            }
+            lastVoiceOutL = vL;
+            lastVoiceOutR = vR;
+            outLeft += vL;
+            outRight += vR;
+        }
+        else
+        {
+            lastVoiceOutL = 0.0;
+            lastVoiceOutR = 0.0;
         }
     }
 
@@ -675,6 +755,12 @@ private:
     double phaseA = 0.0;
     double phaseB = 0.0;
     double lastOscB = 0.0;
+    double lastVoiceOutL = 0.0;
+    double lastVoiceOutR = 0.0;
+    double declickL = 0.0;
+    double declickR = 0.0;
+    int declickLeft = 0;
+    int declickTotal = 64;
 
     float pitchToleranceSemi = 0.0f;
     float cutoffTolerance = 1.0f;
@@ -712,6 +798,7 @@ public:
         nextRoundRobin = 0;
         noteAge = 0;
         unisonActiveNote = -1;
+        lastNoteFreq = -1.0;
         lfoPhase = 0.0;
         pitchBendSemitones = 0.0;
         modWheel = 0.0;
@@ -735,21 +822,26 @@ public:
             return;
         }
 
+        const double newFreq = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
+        const double glideFrom = (finiteValue(p.glideSec) && p.glideSec > 0.001f && lastNoteFreq > 0.0) ? lastNoteFreq : -1.0;
+        lastNoteFreq = newFreq;
+
         if (p.unison)
         {
             const bool wasInactive = (unisonActiveNote < 0);
             unisonActiveNote = midiNote;
             for (int i = 0; i < kNumVoices; ++i)
-                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, wasInactive);
+                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, wasInactive, glideFrom);
             return;
         }
+        unisonActiveNote = -1;
 
         // 1. Retrigger voice if already playing this note
         for (int i = 0; i < kNumVoices; ++i)
         {
             if (voices[static_cast<size_t>(i)].getNoteNumber() == midiNote && voices[static_cast<size_t>(i)].isActive())
             {
-                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, false);
+                voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, false, glideFrom);
                 return;
             }
         }
@@ -761,7 +853,7 @@ public:
             if (!voices[static_cast<size_t>(idx)].isActive())
             {
                 nextRoundRobin = (idx + 1) % kNumVoices;
-                voices[static_cast<size_t>(idx)].startNote(midiNote, velocity, ++noteAge, true);
+                voices[static_cast<size_t>(idx)].startNote(midiNote, velocity, ++noteAge, true, glideFrom);
                 return;
             }
         }
@@ -789,7 +881,7 @@ public:
         }
 
         nextRoundRobin = (stealIdx + 1) % kNumVoices;
-        voices[static_cast<size_t>(stealIdx)].startNote(midiNote, velocity, ++noteAge, true);
+        voices[static_cast<size_t>(stealIdx)].startNote(midiNote, velocity, ++noteAge, true, glideFrom);
     }
 
     void handleNoteOff(int midiNote, const SynthParams& p) noexcept
@@ -888,12 +980,12 @@ public:
         if (!finiteValue(sumR))
             sumR = 0.0;
 
-        // Gain staging + warm analog output soft-clipper. The final clamp is
-        // deliberately after saturation so a state error cannot create a blast.
-        const double masterVolume = finiteValue(p.masterVolume) ? std::clamp(static_cast<double>(p.masterVolume), 0.0, 1.0) : 0.0;
-        const double gain = masterVolume * (p.unison ? 0.34 : 0.48);
-        outL = std::clamp(fastTanh(sumL * gain), -2.0, 2.0);
-        outR = std::clamp(fastTanh(sumR * gain), -2.0, 2.0);
+        // Output gain staging: keep full dynamic range with no hidden 0 dBFS
+        // limiter/soft-clipper on the master bus. Only the hard [-2.0, 2.0]
+        // (+6 dBFS) safety clamp protects against math-bug blasts.
+        const double masterVolume = sanitizeParam(p.masterVolume, 0.0, 1.0, 0.0);
+        outL = std::clamp(sumL * masterVolume, -2.0, 2.0);
+        outR = std::clamp(sumR * masterVolume, -2.0, 2.0);
         if (!finiteValue(outL))
             outL = 0.0;
         if (!finiteValue(outR))
@@ -940,6 +1032,7 @@ private:
     int nextRoundRobin = 0;
     int unisonActiveNote = -1;
     uint64_t noteAge = 0;
+    double lastNoteFreq = -1.0;
 
     double lfoPhase = 0.0;
     double pitchBendSemitones = 0.0;

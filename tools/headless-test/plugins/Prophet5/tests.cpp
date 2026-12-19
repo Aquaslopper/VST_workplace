@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -144,6 +145,178 @@ void testSmoke()
         fail("smoke: note release did not decay (tailLate rms=" + std::to_string(tailLate.rms) + ")");
     note("held rms=" + std::to_string(held.rms) + " peak=" + std::to_string(held.peak)
          + " tailLate rms=" + std::to_string(tailLate.rms));
+
+    // Verify full output headroom (no hidden 0 dBFS limiter or half-gain cut)
+    {
+        auto open = p;
+        open.cutoffHz = 18000.0f;
+        open.resonance = 0.0f;
+        open.ampAttack = 0.002f;
+        open.ampSustain = 1.0f;
+        open.masterVolume = 1.0f;
+        engine.reset();
+        for (int n : { 48, 55, 60, 64, 67 })
+            engine.handleNoteOn(n, 1.0f, open);
+        render(engine, open, 4000);
+        const auto chord = render(engine, open, 44100);
+        checkStats(chord, "smoke open 5-note chord", true);
+        if (chord.peak <= 1.0)
+            fail("smoke: open 5-note chord at 100% volume unexpectedly limited <= 1.0 (peak="
+                 + std::to_string(chord.peak) + ")");
+        note("open 5-note chord @ 100%: peak=" + std::to_string(chord.peak)
+             + " rms=" + std::to_string(chord.rms));
+    }
+
+    // Verify ladder filter obeys exact 4-pole DSP law:
+    //   1. Small-signal response matches |1 / ((1 + j*f/fc)^4 + 4*res)|
+    //   2. Strictly stable (no self-oscillation) for res < 1.0 at all cutoffs
+    //   3. Bounded output even for full-scale square wave at res = 1.0
+    {
+        const double sr = 44100.0;
+        prophet5::ProphetLadderFilter flt;
+        flt.prepare(sr);
+
+        double maxErrDb = 0.0;
+        const double fc = 1000.0;
+        const double inAmp = 1.0e-4;
+        const double inRms = inAmp / std::sqrt(2.0);
+        for (double res : { 0.0, 0.25, 0.50, 0.75, 0.90, 0.95 })
+        {
+            const double k = 4.0 * res;
+            for (double tf : { 100.0, 900.0, 1000.0 })
+            {
+                flt.reset();
+                double sq = 0.0;
+                const int skip = 12000, n = 8000;
+                for (int i = 0; i < skip + n; ++i)
+                {
+                    const double y = flt.process(inAmp * std::sin(prophet5::kTwoPi * tf * i / sr), fc, res);
+                    if (i >= skip)
+                        sq += y * y;
+                }
+                const double simDb = 20.0 * std::log10(std::max(1.0e-12, std::sqrt(sq / n) / inRms));
+                const std::complex<double> pC(1.0, tf / fc);
+                const std::complex<double> H = 1.0 / (pC * pC * pC * pC + k);
+                const double theoryDb = 20.0 * std::log10(std::abs(H));
+                maxErrDb = std::max(maxErrDb, std::abs(simDb - theoryDb));
+            }
+        }
+        if (maxErrDb > 0.1)
+            fail("smoke: ladder small-signal response deviates from theory (maxErrDb="
+                 + std::to_string(maxErrDb) + ")");
+
+        double maxSubCritTail = 0.0;
+        for (double testFc : { 200.0, 703.0, 3000.0, 10000.0 })
+        {
+            for (double res : { 0.75, 0.90, 0.95 })
+            {
+                flt.reset();
+                double tailPk = 0.0;
+                for (int i = 0; i < 44100; ++i)
+                {
+                    const double y = flt.process(i == 0 ? 0.5 : 0.0, testFc, res);
+                    if (i > 40000)
+                        tailPk = std::max(tailPk, std::abs(y));
+                }
+                maxSubCritTail = std::max(maxSubCritTail, tailPk);
+            }
+        }
+        if (maxSubCritTail > 1.0e-4)
+            fail("smoke: ladder self-oscillates below res=1.0 (tailPk="
+                 + std::to_string(maxSubCritTail) + ")");
+
+        flt.reset();
+        double sqMaxPk = 0.0;
+        for (int i = 0; i < 44100; ++i)
+        {
+            const double x = (i % 441 < 220) ? 1.0 : -1.0;
+            sqMaxPk = std::max(sqMaxPk, std::abs(flt.process(x, 3000.0, 1.0)));
+        }
+        if (sqMaxPk >= 1.0)
+            fail("smoke: ladder exceeded unity on full-scale square @ res=1.0 (pk="
+                 + std::to_string(sqMaxPk) + ")");
+
+        note("ladder theory maxErr=" + std::to_string(maxErrDb) + " dB"
+             + " subCritTail=" + std::to_string(maxSubCritTail)
+             + " sq@res1.0 pk=" + std::to_string(sqMaxPk));
+    }
+
+    // Verify voice stealing crossfades without a sharp click/step
+    {
+        prophet5::Prophet5Engine stealEng;
+        stealEng.prepare(44100.0);
+        auto sp = makeProbeParams();
+        for (int n : { 49, 51, 54, 56, 58 })
+            stealEng.handleNoteOn(n, 0.85f, sp);
+        double prevL = 0.0, prevR = 0.0;
+        for (int i = 0; i < 4000; ++i)
+            stealEng.processSample(sp, prevL, prevR);
+        stealEng.handleNoteOn(73, 0.85f, sp);
+        double l = 0.0, r = 0.0;
+        stealEng.processSample(sp, l, r);
+        const double jump = std::max(std::abs(l - prevL), std::abs(r - prevR));
+        if (jump > 0.20)
+            fail("smoke: voice steal caused large click jump=" + std::to_string(jump));
+        note("voice steal first-sample jump=" + std::to_string(jump));
+    }
+
+    // Verify poly-mode glide actually glides from the previous note
+    {
+        auto p0 = makeProbeParams();
+        auto p1 = makeProbeParams();
+        p0.glideSec = 0.0f;
+        p1.glideSec = 1.0f;
+        prophet5::Prophet5Engine e0, e1;
+        e0.prepare(44100.0);
+        e1.prepare(44100.0);
+        e0.handleNoteOn(48, 0.9f, p0);
+        e1.handleNoteOn(48, 0.9f, p1);
+        render(e0, p0, 2000);
+        render(e1, p1, 2000);
+        e0.handleNoteOn(72, 0.9f, p0);
+        e1.handleNoteOn(72, 0.9f, p1);
+        double sq = 0.0;
+        for (int i = 0; i < 8000; ++i)
+        {
+            double l0, r0, l1, r1;
+            e0.processSample(p0, l0, r0);
+            e1.processSample(p1, l1, r1);
+            sq += 0.5 * ((l0 - l1) * (l0 - l1) + (r0 - r1) * (r0 - r1));
+        }
+        const double diff = std::sqrt(sq / 8000.0);
+        if (diff < 0.05)
+            fail("smoke: poly-mode glide had no audible effect (diff=" + std::to_string(diff) + ")");
+        note("poly glide diff=" + std::to_string(diff));
+    }
+
+    // Verify vintageDrift produces measurable voice-to-voice variation at 100% vs 0%
+    {
+        auto p0 = makeProbeParams();
+        auto p1 = makeProbeParams();
+        p0.vintageDrift = 0.0f;
+        p1.vintageDrift = 1.0f;
+        prophet5::Prophet5Engine e0, e1;
+        e0.prepare(44100.0);
+        e1.prepare(44100.0);
+        e0.handleNoteOn(60, 0.9f, p0);
+        e1.handleNoteOn(60, 0.9f, p1);
+        e0.handleNoteOn(64, 0.9f, p0);
+        e1.handleNoteOn(64, 0.9f, p1);
+        e0.handleNoteOn(67, 0.9f, p0);
+        e1.handleNoteOn(67, 0.9f, p1);
+        double sq = 0.0;
+        for (int i = 0; i < 16000; ++i)
+        {
+            double l0, r0, l1, r1;
+            e0.processSample(p0, l0, r0);
+            e1.processSample(p1, l1, r1);
+            sq += 0.5 * ((l0 - l1) * (l0 - l1) + (r0 - r1) * (r0 - r1));
+        }
+        const double diff = std::sqrt(sq / 16000.0);
+        if (diff < 0.05)
+            fail("smoke: vintageDrift had no audible effect (diff=" + std::to_string(diff) + ")");
+        note("vintageDrift 100% vs 0% diff=" + std::to_string(diff));
+    }
 }
 
 void testParamExtremes()
