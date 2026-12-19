@@ -99,6 +99,8 @@ T ditherOut(double x, uint32_t& seed) noexcept
     int exp = 0;
     std::frexp(x, &exp);
     const double n = (static_cast<double>(xorshift32(seed)) - 2147483648.0) * (sizeof(T) == 4 ? 5.5e-36 : 1.1e-44);
+    // Same mandatory §7 hard guard after dither noise is added; this is not a
+    // soft/master limiter and cannot pull peaks below the allowed ±2.0 range.
     return static_cast<T>(juce::jlimit(-2.0, 2.0, x + std::ldexp(n, exp + 62)));
 }
 } // namespace
@@ -935,6 +937,10 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             const double k = juce::jlimit(0.0, 3.95, (smReso - 0.5) * 0.34);
             const double G2 = G * G, G3 = G2 * G, G4 = G3 * G;
             const double S = G3 * v.ladS1 + G2 * v.ladS2 + G * v.ladS3 + v.ladS4;
+            // Resonant ladder feedback protection (AGENTS.md §7): tanh is
+            // inside the resonance return term, preventing runaway state while
+            // preserving the requested resonant filter character. Resonance is
+            // also bounded above at k <= 3.95; this is not a master limiter.
             const double u = (hp * (1.0 + k * 0.24) - k * std::tanh(S)) / (1.0 + k * G4);
             auto stg = [&](double in, double& s) noexcept
             {
@@ -963,7 +969,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             sum += fltOut * amp;
         }
 
-        // BBD Chorus (I / II / Off, fixed rates/depths like hardware)
+        // BBD chorus (I / II / Off) is feed-forward: the delayed tap is mixed
+        // at the output but never returned to its own write input. Therefore it
+        // has no feedback loop to saturate; the shared output safety guard still applies.
         double gL = sum, gR = sum;
         if (chorusSize >= 16 && chorusMode != 0)
         {
@@ -995,12 +1003,16 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         double fxL = gL, fxR = gR;
         const double cutoff = 700.0 + 15000.0 * fxToneSmoothed;
         const double toneAlpha = 1.0 - std::exp(-kTwoPi * cutoff / currentSampleRate);
-        effectToneStateL += toneAlpha * (gL - effectToneStateL);
-        effectToneStateR += toneAlpha * (gR - effectToneStateR);
+        // The EFX tone smoother is recursive too: its state feedback receives
+        // a soft saturation (AGENTS.md §7), then an explicit finite/magnitude guard.
+        effectToneStateL = std::tanh(effectToneStateL + toneAlpha * (gL - effectToneStateL));
+        effectToneStateR = std::tanh(effectToneStateR + toneAlpha * (gR - effectToneStateR));
         effectToneStateL = finiteValue(effectToneStateL) && std::abs(effectToneStateL) <= 100.0 ? effectToneStateL : 0.0;
         effectToneStateR = finiteValue(effectToneStateR) && std::abs(effectToneStateR) <= 100.0 ? effectToneStateR : 0.0;
         if (effectTypeValue >= 1 && effectTypeValue <= 4)
         {
+            // These tanh stages are the user-selected distortion/drive sound,
+            // not hidden master-bus limiters; they are bypassed with EFX Off.
             const double drive = effectTypeValue == 1 ? 1.0 + 12.0 * fxDepthSmoothed
                 : effectTypeValue == 2 ? 1.0 + 28.0 * fxDepthSmoothed
                 : effectTypeValue == 3 ? 1.0 + 40.0 * fxDepthSmoothed
@@ -1038,6 +1050,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         }
         else if (effectTypeValue == 6) // Four-stage stereo all-pass phaser
         {
+            // AGENTS.md §7 phaser-loop protection: each all-pass recurrence
+            // feeds a tanh-saturated output back as y1, keeping the recursive
+            // state bounded; the outer state guard below handles corrupted values.
             effectModPhase = wrap01(effectModPhase + (0.15 + 1.8 * fxDepthSmoothed) * dt);
             const double sweep = 0.5 + 0.5 * std::sin(kTwoPi * effectModPhase);
             const double coefficient = 0.18 + 0.76 * fxDepthSmoothed * sweep;
@@ -1050,7 +1065,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
                     double& y1 = phaserY1[static_cast<size_t>(ch)][static_cast<size_t>(stage)];
                     const double y = coefficient * x + x1 - coefficient * y1;
                     x1 = x;
-                    y1 = finiteValue(y) && std::abs(y) <= 100.0 ? y : 0.0;
+                    const double saturatedY = std::tanh(y);
+                    y1 = finiteValue(saturatedY) && std::abs(saturatedY) <= 100.0 ? saturatedY : 0.0;
                     x = y1;
                 }
                 if (ch == 0) fxL = effectToneStateL + 0.7 * fxDepthSmoothed * (x - effectToneStateL);
@@ -1058,8 +1074,12 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             }
         }
 
-        // Dedicated delay. Delay types with modulation use fixed, bounded
-        // modulation ranges; feedback is conservative and saturated in-loop.
+        // Delay / flanger feedback protection (AGENTS.md §7): every delay
+        // type, including Flanger and Delay + Chorus, returns through the same
+        // per-channel write below, where tanh saturates the feedback sum.
+        // Feedback is fixed at <= 0.28 (<= 0.12 for Chorus 1/2 and Flanger;
+        // Delay + Chorus uses <= 0.28); the bounded delay read and final [-2, 2] guard are additional
+        // defenses, not substitutes for the in-loop saturation.
         effectModPhase = wrap01(effectModPhase + 0.23 * dt);
         double delaySeconds = fxDelayTimeSmoothed;
         bool modulatedDelay = false;
@@ -1087,14 +1107,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         double* delayR = effectDelayBuffer.getWritePointer(1);
         const double dryForDelayL = finiteValue(fxL) ? juce::jlimit(-8.0, 8.0, fxL) : 0.0;
         const double dryForDelayR = finiteValue(fxR) ? juce::jlimit(-8.0, 8.0, fxR) : 0.0;
+        // §7 in-loop soft clipper: both normal and cross-feedback panning paths
+        // saturate before re-entering the delay ring; no feedback branch bypasses it.
         delayL[effectDelayWrite] = std::tanh(dryForDelayL + feedback * (delayTypeValue == 1 ? delayWetR : delayWetL));
         delayR[effectDelayWrite] = std::tanh(dryForDelayR + feedback * (delayTypeValue == 1 ? delayWetL : delayWetR));
         if (++effectDelayWrite >= effectDelaySize) effectDelayWrite = 0;
         fxL += fxDelayLevelSmoothed * delayWetL;
         fxR += fxDelayLevelSmoothed * delayWetR;
 
-        // Four damped parallel-comb lines form a small Schroeder-style reverb.
-        // Per-loop tanh saturation plus sub-unity RT60 feedback satisfy AGENTS §7.
+        // Reverb / comb-filter feedback protection (AGENTS.md §7): each of the
+        // eight parallel-comb loops below places tanh saturation in its own
+        // feedback write. RT60-derived feedback is capped at 0.985; the soft
+        // clipper is still required because that high coefficient alone is not
+        // adequate protection against runaway/state corruption.
         const double dampingAlpha = 0.12 + 0.78 * fxToneSmoothed;
         for (int ch = 0; ch < (outR != nullptr ? 2 : 1); ++ch)
         {
@@ -1111,6 +1136,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
                 double& damp = reverbDampState[static_cast<size_t>(ch)][static_cast<size_t>(lineIndex)];
                 damp += dampingAlpha * (delayed - damp);
                 const double loopInput = finiteValue(input) ? juce::jlimit(-8.0, 8.0, input) * 0.25 : 0.0;
+                // §7 per-comb soft clipper: saturate the returned delayed state
+                // before it is written back into this same comb loop.
                 line[static_cast<size_t>(write)] = std::tanh(loopInput + fb * damp);
                 if (++write >= static_cast<int>(line.size())) write = 0;
             }
@@ -1122,13 +1149,17 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         gL = fxL;
         gR = fxR;
 
-        // §7 FIX: Master gain + hard safety clamp + dither
-        // REMOVED hidden soft-clipper that violated §7:
+        // Master output: no hidden limiter, clipper, or arbitrary gain reduction.
+        // VIOLATION OF AGENTS.md §7 if re-enabled: this unrequested master
+        // soft-limiter steals transient headroom and silently changes the synth:
         //   yL /= std::sqrt(1.0 + yL * yL * 0.25);
         //   yR /= std::sqrt(1.0 + yR * yR * 0.25);
-        // DSP Violation done by Agent from Arena.ai
+        // The lines stay commented out. Saturation is only used in feedback
+        // loops for stability or inside the explicitly selected drive effects.
         double yL = gL * smMasterGain;
         double yR = gR * smMasterGain;
+        // This is the REQUIRED §7 final hard safety clamp at ±2.0 (+6 dBFS),
+        // not a hidden limiter; do not comment it out or lower it to ±1.0.
         yL = juce::jlimit(-2.0, 2.0, yL);
         yR = juce::jlimit(-2.0, 2.0, yR);
         outL[n] = ditherOut<T>(yL, fpdL);
