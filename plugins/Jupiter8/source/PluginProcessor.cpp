@@ -1245,8 +1245,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         gL = fxL;
         gR = fxR;
 
-        // Final master output remains linear; only the mandatory hard safety
-        // clamp below can alter a peak outside the allowed range.
+        // §7 FIX: Master gain + hard safety clamp + dither
+        // REMOVED hidden soft-clipper that violated §7:
+        //   yL /= std::sqrt(1.0 + yL * yL * 0.25);
+        //   yR /= std::sqrt(1.0 + yR * yR * 0.25);
+        // DSP Violation done by Agent from Arena.ai
         double yL = gL * smMasterGain;
         double yR = gR * smMasterGain;
         // Explicit bit-pattern sanitization is reliable under /fp:fast; do it
