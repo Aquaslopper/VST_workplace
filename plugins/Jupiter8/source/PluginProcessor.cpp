@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "BasePluginEditor.h"
+#include "Jupiter8Editor.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -965,16 +966,7 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
 {
-    static const std::vector<BasePluginEditor::SwitchSpec> switches {
-        { "vco2_low", BasePluginEditor::Type::Toggle },
-        { "vco2_sync", BasePluginEditor::Type::Toggle },
-        { "env1_key", BasePluginEditor::Type::Toggle },
-        { "env1_pol", BasePluginEditor::Type::Toggle },
-        { "env2_key", BasePluginEditor::Type::Toggle },
-        { "porta_on", BasePluginEditor::Type::Toggle },
-        { "arp_on", BasePluginEditor::Type::Toggle },
-    };
-    return new BasePluginEditor(*this, {}, switches);
+    return new Jupiter8Editor(*this);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
