@@ -297,6 +297,23 @@ PluginProcessor::PluginProcessor()
     gMaster->addChild(std::move(gModLfo));
     addParameterGroup(std::move(gMaster));
 
+    // Roland JUPITER-8 Plug-Out EFFECT / DELAY / REVERB panel controls.
+    // Defaults are bypass/silent to preserve the previous patch balance.
+    auto gEffects = std::make_unique<Group>("effects", "Effect / Delay / Reverb", "|");
+    addC(*gEffects, effectType, "effect_type", "Effect Type",
+         { "Off", "Overdrive", "Distortion", "Metal", "Fuzz", "Crusher", "Phaser" }, 0);
+    addF(*gEffects, effectTone, "effect_tone", "Effect Tone", 0.0f, 1.0f, 0.5f, pctAttrs);
+    addF(*gEffects, effectDepth, "effect_depth", "Effect Depth", 0.0f, 1.0f, 0.0f, pctAttrs);
+    addC(*gEffects, delayType, "delay_type", "Delay Type",
+         { "Delay", "Panning Delay", "Chorus 1", "Chorus 2", "Flanger", "Delay + Chorus" }, 0);
+    addF(*gEffects, delayTime, "delay_time", "Delay Time", 0.01f, 2.0f, 0.35f, timeAttrs, 0.4f);
+    addF(*gEffects, delayLevel, "delay_level", "Delay Level", 0.0f, 1.0f, 0.0f, pctAttrs);
+    addC(*gEffects, reverbType, "reverb_type", "Reverb Type",
+         { "Ambience", "Room", "Hall 1", "Hall 2", "Plate", "Modulation" }, 0);
+    addF(*gEffects, reverbTime, "reverb_time", "Reverb Time", 0.1f, 10.0f, 2.0f, timeAttrs, 0.4f);
+    addF(*gEffects, reverbLevel, "reverb_level", "Reverb Level", 0.0f, 1.0f, 0.0f, pctAttrs);
+    addParameterGroup(std::move(gEffects));
+
     reset();
 }
 
@@ -328,6 +345,16 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
     dt = 1.0 / sr;
     chorusSize = std::max(16, static_cast<int>(std::ceil(0.03 * sr)) + 4);
     chorusBuffer.setSize(2, chorusSize, false, true, false);
+    effectDelaySize = std::max(16, static_cast<int>(std::ceil(2.05 * sr)) + 4);
+    effectDelayBuffer.setSize(2, effectDelaySize, false, true, false);
+    constexpr std::array<double, 4> combMs { 29.7, 37.1, 41.1, 43.7 };
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < 4; ++i)
+        {
+            const double stereoOffset = ch == 0 ? 0.0 : 1.7;
+            const int length = std::max(8, juce::roundToInt((combMs[static_cast<size_t>(i)] + stereoOffset) * 0.001 * sr));
+            reverbLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].assign(static_cast<size_t>(length), 0.0);
+        }
     reset();
 }
 
@@ -356,6 +383,25 @@ void PluginProcessor::reset()
     chorusBuffer.clear();
     chorusWrite = 0;
     chorusPhase = 0.0;
+    effectDelayBuffer.clear();
+    effectDelayWrite = 0;
+    effectToneStateL = effectToneStateR = 0.0;
+    for (auto& states : reverbDampState) states.fill(0.0);
+    effectModPhase = 0.0;
+    crusherHoldCounter = 0;
+    crusherHeldL = crusherHeldR = 0.0;
+    for (auto& state : phaserX1) state.fill(0.0);
+    for (auto& state : phaserY1) state.fill(0.0);
+    for (auto& channel : reverbLines)
+        for (auto& line : channel)
+            std::fill(line.begin(), line.end(), 0.0);
+    for (auto& writes : reverbLineWrites) writes.fill(0);
+    fxToneSmoothed = readFlt(effectTone);
+    fxDepthSmoothed = readFlt(effectDepth);
+    fxDelayTimeSmoothed = readFlt(delayTime);
+    fxDelayLevelSmoothed = readFlt(delayLevel);
+    fxReverbTimeSmoothed = readFlt(reverbTime);
+    fxReverbLevelSmoothed = readFlt(reverbLevel);
     smCutoff = readFlt(vcfCutoff);
     smReso = readFlt(vcfReso);
     smHpf = readFlt(hpfCutoff);
@@ -641,6 +687,15 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
     const double lfoRateValue = readFlt(lfoRate);
     const double lfoDelayValue = readFlt(lfoDelay);
     const int chorusMode = readChc(chorus);
+    const int effectTypeValue = readChc(effectType);
+    const int delayTypeValue = readChc(delayType);
+    const int reverbTypeValue = readChc(reverbType);
+    const double targetFxTone = readFlt(effectTone);
+    const double targetFxDepth = readFlt(effectDepth);
+    const double targetDelayTime = readFlt(delayTime);
+    const double targetDelayLevel = readFlt(delayLevel);
+    const double targetReverbTime = readFlt(reverbTime);
+    const double targetReverbLevel = readFlt(reverbLevel);
     const double portaTimeValue = readFlt(portaTime);
     const bool portaOnValue = readBol(portaOn);
     const bool arpOnValue = readBol(arpOn);
@@ -669,6 +724,24 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
     const double dRes = (readFlt(vcfReso) - smReso) * invS;
     const double dHpf = (readFlt(hpfCutoff) - smHpf) * invS;
     const double dMst = (std::pow(10.0, readFlt(volume) / 20.0) - smMasterGain) * invS;
+    const double dFxTone = (targetFxTone - fxToneSmoothed) * invS;
+    const double dFxDepth = (targetFxDepth - fxDepthSmoothed) * invS;
+    const double dDelayTime = (targetDelayTime - fxDelayTimeSmoothed) * invS;
+    const double dDelayLevel = (targetDelayLevel - fxDelayLevelSmoothed) * invS;
+    const double dReverbTime = (targetReverbTime - fxReverbTimeSmoothed) * invS;
+    const double dReverbLevel = (targetReverbLevel - fxReverbLevelSmoothed) * invS;
+    constexpr std::array<double, 6> reverbScale { 0.45, 0.70, 1.0, 1.38, 0.88, 0.82 };
+    const double targetRt60 = juce::jlimit(0.1, 10.0, targetReverbTime)
+        * reverbScale[static_cast<size_t>(reverbTypeValue)];
+    std::array<std::array<double, 4>, 2> reverbFeedbackTargets {};
+    for (int ch = 0; ch < 2; ++ch)
+        for (int lineIndex = 0; lineIndex < 4; ++lineIndex)
+        {
+            const auto& line = reverbLines[static_cast<size_t>(ch)][static_cast<size_t>(lineIndex)];
+            if (!line.empty())
+                reverbFeedbackTargets[static_cast<size_t>(ch)][static_cast<size_t>(lineIndex)] =
+                    juce::jlimit(0.0, 0.985, std::pow(0.001, (static_cast<double>(line.size()) / currentSampleRate) / targetRt60));
+        }
 
     auto midiIt = midi.cbegin();
     const auto midiEnd = midi.cend();
@@ -685,6 +758,12 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         smReso += dRes;
         smHpf += dHpf;
         smMasterGain += dMst;
+        fxToneSmoothed += dFxTone;
+        fxDepthSmoothed += dFxDepth;
+        fxDelayTimeSmoothed += dDelayTime;
+        fxDelayLevelSmoothed += dDelayLevel;
+        fxReverbTimeSmoothed += dReverbTime;
+        fxReverbLevelSmoothed += dReverbLevel;
 
         // Arpeggiator engine (sample-accurate step clock)
         if (arpOnValue)
@@ -911,6 +990,137 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             cR[chorusWrite] = finiteValue(gR) ? gR : 0.0;
             if (++chorusWrite >= chorusSize) chorusWrite = 0;
         }
+
+        // Master EFX selector: drive/distortion or modulated BBD-style chorus.
+        double fxL = gL, fxR = gR;
+        const double cutoff = 700.0 + 15000.0 * fxToneSmoothed;
+        const double toneAlpha = 1.0 - std::exp(-kTwoPi * cutoff / currentSampleRate);
+        effectToneStateL += toneAlpha * (gL - effectToneStateL);
+        effectToneStateR += toneAlpha * (gR - effectToneStateR);
+        effectToneStateL = finiteValue(effectToneStateL) && std::abs(effectToneStateL) <= 100.0 ? effectToneStateL : 0.0;
+        effectToneStateR = finiteValue(effectToneStateR) && std::abs(effectToneStateR) <= 100.0 ? effectToneStateR : 0.0;
+        if (effectTypeValue >= 1 && effectTypeValue <= 4)
+        {
+            const double drive = effectTypeValue == 1 ? 1.0 + 12.0 * fxDepthSmoothed
+                : effectTypeValue == 2 ? 1.0 + 28.0 * fxDepthSmoothed
+                : effectTypeValue == 3 ? 1.0 + 40.0 * fxDepthSmoothed
+                                       : 1.0 + 22.0 * fxDepthSmoothed;
+            const double normalise = std::tanh(drive);
+            auto shapeDrive = [&](double x) noexcept
+            {
+                x *= drive;
+                if (effectTypeValue == 3) // Metal: harder, bright asymmetric clipping
+                    x += 0.35 * fxDepthSmoothed * x * x;
+                else if (effectTypeValue == 4) // Fuzz: asymmetric transistor-style transfer
+                    x += 0.45 * fxDepthSmoothed;
+                const double bias = effectTypeValue == 4 ? 0.45 * fxDepthSmoothed : 0.0;
+                return (std::tanh(x + bias) - std::tanh(bias)) / normalise;
+            };
+            const double shapedL = shapeDrive(effectToneStateL);
+            const double shapedR = shapeDrive(effectToneStateR);
+            fxL = gL + fxDepthSmoothed * (shapedL - gL);
+            fxR = gR + fxDepthSmoothed * (shapedR - gR);
+        }
+        else if (effectTypeValue == 5) // Crusher: sample-rate and bit-depth reduction
+        {
+            const int holdPeriod = 1 + juce::roundToInt(fxDepthSmoothed * 31.0);
+            const int bits = 16 - juce::roundToInt(fxDepthSmoothed * 11.0);
+            const double levels = std::ldexp(1.0, bits - 1);
+            if (crusherHoldCounter <= 0)
+            {
+                crusherHeldL = std::round(effectToneStateL * levels) / levels;
+                crusherHeldR = std::round(effectToneStateR * levels) / levels;
+                crusherHoldCounter = holdPeriod;
+            }
+            --crusherHoldCounter;
+            fxL = gL + fxDepthSmoothed * (crusherHeldL - gL);
+            fxR = gR + fxDepthSmoothed * (crusherHeldR - gR);
+        }
+        else if (effectTypeValue == 6) // Four-stage stereo all-pass phaser
+        {
+            effectModPhase = wrap01(effectModPhase + (0.15 + 1.8 * fxDepthSmoothed) * dt);
+            const double sweep = 0.5 + 0.5 * std::sin(kTwoPi * effectModPhase);
+            const double coefficient = 0.18 + 0.76 * fxDepthSmoothed * sweep;
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                double x = ch == 0 ? effectToneStateL : effectToneStateR;
+                for (int stage = 0; stage < 4; ++stage)
+                {
+                    double& x1 = phaserX1[static_cast<size_t>(ch)][static_cast<size_t>(stage)];
+                    double& y1 = phaserY1[static_cast<size_t>(ch)][static_cast<size_t>(stage)];
+                    const double y = coefficient * x + x1 - coefficient * y1;
+                    x1 = x;
+                    y1 = finiteValue(y) && std::abs(y) <= 100.0 ? y : 0.0;
+                    x = y1;
+                }
+                if (ch == 0) fxL = effectToneStateL + 0.7 * fxDepthSmoothed * (x - effectToneStateL);
+                else fxR = effectToneStateR + 0.7 * fxDepthSmoothed * (x - effectToneStateR);
+            }
+        }
+
+        // Dedicated delay. Delay types with modulation use fixed, bounded
+        // modulation ranges; feedback is conservative and saturated in-loop.
+        effectModPhase = wrap01(effectModPhase + 0.23 * dt);
+        double delaySeconds = fxDelayTimeSmoothed;
+        bool modulatedDelay = false;
+        switch (delayTypeValue)
+        {
+            case 2: delaySeconds = 0.018; modulatedDelay = true; break; // Chorus 1
+            case 3: delaySeconds = 0.026; modulatedDelay = true; break; // Chorus 2
+            case 4: delaySeconds = 0.004; modulatedDelay = true; break; // Flanger
+            case 5: modulatedDelay = true; break;                       // Delay + Chorus
+            default: break;
+        }
+        const double modMs = delayTypeValue == 4 ? 1.2 : 2.5;
+        const double swing = modulatedDelay ? modMs * currentSampleRate * 0.001
+                                            * std::sin(kTwoPi * effectModPhase) : 0.0;
+        const double delaySamples = juce::jlimit(1.0, static_cast<double>(effectDelaySize - 2),
+            delaySeconds * currentSampleRate + swing);
+        const double delayTapL = readLinear(effectDelayBuffer.getReadPointer(0), effectDelaySize,
+                                            effectDelayWrite, delaySamples);
+        const double delayTapR = readLinear(effectDelayBuffer.getReadPointer(1), effectDelaySize,
+                                            effectDelayWrite, delaySamples);
+        const double delayWetL = delayTypeValue == 1 ? delayTapR : delayTapL;
+        const double delayWetR = delayTypeValue == 1 ? delayTapL : delayTapR;
+        const double feedback = (delayTypeValue >= 2 && delayTypeValue <= 4) ? 0.12 : 0.28;
+        double* delayL = effectDelayBuffer.getWritePointer(0);
+        double* delayR = effectDelayBuffer.getWritePointer(1);
+        const double dryForDelayL = finiteValue(fxL) ? juce::jlimit(-8.0, 8.0, fxL) : 0.0;
+        const double dryForDelayR = finiteValue(fxR) ? juce::jlimit(-8.0, 8.0, fxR) : 0.0;
+        delayL[effectDelayWrite] = std::tanh(dryForDelayL + feedback * (delayTypeValue == 1 ? delayWetR : delayWetL));
+        delayR[effectDelayWrite] = std::tanh(dryForDelayR + feedback * (delayTypeValue == 1 ? delayWetL : delayWetR));
+        if (++effectDelayWrite >= effectDelaySize) effectDelayWrite = 0;
+        fxL += fxDelayLevelSmoothed * delayWetL;
+        fxR += fxDelayLevelSmoothed * delayWetR;
+
+        // Four damped parallel-comb lines form a small Schroeder-style reverb.
+        // Per-loop tanh saturation plus sub-unity RT60 feedback satisfy AGENTS §7.
+        const double dampingAlpha = 0.12 + 0.78 * fxToneSmoothed;
+        for (int ch = 0; ch < (outR != nullptr ? 2 : 1); ++ch)
+        {
+            const double input = ch == 0 ? fxL : fxR;
+            double reverbSum = 0.0;
+            for (int lineIndex = 0; lineIndex < 4; ++lineIndex)
+            {
+                auto& line = reverbLines[static_cast<size_t>(ch)][static_cast<size_t>(lineIndex)];
+                if (line.empty()) continue;
+                int& write = reverbLineWrites[static_cast<size_t>(ch)][static_cast<size_t>(lineIndex)];
+                const double delayed = line[static_cast<size_t>(write)];
+                reverbSum += delayed;
+                const double fb = reverbFeedbackTargets[static_cast<size_t>(ch)][static_cast<size_t>(lineIndex)];
+                double& damp = reverbDampState[static_cast<size_t>(ch)][static_cast<size_t>(lineIndex)];
+                damp += dampingAlpha * (delayed - damp);
+                const double loopInput = finiteValue(input) ? juce::jlimit(-8.0, 8.0, input) * 0.25 : 0.0;
+                line[static_cast<size_t>(write)] = std::tanh(loopInput + fb * damp);
+                if (++write >= static_cast<int>(line.size())) write = 0;
+            }
+            const double reverberant = reverbSum * 0.25 * fxReverbLevelSmoothed;
+            if (ch == 0) fxL += reverberant;
+            else fxR += reverberant;
+        }
+
+        gL = fxL;
+        gR = fxR;
 
         // §7 FIX: Master gain + hard safety clamp + dither
         // REMOVED hidden soft-clipper that violated §7:

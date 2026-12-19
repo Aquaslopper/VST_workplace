@@ -193,7 +193,10 @@ public:
         auto area = getLocalBounds();
         const int labelH = isCompact ? 15 : 19;
         nameLabel.setBounds(area.removeFromTop(labelH));
-        valueLabel.setBounds(area.removeFromBottom(labelH));
+        if (valueLabel.isVisible())
+            valueLabel.setBounds(area.removeFromBottom(labelH));
+        else
+            valueLabel.setBounds(0, 0, 0, 0);
         if (isLamp) return;
         if (button)
         {
@@ -235,6 +238,11 @@ public:
     }
 
     void refreshDisplay() { syncFromParam(); }
+    void setValueLabelVisible(bool visible)
+    {
+        valueLabel.setVisible(visible);
+        resized();
+    }
 
 private:
     void configureSlider()
@@ -760,6 +768,11 @@ void BasePluginEditor::initPresetBar()
 void BasePluginEditor::layoutPresetBar()
 {
     if (!presetBar) return;
+    if (presetBarSuppressed)
+    {
+        presetBar->setVisible(false);
+        return;
+    }
 
     juce::String spacedTitle;
     const auto upper = processor.getName().toUpperCase();
@@ -818,6 +831,18 @@ void BasePluginEditor::setControlDragSensitivity(juce::AudioProcessorParameter& 
     for (auto& ctrl : panelControls)
         if (ctrl->matchesParameter(param))
             ctrl->setDragSensitivity(pixels);
+}
+
+void BasePluginEditor::setPanelValueLabelsVisible(bool visible)
+{
+    for (auto& ctrl : panelControls)
+        ctrl->setValueLabelVisible(visible);
+}
+
+void BasePluginEditor::setPresetBarVisible(bool visible)
+{
+    presetBarSuppressed = !visible;
+    if (presetBar) presetBar->setVisible(visible);
 }
 
 BasePluginEditor::~BasePluginEditor()

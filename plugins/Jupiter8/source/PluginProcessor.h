@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <cstdint>
+#include <vector>
 
 class PluginProcessor final : public juce::AudioProcessor
 {
@@ -111,6 +112,8 @@ private:
         lfoWave, lfoRate, lfoDelay,
         chorus, portaTime, portaOn, arpOn, arpRate, arpRange, arpMode, assigner,
         tune, volume, bendPitch, bendFilter, modRise, modVco, modVcf,
+        effectType, effectTone, effectDepth, delayType, delayTime, delayLevel,
+        reverbType, reverbTime, reverbLevel,
         paramCount
     };
 
@@ -143,6 +146,28 @@ private:
     int chorusSize = 0;
     int chorusWrite = 0;
     double chorusPhase = 0.0;
+
+    // Preallocated stereo delay and four-comb stereo reverb network.
+    juce::AudioBuffer<double> effectDelayBuffer;
+    int effectDelaySize = 0;
+    int effectDelayWrite = 0;
+    double effectToneStateL = 0.0;
+    double effectToneStateR = 0.0;
+    double effectModPhase = 0.0;
+    int crusherHoldCounter = 0;
+    double crusherHeldL = 0.0;
+    double crusherHeldR = 0.0;
+    std::array<std::array<double, 4>, 2> phaserX1 {};
+    std::array<std::array<double, 4>, 2> phaserY1 {};
+    std::array<std::array<std::vector<double>, 4>, 2> reverbLines;
+    std::array<std::array<int, 4>, 2> reverbLineWrites {};
+    std::array<std::array<double, 4>, 2> reverbDampState {};
+    double fxToneSmoothed = 0.5;
+    double fxDepthSmoothed = 0.0;
+    double fxDelayTimeSmoothed = 0.35;
+    double fxDelayLevelSmoothed = 0.0;
+    double fxReverbTimeSmoothed = 2.0;
+    double fxReverbLevelSmoothed = 0.0;
 
     double currentSampleRate = 44100.0;
     double dt = 1.0 / 44100.0;

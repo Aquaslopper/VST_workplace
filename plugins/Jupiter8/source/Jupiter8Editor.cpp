@@ -1,4 +1,5 @@
 #include "Jupiter8Editor.h"
+#include <cmath>
 
 // ===========================================================================
 // Jupiter-8 faithful layout editor
@@ -187,12 +188,8 @@ Jupiter8Editor::Jupiter8Editor(juce::AudioProcessor& proc)
     }
 
     // --- BEND -------------------------------------------------------------
-    {
-        const Sec& s = kLower[1];
-        const int  x = centredX(s, kColW * 2 + kGap);
-        placeKnob("bend_pitch",  "Pitch",  { x,      dy, kColW, kRowK }, Knob::FlutedSilver);
-        placeKnob("bend_filter", "Filter", { x + 48, dy, kColW, kRowK }, Knob::FlutedSilver);
-    }
+    // Pitch/filter bend sensitivities are placed in the dedicated lower-left
+    // bender bay, matching the hardware control location.
 
     // --- ASSIGN -----------------------------------------------------------
     {
@@ -223,15 +220,35 @@ Jupiter8Editor::Jupiter8Editor(juce::AudioProcessor& proc)
         placeKnob("tune",     "Tune",   { x,       dy, kColW, kRowK }, Knob::FlutedSilver);
         placeKnob("volume",   "Volume", { x + 48,  dy, kColW, kRowK }, Knob::FlutedSilver);
         placeKnob("mod_rise", "Rise",   { x + 96,  dy, kColW, kRowK }, Knob::FlutedSilver);
-        placeKnob("mod_vco",  "VCO",    { x + 144, dy, kColW, kRowK }, Knob::FlutedSilver);
     }
 
-    // --- MOD --------------------------------------------------------------
-    {
-        const Sec& s = kLower[6];
-        placeKnob("mod_vcf", "VCF", { centredX(s, kColW), dy, kColW, kRowK }, Knob::FlutedSilver);
-    }
+    // Hardware bender/modulation bay. These controls bind to the existing
+    // parameters driven by incoming MIDI pitch wheel and modulation wheel.
+    placeFader("bend_pitch", "Pitch Bend", { 12, 347, 46, 108 });
+    placeFader("bend_filter", "Filter Bend", { 58, 347, 46, 108 });
+    placeFader("mod_vco", "VCO Mod", { 104, 347, 46, 108 });
+    placeFader("mod_vcf", "VCF Mod", { 150, 347, 46, 108 });
 
+    // Real effect panel controls from the Jupiter-8 software reference:
+    // three type selectors over Tone/Time/Time and Depth/Level/Level rows.
+    constexpr int fxX = kWidth - 192 + 4;
+    constexpr int fxY = 346;
+    constexpr int fxCol = 60;
+    constexpr int fxW = 56;
+    constexpr int fxH = 36;
+    placeChoice("effect_type", "Effect", { fxX, fxY, fxW, fxH });
+    placeChoice("delay_type", "Delay", { fxX + fxCol, fxY, fxW, fxH });
+    placeChoice("reverb_type", "Reverb", { fxX + 2 * fxCol, fxY, fxW, fxH });
+    placeKnob("effect_tone", "Tone", { fxX, fxY + fxH, fxW, fxH }, Knob::FlutedSilver);
+    placeKnob("delay_time", "Time", { fxX + fxCol, fxY + fxH, fxW, fxH }, Knob::FlutedSilver);
+    placeKnob("reverb_time", "Time", { fxX + 2 * fxCol, fxY + fxH, fxW, fxH }, Knob::FlutedSilver);
+    placeKnob("effect_depth", "Depth", { fxX, fxY + 2 * fxH, fxW, fxH }, Knob::FlutedSilver);
+    placeKnob("delay_level", "Level", { fxX + fxCol, fxY + 2 * fxH, fxW, fxH }, Knob::FlutedSilver);
+    placeKnob("reverb_level", "Level", { fxX + 2 * fxCol, fxY + 2 * fxH, fxW, fxH }, Knob::FlutedSilver);
+
+    // Jupiter panel is a hardware faceplate, not a DAW preset browser.
+    setPanelValueLabelsVisible(false);
+    setPresetBarVisible(false);
     setSize(kWidth, kHeight);
 }
 
@@ -286,10 +303,15 @@ void Jupiter8Editor::drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h
 {
     const auto r = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
                                           static_cast<float>(w), static_cast<float>(h));
-    g.setGradientFill(juce::ColourGradient(kOrOrange.brighter(0.15f), r.getCentreX(), r.getY(),
-                                           kOrOrange.darker(0.25f),   r.getCentreX(), r.getBottom(), false));
+    // Cast shadow, warm enamel gradient and a fine rolled-metal highlight.
+    g.setColour(juce::Colours::black.withAlpha(0.65f));
+    g.fillRoundedRectangle(r.translated(0.0f, 3.0f), 2.5f);
+    g.setGradientFill(juce::ColourGradient(juce::Colour(0xFFFF9A45), r.getCentreX(), r.getY(),
+                                           juce::Colour(0xFFCE4F14), r.getCentreX(), r.getBottom(), false));
     g.fillRoundedRectangle(r, 2.5f);
-    g.setColour(kOrOrange.darker(0.5f));
+    g.setColour(juce::Colour(0xFFFFBE78).withAlpha(0.75f));
+    g.drawHorizontalLine(y + 1, x + 3.0f, x + w - 3.0f);
+    g.setColour(juce::Colour(0xFF7F2D0B));
     g.drawRoundedRectangle(r, 2.5f, 0.8f);
     g.setColour(juce::Colours::white);
     g.setFont(hardware().makeBoldFont(9.5f));
@@ -302,6 +324,73 @@ void Jupiter8Editor::drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h
 void Jupiter8Editor::paint(juce::Graphics& g)
 {
     BasePluginEditor::paint(g);   // hardware panel + header + preset bar area
+
+    // Recessed program display and the Jupiter's unmistakable colored patch keys.
+    {
+        const juce::Rectangle<float> bezel(616.0f, 5.0f, 420.0f, 32.0f);
+        juce::ColourGradient metal(juce::Colour(0xFF77746D), bezel.getX(), bezel.getY(),
+                                   juce::Colour(0xFF292824), bezel.getX(), bezel.getBottom(), false);
+        g.setGradientFill(metal);
+        g.fillRoundedRectangle(bezel, 3.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.8f));
+        g.drawRoundedRectangle(bezel, 3.0f, 1.0f);
+        g.setColour(juce::Colour(0xFF090A0B));
+        g.fillRoundedRectangle(bezel.reduced(5.0f), 2.0f);
+        g.setColour(juce::Colour(0xFFFFA43C));
+        g.setFont(hardware().makeBoldFont(15.0f));
+        g.drawText("PD Jupiter Glide", juce::Rectangle<int>(628, 8, 320, 24),
+                   juce::Justification::centredLeft, true);
+        for (int i = 0; i < 2; ++i)
+        {
+            const int bx = 962 + i * 34;
+            const juce::Rectangle<float> key(static_cast<float>(bx), 9.0f, 27.0f, 22.0f);
+            g.setColour(juce::Colour(0xFF11100E));
+            g.fillRoundedRectangle(key, 2.0f);
+            g.setColour(juce::Colour(0xFFAAA69A));
+            g.drawRoundedRectangle(key, 2.0f, 0.8f);
+            g.setColour(juce::Colour(0xFFE5DED0));
+            g.setFont(hardware().makeBoldFont(7.0f));
+            g.drawText(i == 0 ? "DEC" : "INC", key.toNearestInt(), juce::Justification::centred, true);
+        }
+        for (int i = 0; i < 4; ++i)
+            hardware().drawScrew(g, bezel.getX() + 4.0f + (i % 2) * (bezel.getWidth() - 8.0f),
+                                 bezel.getY() + 4.0f + (i / 2) * (bezel.getHeight() - 8.0f), 2.0f);
+        const juce::Colour patchColours[] = { juce::Colour(0xFFE46A35), juce::Colour(0xFFE5B83F),
+                                                juce::Colour(0xFF6DAD58), juce::Colour(0xFF4E82C2) };
+        for (int i = 0; i < 4; ++i)
+        {
+            const float bx = 1060.0f + static_cast<float>(i) * 35.0f;
+            const juce::Rectangle<float> key(bx, 8.0f, 28.0f, 24.0f);
+            g.setColour(juce::Colours::black.withAlpha(0.7f));
+            g.fillRoundedRectangle(key.translated(0.0f, 2.0f), 2.0f);
+            g.setGradientFill(juce::ColourGradient(patchColours[i].brighter(0.35f), bx, 8.0f,
+                                                   patchColours[i].darker(0.25f), bx, 32.0f, false));
+            g.fillRoundedRectangle(key, 2.0f);
+            g.setColour(juce::Colours::white.withAlpha(0.65f));
+            g.drawHorizontalLine(9, bx + 2.0f, bx + 26.0f);
+            hardware().drawIndicatorLamp(g, { bx + 11.0f, 11.0f, 6.0f, 6.0f }, i == 0, patchColours[i]);
+        }
+    }
+
+    // Recessed panel screws and chassis frame line.
+    g.setColour(juce::Colour(0xFF090908).withAlpha(0.8f));
+    g.drawRect(getLocalBounds().reduced(2), 1);
+    for (const auto p : { juce::Point<float>(9, 10), juce::Point<float>(1675, 10),
+                           juce::Point<float>(9, 460), juce::Point<float>(1675, 460) })
+        hardware().drawScrew(g, p.x, p.y, 3.0f);
+
+    // Signal-flow routing marks: fine ivory brackets and arrows between sections.
+    g.setColour(juce::Colour(0xFFE7E1D0).withAlpha(0.75f));
+    for (int i = 0; i < 8; ++i)
+    {
+        const float sx = static_cast<float>(kUpper[i].x + kUpper[i].w / 2);
+        const float ex = static_cast<float>(kUpper[i + 1].x + kUpper[i + 1].w / 2);
+        g.drawLine(sx, 70.0f, sx, 74.0f, 1.0f);
+        g.drawLine(sx, 70.0f, ex, 70.0f, 1.0f);
+        g.drawLine(ex, 70.0f, ex, 74.0f, 1.0f);
+        g.drawLine(ex - 2.0f, 72.0f, ex, 74.0f, 1.0f);
+        g.drawLine(ex + 2.0f, 72.0f, ex, 74.0f, 1.0f);
+    }
 
     // Orange section tabs (upper row)
     for (const auto& sec : kUpper)
@@ -363,8 +452,18 @@ void Jupiter8Editor::paint(juce::Graphics& g)
     const int keyX = 200;
     const int keyW = getWidth() - 400;
     hardware().drawSectionTitle(g, "BEND / MOD SENS", 12, kKeyY + 4, 176, 14);
+    // Framed hardware wells for the live, parameter-bound bender and chorus
+    // controls. The controls themselves are child components painted above.
+    g.setColour(juce::Colour(0xFF0E0D0B).withAlpha(0.72f));
+    g.fillRoundedRectangle(8.0f, 344.0f, 192.0f, 112.0f, 3.0f);
+    g.setColour(juce::Colour(0xFF77736B).withAlpha(0.75f));
+    g.drawRoundedRectangle(8.0f, 344.0f, 192.0f, 112.0f, 3.0f, 1.0f);
+    g.setColour(juce::Colour(0xFF0E0D0B).withAlpha(0.72f));
+    g.fillRoundedRectangle(static_cast<float>(getWidth() - 192), 344.0f, 184.0f, 112.0f, 3.0f);
+    g.setColour(juce::Colour(0xFF77736B).withAlpha(0.75f));
+    g.drawRoundedRectangle(static_cast<float>(getWidth() - 192), 344.0f, 184.0f, 112.0f, 3.0f, 1.0f);
     hardware().drawMiniKeyboard(g, { keyX, kKeyY, keyW, kKeyH }, keyboardState);
-    hardware().drawSectionTitle(g, "FX", getWidth() - 188, kKeyY + 4, 176, 14);
+    hardware().drawSectionTitle(g, "EFFECT / DELAY / REVERB", getWidth() - 188, kKeyY + 4, 176, 14);
 
     // Bottom edge
     g.setColour(kSeamDark.withAlpha(0.75f));
