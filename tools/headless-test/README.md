@@ -39,6 +39,35 @@ tools/headless-test/build/harness 1              # run the suite (arg = fuzz rou
 3. Check the plugin's JUCE module needs (see limit 3 below).
 4. `./tools/headless-test/build.sh plugins/<Name> && tools/headless-test/build/harness 1`
 
+## Pure-DSP plugins and plugins using `AudioProcessorValueTreeState` (`APVTS`)
+
+The shared `build.sh` harness intentionally omits `juce_data_structures` and the
+GUI-side `juce_audio_processors` utilities (`AudioProcessorValueTreeState`,
+`ParameterAttachments`). **Do not edit** `build.sh`,
+`juce_ap_headless_partial.cpp`, `juce_ap_editor_partial.cpp`, or `stubs/` to
+force `APVTS` into the harness.
+
+When a plugin uses `APVTS` (e.g. `plugins/Prophet5`) and/or keeps its engine in
+a JUCE-free header (e.g. `plugins/Prophet5/source/Prophet5DSP.h`), write a
+standalone pure-C++ ASan+UBSan test suite instead:
+
+1. Copy `tools/headless-test/plugins/Prophet5/tests.cpp` to
+   `tools/headless-test/plugins/<Name>/tests.cpp` and include only the
+   JUCE-free DSP header.
+2. Compile and run directly with `g++` (no JUCE checkout needed):
+   ```bash
+   mkdir -p tools/headless-test/build
+   g++ -std=c++20 -O1 -g -fno-omit-frame-pointer -Wall -Wextra \
+       -fsanitize=address,undefined -fno-sanitize-recover=all \
+       -fsanitize=float-divide-by-zero \
+       -Iplugins/<Name>/source \
+       tools/headless-test/plugins/<Name>/tests.cpp \
+       -o tools/headless-test/build/<name>_dsp_test
+   tools/headless-test/build/<name>_dsp_test 1
+   ```
+3. Leave the thin `PluginProcessor` / `APVTS` / XML state wrapper to
+   `pluginval` in CI.
+
 ## Honest limits — read before trusting a green run
 
 1. **The GUI is not tested.** The editor path is compiled but stubbed; a green
