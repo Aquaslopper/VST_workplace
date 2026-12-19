@@ -1154,6 +1154,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         // soft-limiter steals transient headroom and silently changes the synth:
         //   yL /= std::sqrt(1.0 + yL * yL * 0.25);
         //   yR /= std::sqrt(1.0 + yR * yR * 0.25);
+        // DSP Violation done by Agent from Arena.ai
         // The lines stay commented out. Saturation is only used in feedback
         // loops for stability or inside the explicitly selected drive effects.
         double yL = gL * smMasterGain;
