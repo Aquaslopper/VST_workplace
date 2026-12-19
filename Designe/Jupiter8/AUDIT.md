@@ -1,65 +1,29 @@
-# AUDIT
-
-## 1. YOU DIDN'T COPY A DESIGN. YOU COPIED A LAYOUT DIAGRAM.
-
-The Jupiter-8 has **massive, chunky, tactile, physical knobs** that are roughly **40-50px in diameter** in a UI this size. Your knobs are **12-15px pixel circles**. They look like checkboxes that gave up on life. You shrank every single control to the point where it's not just ugly it's **functionally unusable**. No human hand (or mouse) is going to comfortably grab those. You've essentially built a plugin that **looks like a spreadsheet** with a skin condition.
-
-## 2. THE KNOBS A DISGRACE
-
-Look at the top image. The VCO knobs have **dimensional shading, indicator lines, tick marks around the circumference**, and they read as **physical objects**. Your knobs are **flat grey circles with a tiny line**. They have no depth, no shadow, no tick marks, no material quality. They look like something from a 2003 free VST made in Java. If someone glanced at your plugin for 0.5 seconds, they would think it's a **stock DAW plugin from 2009**, not a Jupiter-8 homage.
-
-## 3. THE BUTTONS NOT "SMALL." NON-EXISTENT.
-
-You have **four tiny colored squares** at the top that are supposed to replace what are **prominent, chunky, lit function buttons** on the real Jupiter-8. Those buttons on the original are **major visual landmarks** they're square, they have visible text, they have LED indicators, and they are **the first thing your eye lands on**. Yours look like a **Minecraft pixel** got lost on the panel. This is the single most embarrassing part of the whole UI.
-
-## 4. TYPOGRAPHY YOU'RE TYPING IN WHISPERS
-
-The Jupiter-8 uses a **bold, condensed, industrial sans-serif** with **generous sizing** and **high contrast** white or light text on dark backgrounds, small caps for section labels. Your text is **tiny, thin, inconsistently sized**, and in some places **nearly illegible at 100% zoom**. The labels under the faders are barely readable. You have **no typographic hierarchy** everything shouts at the same volume, which is to say, nothing is heard. Section titles like "VCO MODULATOR" on the original are **clearly delineated with bold orange headers and thick borders**. Yours are orange bars that look like a UI theme from Windows XP.
-
-## 5. THE FADERS WRONG SHAPE, WRONG PROPORTIONS
-
-The Jupiter-8 faders are **long travel paths with visible tick marks, arrow indicators, and fader caps that have realistic shadow and grip texture**. Your faders are **thin grey lines with tiny rectangles** they look like placeholder graphics you forgot to replace. The fader travel distance on the original gives you **fine control and visual clarity**. Yours are cramped and give you **no sense of value position at a glance**.
-
-## 6. THE KEYBOARD FLAT, WRONG PROPORTIONS, NO DEPTH
-
-The Jupiter-8 keyboard has **visible 3D key edges, black key depth, subtle shadows between keys, and realistic white key shading**. Your keyboard is **dead flat with wrong key widths** your black keys are too thin and your white keys have no 3D edge. It looks like **a piano roll in a DAW**, not a synth's keybed. The original keyboard has **4 octaves visible with correct proportions to the rest of the panel**. Your keyboard is **oversized relative to the tiny controls above it** the proportions of the whole instrument are **wrong**. On the real Jupiter-8, the control panel and keyboard feel like they belong to the same object. On yours, the keyboard looks like it was **pasted on from a different project**.
-
-## 7. COLOR PALETTE WRONG SHADING, WRONG MATERIAL
-
-The Jupiter-8 has a **warm dark grey-brown metallic panel** with **cream/off-white accents on the lower chassis** and **saturated colored buttons**. Your grey is **too blue, too flat, too digital**. There is no sense of **metal, paint, or physical material**. The top image reads as a **physical instrument photographed in 3D**. Yours reads as a **colored div in HTML**.
-
-## 8. MISSING CRITICAL DETAILS
-
-The original has:
-- **Tick marks around every knob** yours has none
-- **Arrow indicators above fader slots** (small triangles) yours has none
-- **LED indicators** for active states yours has almost none
-- **Section borders and dividers** yours has very weak separation
-- **VCF slope selector** is a distinctive physical toggle yours is a tiny knob
-- **The "32 16 8 4" range selector** is a prominent rotary switch on the original yours is a tiny knob
-- **The colored assign mode buttons (MONO/UNI/POLY)** are iconic on the Jupiter-8 yours are **two tiny orange squares** that look like decorative dots
-
-## 9. YOUR MIDI IS BROKEN AND YOUR SOUND IS CLIPPING
-
-**fixing a broken MIDI implementation and an audio path that clips at obscene levels is not a design problem it's a "you haven't finished the product" problem.** If your synth blasts past 0dB out of the gate, you don't have gain staging. You don't have a proper VCA model. Your oscillator summing has no headroom management. And if MIDI doesn't work right, you don't have a synth you have a **GUI with a noise generator**. **This is the foundation.** You're obsessing over pixel-shading a panel when your engine is on fire. Stop. Fix the sound engine and MIDI FIRST.
-
-## 10. THE MASTER BOTTOM SECTION WHY DOES IT EXIST LIKE THIS?
-
-Your bottom row (PORTAMENTO, BEND, ASSIGN, ARPEGGIO, CHORUS, MASTER, MODULATION) is a row of **label text with one or two tiny knobs underneath each**. It looks like a **wireframe someone forgot to mock up**. On the Jupiter-8, the arpeggio section is **a major feature with dedicated buttons, range selectors, and mode switches**. Yours has a single knob and some tiny labels. This section is an **afterthought** and it looks like one.
 
 ---
 
-## THE HARD TRUTH
+### 1. Catastrophic UX Failures (You Literally Cannot Use This Synth)
+Before we even talk about aesthetics, the interface fails at its most basic job: **telling the user what the controls are doing.**
 
-You looked at a Jupiter-8 and reduced it to its **topology** (signal flow layout) but captured **none of its design language**. The Jupiter-8's UI is iconic because of:
-1. **Generous, chunky, physical control sizing**
-2. **Rich material and depth rendering**
-3. **Bold, legible, industrial typography**
-4. **Strong visual hierarchy via color, size, and spacing**
-5. **Signature colored button groups**
+* **Every single selector knob is completely blind.** Look at `WAVE` (LFO), `RANGE` and `WAVEFORM` (VCO-1 & VCO-2), `SWITCH` and `MODE` (VCO Modulator), `ENV SEL` (VCF), `CHORUS MODE`, and `EFFECT / DELAY / REVERB`. There are **zero icons, zero numbers, and zero tick marks** around them. How the hell is a musician supposed to know if VCO-1 is on 16', 8', or 4'? Or if they selected a Sawtooth, Square, or Noise? You put a rotary knob on blank metal and expected the user to be psychic.
+* **Every single toggle switch is unlabeled.** `LOW FREQ`, `SYNC`, `SLOPE`, `KEY FLW`, `POLARITY`, `PORTAMENTO ON`, `ARPEGGIO ON`—none of them tell you which position is which. Is up `-12dB` or `-24dB`? Is down normal or inverted polarity? Look at the top image: every single switch tells you both states explicitly. Yours is just guesswork.
+* **Bipolar vs. unipolar sliders are completely indistinguishable.** Your slider scales are just identical, lazy stacks of uniform dashed lines. There is no `+`, `-`, or `0` marking on `ENV MOD`, `VCO MODULATOR`, or `BEND`. There isn't even a thicker center line.
 
-You have **zero** of these five things.
+---
 
+### 2. Embarrassing Layout Bugs & Broken Typography
+These aren't "subjective design choices." These are sloppy, unfinished bugs that scream *amateur*.
 
+* **Truncated text with ellipses (`...`) on a synth faceplate.** Look at your VCF section: `RESONAN...`. Look at the bottom left: `PITCH BE...` and `FILTER BE...`. Having cut-off text with three dots on a hardware emulation is an instant dealbreaker. Either shorten the label (`RES`, `VCO`, `VCF`—like the real synth literally does right above your image!) or fix your font size and bounding boxes.
+* **Text colliding with buttons.** Look at the Arpeggio section. `1`, `2`, `3`, `4` and `UP`, `DOWN`, `U&D`, `RND` are literally overlapping the bottom borders of the buttons. You didn't even align your labels properly.
+* **The preset display is broken.** Look at the top bar. You have a giant empty black LCD box sitting in the middle doing nothing except holding two microscopic `DEC` and `INC` buttons—while the actual preset name (`PD Jupiter Glide`) is floating outside the box in orange text to the left of it. Why? And what are those four unlabeled colored squares next to it?
+* **Zero typographic hierarchy.** Agents used a generic, sterile system sans-serif font everywhere. There is no weight contrast, no condensed technical feel, no spacing discipline. Compare that to the crisp, tightly tracked, authoritative Roland silkscreen typography in the top image.
 
-You are not close. But now you know exactly how far. **Go build it.**
+---
+
+### 3. Terrible Proportions & Wasted Dead Space
+
+* **The middle strip is a barren wasteland.** Look at `PORTAMENTO`, `BEND`, `ASSIGN`, `ARPEGGIO`, `CHORUS`, `MASTER`, and `MODULATION`. It is 80% empty dark-gray void with tiny knobs floating aimlessly in the middle of nowhere. On the real Jupiter-8, that entire strip is tight, compact, dense, and purposeful. This version wastes massive vertical screen real estate for nothing.
+* **The Fisher-Price keyboard.** Count the keys. You stretched a 3-octave keyboard (36 keys, awkwardly ending on a B instead of a C) across the entire width of a widescreen plugin. The result is gigantic, chunky, cartoonish piano planks with flat, lifeless black rectangles for sharps. Compare it to the Jupiter-8: realistic slim proportions, subtle shadows between keys, realistic beveled black keys, and an actual playable range. Agents from Arena.ai made it look like a toddler's toy.
+* **Boring spreadsheet boxes.** Instead of clean hardware silkscreen dividing lines, you drew thin, rigid dark boxes around everything like an HTML table from 1999. And look at the `VCO-1 / VCO-2` orange header—it's crammed into a tiny narrow column with stacked text that breaks the rhythm of the whole top row.
+
+---
