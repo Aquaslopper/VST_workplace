@@ -321,6 +321,35 @@ void testHostileInputs()
         checkStats(render(engine, p, 1024), "hostile param value=" + std::to_string(bad));
     }
 
+    // Single-field NaN/extreme checks must not poison or silence an active note
+    {
+        auto p = makeProbeParams();
+        p.unisonDetune = nan;
+        engine.reset();
+        engine.handleNoteOn(60, 0.9f, p);
+        checkStats(render(engine, p, 2048), "hostile unisonDetune=NaN", true);
+    }
+    {
+        auto p = makeProbeParams();
+        p.velocitySens = 1000.0f;
+        engine.reset();
+        engine.handleNoteOn(60, 0.2f, p);
+        const auto s = render(engine, p, 2048);
+        checkStats(s, "hostile velocitySens=1000", true);
+        if (s.peak > 1.0)
+            fail("hostile velocitySens=1000: gain spike peak=" + std::to_string(s.peak));
+    }
+    {
+        auto p = makeProbeParams();
+        p.oscAPulse = true;
+        p.oscBPulse = true;
+        p.oscAPW = nan;
+        p.oscBPW = nan;
+        engine.reset();
+        engine.handleNoteOn(60, 0.9f, p);
+        checkStats(render(engine, p, 2048), "hostile oscPW=NaN", true);
+    }
+
     checkAlive(engine, "after hostile inputs");
 }
 

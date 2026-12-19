@@ -88,6 +88,11 @@ inline bool finiteValue(double x) noexcept
     return (std::bit_cast<uint64_t>(x) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
 }
 
+inline double sanitizeParam(double x, double lo, double hi, double fallback) noexcept
+{
+    return finiteValue(x) ? std::clamp(x, lo, hi) : fallback;
+}
+
 inline double sanitizeSampleRate(double sr) noexcept
 {
     return finiteValue(sr) && sr > 0.0 ? std::max(8000.0, sr) : 44100.0;
@@ -192,7 +197,10 @@ public:
         }
 
         const double sus = std::clamp(static_cast<double>(sustainLvl), 0.0, 1.0);
-        const double scale = static_cast<double>(voiceScale);
+        const double scale = std::clamp(static_cast<double>(voiceScale), 0.5, 2.0);
+        const double safeAttack = std::clamp(static_cast<double>(attackSec), 0.002, 5.0);
+        const double safeDecay = std::clamp(static_cast<double>(decaySec), 0.005, 8.0);
+        const double safeRelease = std::clamp(static_cast<double>(releaseSec), 0.005, 8.0);
 
         switch (stage)
         {
@@ -202,7 +210,7 @@ public:
 
             case Stage::Attack:
             {
-                const double atkTime = std::max(0.0015, static_cast<double>(attackSec) * scale);
+                const double atkTime = std::max(0.0015, safeAttack * scale);
                 const double coeff = 1.0 - std::exp(-1.0 / (atkTime * sampleRate * 0.38));
                 // Analog RC charging aimed slightly above 1.0 for punchy snap
                 level += (1.18 - level) * coeff;
@@ -216,7 +224,7 @@ public:
 
             case Stage::Decay:
             {
-                const double decTime = std::max(0.003, static_cast<double>(decaySec) * scale);
+                const double decTime = std::max(0.003, safeDecay * scale);
                 const double coeff = 1.0 - std::exp(-1.0 / (decTime * sampleRate * 0.28));
                 level += (sus - level) * coeff;
                 if (std::abs(level - sus) < 1.0e-5)
@@ -236,7 +244,7 @@ public:
 
             case Stage::Release:
             {
-                const double relTime = std::max(0.003, static_cast<double>(releaseSec) * scale);
+                const double relTime = std::max(0.003, safeRelease * scale);
                 const double coeff = 1.0 - std::exp(-1.0 / (relTime * sampleRate * 0.28));
                 level += (0.0 - level) * coeff;
                 if (level <= 1.0e-5)
@@ -465,9 +473,35 @@ public:
             phaseA = phaseB = 0.0;
             filter.reset();
         }
+        currentNoteFreq = std::clamp(currentNoteFreq, 8.0, sampleRate * 0.45);
+        targetNoteFreq = std::clamp(targetNoteFreq, 8.0, sampleRate * 0.45);
+
+        // Sanitize all DSP-facing parameters against NaN/Inf/out-of-range values
+        // (including under /fp:fast where std::isnan/std::isfinite cannot be trusted).
+        const double vintageDrift   = sanitizeParam(p.vintageDrift, 0.0, 1.0, 0.0);
+        const double polyFilAmt     = sanitizeParam(p.polyModFilEnv, 0.0, 1.0, 0.0);
+        const double polyOscBAmt    = sanitizeParam(p.polyModOscB, 0.0, 1.0, 0.0);
+        const double masterTune     = sanitizeParam(p.masterTuneCents, -100.0, 100.0, 0.0);
+        const double oscBFreqSemi   = sanitizeParam(p.oscBFreqSemi, -24.0, 24.0, 0.0);
+        const double oscBFineCents  = sanitizeParam(p.oscBFineCents, -100.0, 100.0, 0.0);
+        const double oscBPW         = sanitizeParam(p.oscBPW, 0.05, 0.95, 0.5);
+        const double oscAFreqSemi   = sanitizeParam(p.oscAFreqSemi, -24.0, 24.0, 0.0);
+        const double oscAPW         = sanitizeParam(p.oscAPW, 0.05, 0.95, 0.5);
+        const double mixOscA        = sanitizeParam(p.mixOscA, 0.0, 1.0, 0.0);
+        const double mixOscB        = sanitizeParam(p.mixOscB, 0.0, 1.0, 0.0);
+        const double mixNoise       = sanitizeParam(p.mixNoise, 0.0, 1.0, 0.0);
+        const double cutoffHz       = sanitizeParam(p.cutoffHz, 20.0, 18000.0, 2800.0);
+        const double resonance      = sanitizeParam(p.resonance, 0.0, 1.0, 0.0);
+        const double filterEnvAmt   = sanitizeParam(p.filterEnvAmt, -1.0, 1.0, 0.0);
+        const double filterKeyTrack = sanitizeParam(p.filterKeyTrack, 0.0, 1.0, 0.0);
+        const double velocitySens   = sanitizeParam(p.velocitySens, 0.0, 1.0, 0.0);
+        const double unisonDetune   = sanitizeParam(p.unisonDetune, 0.0, 1.0, 0.0);
+        const double safeLfoVal     = sanitizeParam(lfoVal, -1.0, 1.0, 0.0);
+        const double safePitchBend  = sanitizeParam(pitchBendSemi, -12.0, 12.0, 0.0);
+        const double safeSpread     = sanitizeParam(unisonSpreadFactor, -2.0, 2.0, 0.0);
 
         // Smooth glide / portamento
-        const double glideSec = finiteValue(p.glideSec) ? std::clamp(static_cast<double>(p.glideSec), 0.0, 2.0) : 0.0;
+        const double glideSec = sanitizeParam(p.glideSec, 0.0, 2.0, 0.0);
         if (glideSec > 0.001)
         {
             const double glideCoeff = 1.0 - std::exp(-1.0 / (glideSec * sampleRate * 0.25));
@@ -480,22 +514,22 @@ public:
 
         // Slow analog thermal drift
         driftPhase = wrap01(driftPhase + driftRateHz / sampleRate);
-        const double thermalDriftSemi = std::sin(driftPhase * kTwoPi) * 0.045 * static_cast<double>(p.vintageDrift);
-        const double staticSlopSemi = static_cast<double>(pitchToleranceSemi) * static_cast<double>(p.vintageDrift);
-        const float envScale = 1.0f + (envTimeScale - 1.0f) * p.vintageDrift;
+        const double thermalDriftSemi = std::sin(driftPhase * kTwoPi) * 0.045 * vintageDrift;
+        const double staticSlopSemi = static_cast<double>(pitchToleranceSemi) * vintageDrift;
+        const float envScale = static_cast<float>(1.0 + (static_cast<double>(envTimeScale) - 1.0) * vintageDrift);
 
         // Envelopes
         const double fEnv = filterEnv.process(p.filAttack, p.filDecay, p.filSustain, p.filRelease, envScale);
         const double aEnv = ampEnv.process(p.ampAttack, p.ampDecay, p.ampSustain, p.ampRelease, envScale);
 
         // Poly-Mod Filter Env contribution & Osc B feedback from previous sample
-        const double polyFilEnv = static_cast<double>(p.polyModFilEnv) * fEnv;
-        const double polyOscB = static_cast<double>(p.polyModOscB) * lastOscB;
+        const double polyFilEnv = polyFilAmt * fEnv;
+        const double polyOscB = polyOscBAmt * lastOscB;
 
         // Osc B pitch & waveform first (so Osc B can sync and modulate Osc A!)
-        const double masterSemi = static_cast<double>(p.masterTuneCents) * 0.01 + pitchBendSemi + unisonSpreadFactor;
-        const double lfoFreqB = p.lfoDestFreqB ? lfoVal * 12.0 : 0.0;
-        const double oscBSemi = static_cast<double>(p.oscBFreqSemi) + static_cast<double>(p.oscBFineCents) * 0.01
+        const double masterSemi = masterTune * 0.01 + safePitchBend + safeSpread;
+        const double lfoFreqB = p.lfoDestFreqB ? safeLfoVal * 12.0 : 0.0;
+        const double oscBSemi = oscBFreqSemi + oscBFineCents * 0.01
                                 + masterSemi + lfoFreqB + staticSlopSemi * 1.15 - thermalDriftSemi * 0.8;
 
         double baseFreqB = p.oscBKeyTrack ? currentNoteFreq : 261.625565;
@@ -511,7 +545,7 @@ public:
         phaseB = wrap01(nextPhaseB);
         const double fracB = oscBWrapped && dtB > 0.0 ? std::clamp(phaseB / dtB, 0.0, 1.0) : 0.0;
 
-        const double pwB = std::clamp(static_cast<double>(p.oscBPW) + (p.lfoDestPWB ? lfoVal * 0.40 : 0.0), 0.04, 0.96);
+        const double pwB = std::clamp(oscBPW + (p.lfoDestPWB ? safeLfoVal * 0.40 : 0.0), 0.04, 0.96);
 
         double sigB = 0.0;
         int activeWavesB = 0;
@@ -548,8 +582,8 @@ public:
 
         // Osc A pitch + Poly-Mod + LFO + Hard Sync
         const double polyFreqA = p.polyDestFreqA ? (polyFilEnv * 36.0 + polyOscB * 24.0) : 0.0;
-        const double lfoFreqA = p.lfoDestFreqA ? lfoVal * 12.0 : 0.0;
-        const double oscASemi = static_cast<double>(p.oscAFreqSemi) + masterSemi + polyFreqA + lfoFreqA
+        const double lfoFreqA = p.lfoDestFreqA ? safeLfoVal * 12.0 : 0.0;
+        const double oscASemi = oscAFreqSemi + masterSemi + polyFreqA + lfoFreqA
                                 + staticSlopSemi + thermalDriftSemi;
         const double rawFreqA = currentNoteFreq * std::pow(2.0, oscASemi / 12.0);
         const double freqA = finiteValue(rawFreqA) ? std::clamp(rawFreqA, 8.0, sampleRate * 0.45) : 8.0;
@@ -561,8 +595,8 @@ public:
             phaseA = wrap01(phaseA + dtA);
 
         const double polyPWA = p.polyDestPWA ? (polyFilEnv * 0.42 + polyOscB * 0.35) : 0.0;
-        const double lfoPWA = p.lfoDestPWA ? lfoVal * 0.40 : 0.0;
-        const double pwA = std::clamp(static_cast<double>(p.oscAPW) + polyPWA + lfoPWA, 0.04, 0.96);
+        const double lfoPWA = p.lfoDestPWA ? safeLfoVal * 0.40 : 0.0;
+        const double pwA = std::clamp(oscAPW + polyPWA + lfoPWA, 0.04, 0.96);
 
         double sigA = 0.0;
         int activeWavesA = 0;
@@ -594,37 +628,37 @@ public:
         const double noise = (static_cast<double>(noiseState & 0xFFFFu) / 32767.5) - 1.0;
 
         // Mixer (gentle analog mixer saturation before filter)
-        double mixed = sigA * static_cast<double>(p.mixOscA)
-                       + sigB * static_cast<double>(p.mixOscB)
-                       + noise * static_cast<double>(p.mixNoise) * 0.55;
+        double mixed = sigA * mixOscA
+                       + sigB * mixOscB
+                       + noise * mixNoise * 0.55;
         mixed = fastTanh(mixed * 0.65);
 
         // Filter cutoff modulation (Keyboard Track + Filter Env + Poly-Mod + LFO + Voice Slop)
-        const double keyTrackOctaves = ((static_cast<double>(noteNumber) - 60.0) / 12.0)
-                                       * static_cast<double>(p.filterKeyTrack);
-        const double envOctaves = fEnv * static_cast<double>(p.filterEnvAmt) * 7.5;
+        const double keyTrackOctaves = ((static_cast<double>(noteNumber) - 60.0) / 12.0) * filterKeyTrack;
+        const double envOctaves = fEnv * filterEnvAmt * 7.5;
         const double polyFilterOct = p.polyDestFilter ? (polyFilEnv * 4.5 + polyOscB * 2.5) : 0.0;
-        const double lfoFilterOct = p.lfoDestFilter ? lfoVal * 3.5 : 0.0;
-        const double slopCutoff = 1.0 + (static_cast<double>(cutoffTolerance) - 1.0) * static_cast<double>(p.vintageDrift);
+        const double lfoFilterOct = p.lfoDestFilter ? safeLfoVal * 3.5 : 0.0;
+        const double slopCutoff = 1.0 + (static_cast<double>(cutoffTolerance) - 1.0) * vintageDrift;
 
-        const double totalCutoff = static_cast<double>(p.cutoffHz) * slopCutoff
+        const double totalCutoff = cutoffHz * slopCutoff
                                    * std::pow(2.0, keyTrackOctaves + envOctaves + polyFilterOct + lfoFilterOct);
 
-        const double filtered = filter.process(mixed, totalCutoff, static_cast<double>(p.resonance));
+        const double filtered = filter.process(mixed, totalCutoff, resonance);
 
         // VCA with velocity sensitivity
-        const double velGain = (1.0 - static_cast<double>(p.velocitySens))
-                               + static_cast<double>(p.velocitySens) * static_cast<double>(velocity);
+        const double velGain = (1.0 - velocitySens) + velocitySens * static_cast<double>(velocity);
         const double voiceOut = filtered * aEnv * velGain;
 
         // Gentle stereo pan spread only when unisonDetune > 0
-        const double panOffset = (static_cast<double>(voiceIndex - 2) / 2.0)
-                                 * static_cast<double>(p.unisonDetune) * 0.45;
+        const double panOffset = (static_cast<double>(voiceIndex - 2) / 2.0) * unisonDetune * 0.45;
         const double panL = std::cos((panOffset + 1.0) * 0.25 * 3.14159265358979323846);
         const double panR = std::sin((panOffset + 1.0) * 0.25 * 3.14159265358979323846);
 
-        outLeft += voiceOut * panL;
-        outRight += voiceOut * panR;
+        if (finiteValue(voiceOut) && finiteValue(panL) && finiteValue(panR))
+        {
+            outLeft += voiceOut * panL;
+            outRight += voiceOut * panR;
+        }
     }
 
 private:
@@ -840,10 +874,11 @@ public:
         double sumR = 0.0;
         static constexpr std::array<double, kNumVoices> kUnisonOffsets { -0.50, -0.22, 0.0, 0.23, 0.51 };
 
+        const double unisonDetune = sanitizeParam(p.unisonDetune, 0.0, 1.0, 0.0);
         for (int i = 0; i < kNumVoices; ++i)
         {
             const double spread = p.unison
-                                    ? (kUnisonOffsets[static_cast<size_t>(i)] * static_cast<double>(p.unisonDetune) * 0.45)
+                                    ? (kUnisonOffsets[static_cast<size_t>(i)] * unisonDetune * 0.45)
                                     : 0.0;
             voices[static_cast<size_t>(i)].renderSample(p, lfoVal, pitchBendSemitones, spread, sumL, sumR);
         }
