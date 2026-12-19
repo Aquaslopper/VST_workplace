@@ -48,6 +48,7 @@ protected:
     void setControlDragSensitivity(juce::AudioProcessorParameter&, int pixels);
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return lookAndFeel; }
+    const HardwareLookAndFeel& hardware() const noexcept { return lookAndFeel; }
     void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);
 
 private:
