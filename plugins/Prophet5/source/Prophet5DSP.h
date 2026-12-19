@@ -311,23 +311,27 @@ public:
             return 0.0;
         }
 
-        const double k = std::clamp(resonance, 0.0, 1.0) * 3.92;
+        const double k = std::clamp(resonance, 0.0, 1.0) * 3.85;
         const double G2 = G * G;
         const double G3 = G2 * G;
         const double G4 = G2 * G2;
 
         // Pass-band gain compensation so bass stays solid with high resonance
-        const double comp = 1.0 + k * 0.35;
+        const double comp = 1.0 + k * 0.50;
 
         double out = 0.0;
         for (int os = 0; os < 2; ++os)
         {
             const double S = G3 * s1 + G2 * s2 + G * s3 + s4;
-            const double u = fastTanh((input * comp - k * S) / (1.0 + k * G4));
+            // Soft-clip only the feedback state with generous headroom (+/- 1.5)
+            // so the filter stays punchy and resonant while preventing blowups.
+            // No hidden +/- 1.0 tanh limiters on u, y1, or y3.
+            const double satS = 1.5 * fastTanh(S / 1.5);
+            const double u = (input * comp - k * satS) / (1.0 + k * G4);
 
-            // 4 cascaded 1-pole ZDF sections with gentle analog nonlinearity
+            // 4 cascaded linear 1-pole ZDF sections
             const double v1 = (u - s1) * G;
-            const double y1 = fastTanh(v1 + s1);
+            const double y1 = v1 + s1;
             s1 = y1 + v1;
 
             const double v2 = (y1 - s2) * G;
@@ -335,7 +339,7 @@ public:
             s2 = y2 + v2;
 
             const double v3 = (y2 - s3) * G;
-            const double y3 = fastTanh(v3 + s3);
+            const double y3 = v3 + s3;
             s3 = y3 + v3;
 
             const double v4 = (y3 - s4) * G;
@@ -389,6 +393,7 @@ public:
         cutoffTolerance = kCutoffOffsets[static_cast<size_t>(voiceIndex)];
         envTimeScale = kEnvScale[static_cast<size_t>(voiceIndex)];
         driftRateHz = kDriftRates[static_cast<size_t>(voiceIndex)];
+        declickTotal = std::clamp(static_cast<int>(sampleRate * 0.0015), 16, 256);
         reset();
     }
 
@@ -405,6 +410,11 @@ public:
         targetNoteFreq = 440.0;
         driftPhase = static_cast<double>(voiceIndex) * 1.25663706;
         noiseState = 0x9E3779B9u + static_cast<uint32_t>(voiceIndex) * 2654435761u;
+        lastVoiceOutL = 0.0;
+        lastVoiceOutR = 0.0;
+        declickL = 0.0;
+        declickR = 0.0;
+        declickLeft = 0;
         filterEnv.reset();
         ampEnv.reset();
         filter.reset();
@@ -417,7 +427,8 @@ public:
             vel = 0.0f;
         vel = std::clamp(vel, 0.0f, 1.0f);
         const double newFreq = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
-        if (noteNumber < 0)
+        const bool wasActive = ampEnv.isActive();
+        if (noteNumber < 0 || !wasActive)
             currentNoteFreq = newFreq;
 
         noteNumber = midiNote;
@@ -426,7 +437,15 @@ public:
         ageCounter = age;
         sustainHeld = false;
 
-        if (hardResetPhase)
+        if (wasActive)
+        {
+            // Keep oscillators/filter continuous and crossfade from the previous
+            // output over ~1.5 ms to eliminate clicks when stealing/retriggering.
+            declickL = lastVoiceOutL;
+            declickR = lastVoiceOutR;
+            declickLeft = declickTotal;
+        }
+        else if (hardResetPhase)
         {
             phaseA = 0.0;
             phaseB = 0.0;
@@ -464,7 +483,12 @@ public:
                       double& outRight) noexcept
     {
         if (!ampEnv.isActive())
+        {
+            lastVoiceOutL = 0.0;
+            lastVoiceOutR = 0.0;
+            declickLeft = 0;
             return;
+        }
 
         if (!finiteValue(currentNoteFreq) || !finiteValue(targetNoteFreq))
         {
@@ -627,11 +651,8 @@ public:
         xorshift32(noiseState);
         const double noise = (static_cast<double>(noiseState & 0xFFFFu) / 32767.5) - 1.0;
 
-        // Mixer (gentle analog mixer saturation before filter)
-        double mixed = sigA * mixOscA
-                       + sigB * mixOscB
-                       + noise * mixNoise * 0.55;
-        mixed = fastTanh(mixed * 0.65);
+        // Clean linear mixer (no hidden limiter / 0.65 cut before the filter)
+        const double mixed = (sigA * mixOscA + sigB * mixOscB + noise * mixNoise * 0.55) * 0.5;
 
         // Filter cutoff modulation (Keyboard Track + Filter Env + Poly-Mod + LFO + Voice Slop)
         const double keyTrackOctaves = ((static_cast<double>(noteNumber) - 60.0) / 12.0) * filterKeyTrack;
@@ -656,8 +677,24 @@ public:
 
         if (finiteValue(voiceOut) && finiteValue(panL) && finiteValue(panR))
         {
-            outLeft += voiceOut * panL;
-            outRight += voiceOut * panR;
+            double vL = voiceOut * panL;
+            double vR = voiceOut * panR;
+            if (declickLeft > 0)
+            {
+                const double fade = static_cast<double>(declickLeft) / static_cast<double>(declickTotal);
+                vL += (declickL - vL) * fade;
+                vR += (declickR - vR) * fade;
+                --declickLeft;
+            }
+            lastVoiceOutL = vL;
+            lastVoiceOutR = vR;
+            outLeft += vL;
+            outRight += vR;
+        }
+        else
+        {
+            lastVoiceOutL = 0.0;
+            lastVoiceOutR = 0.0;
         }
     }
 
@@ -675,6 +712,12 @@ private:
     double phaseA = 0.0;
     double phaseB = 0.0;
     double lastOscB = 0.0;
+    double lastVoiceOutL = 0.0;
+    double lastVoiceOutR = 0.0;
+    double declickL = 0.0;
+    double declickR = 0.0;
+    int declickLeft = 0;
+    int declickTotal = 64;
 
     float pitchToleranceSemi = 0.0f;
     float cutoffTolerance = 1.0f;
@@ -743,6 +786,7 @@ public:
                 voices[static_cast<size_t>(i)].startNote(midiNote, velocity, ++noteAge, wasInactive);
             return;
         }
+        unisonActiveNote = -1;
 
         // 1. Retrigger voice if already playing this note
         for (int i = 0; i < kNumVoices; ++i)

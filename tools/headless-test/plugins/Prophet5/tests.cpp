@@ -165,6 +165,56 @@ void testSmoke()
         note("open 5-note chord @ 100%: peak=" + std::to_string(chord.peak)
              + " rms=" + std::to_string(chord.rms));
     }
+
+    // Verify resonance actually produces a strong peak at normal amplitude (no hidden tanh damping)
+    {
+        auto measurePeak = [](double res)
+        {
+            const double sr = 44100.0;
+            prophet5::ProphetLadderFilter flt;
+            flt.prepare(sr);
+            double best = 0.0;
+            for (double f : { 100.0, 500.0, 800.0, 900.0, 950.0, 1000.0 })
+            {
+                flt.reset();
+                double sq = 0.0;
+                const int skip = 4000, n = 8000;
+                for (int i = 0; i < skip + n; ++i)
+                {
+                    const double y = flt.process(0.5 * std::sin(prophet5::kTwoPi * f * i / sr), 1000.0, res);
+                    if (i >= skip)
+                        sq += y * y;
+                }
+                best = std::max(best, std::sqrt(sq / n));
+            }
+            return best;
+        };
+        const double rms0 = measurePeak(0.0);
+        const double rms75 = measurePeak(0.75);
+        const double boostDb = 20.0 * std::log10(rms75 / std::max(1.0e-12, rms0));
+        if (boostDb < 6.0)
+            fail("smoke: resonance 75% barely boosts peak (boostDb=" + std::to_string(boostDb) + ")");
+        note("ladder resonance 75% vs 0% @ amp=0.5: " + std::to_string(boostDb) + " dB");
+    }
+
+    // Verify voice stealing crossfades without a sharp click/step
+    {
+        prophet5::Prophet5Engine stealEng;
+        stealEng.prepare(44100.0);
+        auto sp = makeProbeParams();
+        for (int n : { 49, 51, 54, 56, 58 })
+            stealEng.handleNoteOn(n, 0.85f, sp);
+        double prevL = 0.0, prevR = 0.0;
+        for (int i = 0; i < 4000; ++i)
+            stealEng.processSample(sp, prevL, prevR);
+        stealEng.handleNoteOn(73, 0.85f, sp);
+        double l = 0.0, r = 0.0;
+        stealEng.processSample(sp, l, r);
+        const double jump = std::max(std::abs(l - prevL), std::abs(r - prevR));
+        if (jump > 0.20)
+            fail("smoke: voice steal caused large click jump=" + std::to_string(jump));
+        note("voice steal first-sample jump=" + std::to_string(jump));
+    }
 }
 
 void testParamExtremes()
