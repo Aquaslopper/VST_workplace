@@ -1,0 +1,470 @@
+// Standalone pure-C++ ASan+UBSan DSP test suite for Prophet5.
+//
+// Prophet5 uses juce::AudioProcessorValueTreeState in PluginProcessor, which
+// the JUCE-stubbed harness in tools/headless-test/build.sh does not compile.
+// Because plugins/Prophet5/source/Prophet5DSP.h has zero JUCE dependencies,
+// this suite compiles and runs directly with g++:
+//
+//   g++ -std=c++20 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -fsanitize=float-divide-by-zero -Iplugins/Prophet5/source tools/headless-test/plugins/Prophet5/tests.cpp -o tools/headless-test/build/prophet5_dsp_test
+//   tools/headless-test/build/prophet5_dsp_test 1
+
+#include "Prophet5DSP.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace
+{
+std::mt19937 rng { 0x5EEDu };
+int failures = 0;
+
+void fail(const std::string& msg)
+{
+    ++failures;
+    std::printf("  [FAIL] %s\n", msg.c_str());
+}
+
+void note(const std::string& msg)
+{
+    std::printf("  [note] %s\n", msg.c_str());
+}
+
+struct Stats
+{
+    double rms = 0.0;
+    double peak = 0.0;
+    bool finite = true;
+    bool bounded = true;
+};
+
+Stats render(prophet5::Prophet5Engine& engine, const prophet5::SynthParams& p, int numSamples)
+{
+    Stats s;
+    double sum = 0.0;
+    for (int i = 0; i < numSamples; ++i)
+    {
+        double l = 0.0;
+        double r = 0.0;
+        engine.processSample(p, l, r);
+        if (!std::isfinite(l) || !std::isfinite(r))
+        {
+            s.finite = false;
+            continue;
+        }
+        const double absMax = std::max(std::abs(l), std::abs(r));
+        if (absMax > 2.0)
+            s.bounded = false;
+        s.peak = std::max(s.peak, absMax);
+        sum += 0.5 * (l * l + r * r);
+    }
+    s.rms = numSamples > 0 ? std::sqrt(sum / static_cast<double>(numSamples)) : 0.0;
+    engine.publishTelemetry();
+    return s;
+}
+
+prophet5::SynthParams makeProbeParams()
+{
+    prophet5::SynthParams p;
+    p.oscASaw = true;
+    p.oscBSaw = true;
+    p.mixOscA = 0.78f;
+    p.mixOscB = 0.72f;
+    p.cutoffHz = 4000.0f;
+    p.resonance = 0.18f;
+    p.ampAttack = 0.002f;
+    p.ampSustain = 0.8f;
+    p.masterVolume = 0.75f;
+    return p;
+}
+
+bool checkAlive(prophet5::Prophet5Engine& engine, const char* context)
+{
+    const auto p = makeProbeParams();
+    engine.reset();
+    engine.handleNoteOn(60, 0.9f, p);
+    const auto s = render(engine, p, 4096);
+    if (!s.finite || !s.bounded || s.rms < 1.0e-3)
+    {
+        fail(std::string(context) + ": recovery probe failed (finite=" + std::to_string(s.finite)
+             + " bounded=" + std::to_string(s.bounded) + " rms=" + std::to_string(s.rms) + ")");
+        return false;
+    }
+    return true;
+}
+
+void checkStats(const Stats& s, const std::string& label, bool requireAudible = false)
+{
+    if (!s.finite)
+        fail(label + ": non-finite output");
+    if (!s.bounded)
+        fail(label + ": output exceeded [-2.0, 2.0]");
+    if (requireAudible && s.rms < 1.0e-3)
+        fail(label + ": unexpectedly silent (rms=" + std::to_string(s.rms) + ")");
+}
+
+void testSmoke()
+{
+    std::printf("[test] smoke: defaults, held note, release decay, telemetry\n");
+    prophet5::Prophet5Engine engine;
+    engine.prepare(44100.0);
+
+    const prophet5::SynthParams p;
+    engine.handleNoteOn(60, 0.9f, p);
+    const auto held = render(engine, p, 44100 / 2);
+    checkStats(held, "smoke held", true);
+    if (engine.getVoiceMask() == 0u)
+        fail("smoke: voiceMask should be nonzero while note is held");
+
+    std::array<float, prophet5::kScopeSize> scope {};
+    engine.copyOscilloscope(scope);
+    for (float v : scope)
+    {
+        if (!std::isfinite(v) || std::abs(v) > 2.0f)
+        {
+            fail("smoke: oscilloscope ring contains invalid sample");
+            break;
+        }
+    }
+
+    engine.handleNoteOff(60, p);
+    const auto tailEarly = render(engine, p, 2048);
+    render(engine, p, 44100 * 3);
+    const auto tailLate = render(engine, p, 2048);
+    checkStats(tailEarly, "smoke tail early");
+    checkStats(tailLate, "smoke tail late");
+    if (tailLate.rms >= held.rms * 0.05)
+        fail("smoke: note release did not decay (tailLate rms=" + std::to_string(tailLate.rms) + ")");
+    note("held rms=" + std::to_string(held.rms) + " peak=" + std::to_string(held.peak)
+         + " tailLate rms=" + std::to_string(tailLate.rms));
+}
+
+void testParamExtremes()
+{
+    std::printf("[test] parameter extremes: every SynthParams field at min/max\n");
+    prophet5::Prophet5Engine engine;
+    engine.prepare(44100.0);
+
+    auto sweepFloat = [&](const char* name, float prophet5::SynthParams::* field, float lo, float hi)
+    {
+        for (float v : { lo, hi })
+        {
+            auto p = makeProbeParams();
+            p.*field = v;
+            engine.reset();
+            engine.handleNoteOn(60, 0.9f, p);
+            checkStats(render(engine, p, 2048), std::string("sweep ") + name + "=" + std::to_string(v));
+        }
+    };
+    auto sweepBool = [&](const char* name, bool prophet5::SynthParams::* field)
+    {
+        for (bool v : { false, true })
+        {
+            auto p = makeProbeParams();
+            p.*field = v;
+            engine.reset();
+            engine.handleNoteOn(60, 0.9f, p);
+            checkStats(render(engine, p, 2048), std::string("sweep ") + name + "=" + std::to_string(v));
+        }
+    };
+
+    sweepFloat("oscAFreqSemi",    &prophet5::SynthParams::oscAFreqSemi,    -24.0f, 24.0f);
+    sweepBool ("oscASaw",         &prophet5::SynthParams::oscASaw);
+    sweepBool ("oscAPulse",       &prophet5::SynthParams::oscAPulse);
+    sweepFloat("oscAPW",          &prophet5::SynthParams::oscAPW,          0.05f, 0.95f);
+    sweepBool ("oscASync",        &prophet5::SynthParams::oscASync);
+
+    sweepFloat("oscBFreqSemi",    &prophet5::SynthParams::oscBFreqSemi,    -24.0f, 24.0f);
+    sweepFloat("oscBFineCents",   &prophet5::SynthParams::oscBFineCents,   -100.0f, 100.0f);
+    sweepBool ("oscBSaw",         &prophet5::SynthParams::oscBSaw);
+    sweepBool ("oscBTri",         &prophet5::SynthParams::oscBTri);
+    sweepBool ("oscBPulse",       &prophet5::SynthParams::oscBPulse);
+    sweepFloat("oscBPW",          &prophet5::SynthParams::oscBPW,          0.05f, 0.95f);
+    sweepBool ("oscBLoFreq",      &prophet5::SynthParams::oscBLoFreq);
+    sweepBool ("oscBKeyTrack",    &prophet5::SynthParams::oscBKeyTrack);
+
+    sweepFloat("mixOscA",         &prophet5::SynthParams::mixOscA,         0.0f, 1.0f);
+    sweepFloat("mixOscB",         &prophet5::SynthParams::mixOscB,         0.0f, 1.0f);
+    sweepFloat("mixNoise",        &prophet5::SynthParams::mixNoise,        0.0f, 1.0f);
+    sweepFloat("glideSec",        &prophet5::SynthParams::glideSec,        0.0f, 2.0f);
+
+    sweepFloat("polyModFilEnv",   &prophet5::SynthParams::polyModFilEnv,   0.0f, 1.0f);
+    sweepFloat("polyModOscB",     &prophet5::SynthParams::polyModOscB,     0.0f, 1.0f);
+    sweepBool ("polyDestFreqA",   &prophet5::SynthParams::polyDestFreqA);
+    sweepBool ("polyDestPWA",     &prophet5::SynthParams::polyDestPWA);
+    sweepBool ("polyDestFilter",  &prophet5::SynthParams::polyDestFilter);
+
+    sweepFloat("lfoFreqHz",       &prophet5::SynthParams::lfoFreqHz,       0.1f, 25.0f);
+    sweepFloat("lfoAmount",       &prophet5::SynthParams::lfoAmount,       0.0f, 1.0f);
+    sweepBool ("lfoDestFreqA",    &prophet5::SynthParams::lfoDestFreqA);
+    sweepBool ("lfoDestFreqB",    &prophet5::SynthParams::lfoDestFreqB);
+    sweepBool ("lfoDestPWA",      &prophet5::SynthParams::lfoDestPWA);
+    sweepBool ("lfoDestPWB",      &prophet5::SynthParams::lfoDestPWB);
+    sweepBool ("lfoDestFilter",   &prophet5::SynthParams::lfoDestFilter);
+
+    sweepFloat("cutoffHz",        &prophet5::SynthParams::cutoffHz,        20.0f, 18000.0f);
+    sweepFloat("resonance",       &prophet5::SynthParams::resonance,       0.0f, 1.0f);
+    sweepFloat("filterEnvAmt",    &prophet5::SynthParams::filterEnvAmt,    -1.0f, 1.0f);
+    sweepFloat("filterKeyTrack",  &prophet5::SynthParams::filterKeyTrack,  0.0f, 1.0f);
+    sweepFloat("filAttack",       &prophet5::SynthParams::filAttack,       0.002f, 5.0f);
+    sweepFloat("filDecay",        &prophet5::SynthParams::filDecay,        0.005f, 8.0f);
+    sweepFloat("filSustain",      &prophet5::SynthParams::filSustain,      0.0f, 1.0f);
+    sweepFloat("filRelease",      &prophet5::SynthParams::filRelease,      0.005f, 8.0f);
+
+    sweepFloat("ampAttack",       &prophet5::SynthParams::ampAttack,       0.002f, 5.0f);
+    sweepFloat("ampDecay",        &prophet5::SynthParams::ampDecay,        0.005f, 8.0f);
+    sweepFloat("ampSustain",      &prophet5::SynthParams::ampSustain,      0.0f, 1.0f);
+    sweepFloat("ampRelease",      &prophet5::SynthParams::ampRelease,      0.005f, 8.0f);
+    sweepFloat("velocitySens",    &prophet5::SynthParams::velocitySens,    0.0f, 1.0f);
+
+    sweepBool ("unison",          &prophet5::SynthParams::unison);
+    sweepFloat("unisonDetune",    &prophet5::SynthParams::unisonDetune,    0.0f, 1.0f);
+    sweepFloat("vintageDrift",    &prophet5::SynthParams::vintageDrift,    0.0f, 1.0f);
+    sweepFloat("masterTuneCents", &prophet5::SynthParams::masterTuneCents, -100.0f, 100.0f);
+    sweepFloat("masterVolume",    &prophet5::SynthParams::masterVolume,    0.0f, 1.0f);
+
+    for (int wave = -1; wave <= 3; ++wave)
+    {
+        auto p = makeProbeParams();
+        p.lfoWave = wave;
+        p.lfoAmount = 1.0f;
+        p.lfoDestFilter = true;
+        engine.reset();
+        engine.handleNoteOn(60, 0.9f, p);
+        checkStats(render(engine, p, 2048), "sweep lfoWave=" + std::to_string(wave));
+    }
+
+    // All-max stress chord
+    {
+        prophet5::SynthParams maxP;
+        maxP.oscAFreqSemi = 24.0f; maxP.oscASaw = true; maxP.oscAPulse = true; maxP.oscAPW = 0.95f; maxP.oscASync = true;
+        maxP.oscBFreqSemi = 24.0f; maxP.oscBFineCents = 100.0f; maxP.oscBSaw = true; maxP.oscBTri = true; maxP.oscBPulse = true; maxP.oscBPW = 0.95f;
+        maxP.mixOscA = 1.0f; maxP.mixOscB = 1.0f; maxP.mixNoise = 1.0f; maxP.glideSec = 2.0f;
+        maxP.polyModFilEnv = 1.0f; maxP.polyModOscB = 1.0f; maxP.polyDestFreqA = true; maxP.polyDestPWA = true; maxP.polyDestFilter = true;
+        maxP.lfoFreqHz = 25.0f; maxP.lfoAmount = 1.0f; maxP.lfoDestFreqA = true; maxP.lfoDestFreqB = true; maxP.lfoDestPWA = true; maxP.lfoDestPWB = true; maxP.lfoDestFilter = true;
+        maxP.cutoffHz = 18000.0f; maxP.resonance = 1.0f; maxP.filterEnvAmt = 1.0f; maxP.filterKeyTrack = 1.0f;
+        maxP.ampSustain = 1.0f; maxP.unison = true; maxP.unisonDetune = 1.0f; maxP.vintageDrift = 1.0f; maxP.masterVolume = 1.0f;
+        engine.reset();
+        for (int n : { 36, 48, 60, 72, 84, 96 })
+            engine.handleNoteOn(n, 1.0f, maxP);
+        checkStats(render(engine, maxP, 8192), "all-max stress");
+    }
+
+    checkAlive(engine, "after param extremes");
+}
+
+void testHostileInputs()
+{
+    std::printf("[test] hostile inputs: NaN/Inf params, invalid sample rates, bad MIDI\n");
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    for (double badSr : { 0.0, -44100.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity() })
+    {
+        prophet5::Prophet5Engine engine;
+        engine.prepare(badSr);
+        const auto p = makeProbeParams();
+        engine.handleNoteOn(60, 0.9f, p);
+        checkStats(render(engine, p, 1024), "bad sampleRate=" + std::to_string(badSr), true);
+    }
+
+    prophet5::Prophet5Engine engine;
+    engine.prepare(44100.0);
+
+    for (float bad : { nan, inf, -inf, -1000.0f, 1000.0f })
+    {
+        prophet5::SynthParams p = makeProbeParams();
+        p.oscAFreqSemi = bad;
+        p.oscAPW = bad;
+        p.oscBFreqSemi = bad;
+        p.oscBFineCents = bad;
+        p.oscBPW = bad;
+        p.mixOscA = bad;
+        p.mixOscB = bad;
+        p.mixNoise = bad;
+        p.glideSec = bad;
+        p.polyModFilEnv = bad;
+        p.polyModOscB = bad;
+        p.lfoFreqHz = bad;
+        p.lfoAmount = bad;
+        p.cutoffHz = bad;
+        p.resonance = bad;
+        p.filterEnvAmt = bad;
+        p.filterKeyTrack = bad;
+        p.filAttack = bad;
+        p.filDecay = bad;
+        p.filSustain = bad;
+        p.filRelease = bad;
+        p.ampAttack = bad;
+        p.ampDecay = bad;
+        p.ampSustain = bad;
+        p.ampRelease = bad;
+        p.velocitySens = bad;
+        p.unisonDetune = bad;
+        p.vintageDrift = bad;
+        p.masterTuneCents = bad;
+        p.masterVolume = bad;
+        engine.reset();
+        engine.handleNoteOn(-50, bad, p);
+        engine.handleNoteOn(200, 5.0f, p);
+        engine.handlePitchBend(-99999);
+        engine.handlePitchBend(99999);
+        engine.handleModWheel(-50);
+        engine.handleModWheel(500);
+        checkStats(render(engine, p, 1024), "hostile param value=" + std::to_string(bad));
+    }
+
+    checkAlive(engine, "after hostile inputs");
+}
+
+void testLifecycleAndVoices()
+{
+    std::printf("[test] lifecycle, sample rates, voice stealing, sustain & unison\n");
+    for (double sr : { 8000.0, 22050.0, 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        prophet5::Prophet5Engine engine;
+        engine.prepare(sr);
+        auto p = makeProbeParams();
+
+        engine.handleSustainPedal(true);
+        for (int i = 0; i < 12; ++i) // force voice stealing across 5 voices
+            engine.handleNoteOn(36 + i * 3, 0.85f, p);
+        checkStats(render(engine, p, 2048), "voice steal sr=" + std::to_string(sr), true);
+
+        engine.handlePitchBend(16383);
+        engine.handleModWheel(127);
+        for (int i = 0; i < 12; ++i)
+            engine.handleNoteOff(36 + i * 3, p);
+        checkStats(render(engine, p, 1024), "sustained release sr=" + std::to_string(sr));
+
+        engine.handleSustainPedal(false);
+        p.unison = true;
+        p.unisonDetune = 0.6f;
+        engine.handleNoteOn(60, 0.9f, p);
+        engine.handleNoteOn(67, 0.9f, p);
+        checkStats(render(engine, p, 2048), "unison sr=" + std::to_string(sr), true);
+
+        engine.reset();
+        checkAlive(engine, "lifecycle recovery");
+    }
+}
+
+void testLongRun()
+{
+    std::printf("[test] long-run stability at extreme settings\n");
+    for (double sr : { 8000.0, 44100.0, 192000.0 })
+    {
+        prophet5::Prophet5Engine engine;
+        engine.prepare(sr);
+        auto p = makeProbeParams();
+        p.oscASaw = true; p.oscAPulse = true; p.oscASync = true;
+        p.oscBSaw = true; p.oscBTri = true; p.oscBPulse = true;
+        p.polyModFilEnv = 1.0f; p.polyModOscB = 1.0f;
+        p.polyDestFreqA = true; p.polyDestPWA = true; p.polyDestFilter = true;
+        p.lfoFreqHz = 25.0f; p.lfoAmount = 1.0f;
+        p.lfoDestFreqA = true; p.lfoDestFreqB = true; p.lfoDestPWA = true; p.lfoDestPWB = true; p.lfoDestFilter = true;
+        p.resonance = 1.0f; p.unison = true; p.unisonDetune = 1.0f;
+        engine.handleNoteOn(72, 1.0f, p);
+
+        const int totalSamples = static_cast<int>(sr * 2.0); // 2 seconds per rate
+        checkStats(render(engine, p, totalSamples), "longrun sr=" + std::to_string(sr));
+        checkAlive(engine, "longrun recovery");
+    }
+}
+
+void testFuzz(unsigned seed, int iterations)
+{
+    std::printf("[test] fuzz seed=%u iterations=%d\n", seed, iterations);
+    rng.seed(seed);
+    prophet5::Prophet5Engine engine;
+    const double rates[] = { 8000.0, 22050.0, 44100.0, 48000.0, 96000.0, 192000.0 };
+    engine.prepare(44100.0);
+
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    std::uniform_int_distribution<int> noteDist(0, 127);
+    std::uniform_int_distribution<int> blockDist(1, 1024);
+    std::uniform_int_distribution<int> eventDist(0, 99);
+
+    prophet5::SynthParams p = makeProbeParams();
+    engine.handleNoteOn(60, 0.9f, p);
+
+    for (int it = 0; it < iterations; ++it)
+    {
+        p.oscAFreqSemi = u01(rng) * 48.0f - 24.0f;
+        p.oscBFreqSemi = u01(rng) * 48.0f - 24.0f;
+        p.oscAPW = 0.05f + u01(rng) * 0.90f;
+        p.oscBPW = 0.05f + u01(rng) * 0.90f;
+        p.oscASync = (eventDist(rng) & 1) != 0;
+        p.oscBLoFreq = (eventDist(rng) % 5) == 0;
+        p.mixOscA = u01(rng);
+        p.mixOscB = u01(rng);
+        p.mixNoise = u01(rng);
+        p.glideSec = u01(rng) * 2.0f;
+        p.polyModFilEnv = u01(rng);
+        p.polyModOscB = u01(rng);
+        p.polyDestFreqA = (eventDist(rng) & 1) != 0;
+        p.polyDestPWA = (eventDist(rng) & 1) != 0;
+        p.polyDestFilter = (eventDist(rng) & 1) != 0;
+        p.lfoFreqHz = 0.1f + u01(rng) * 24.9f;
+        p.lfoWave = eventDist(rng) % 3;
+        p.lfoAmount = u01(rng);
+        p.cutoffHz = 20.0f + u01(rng) * 17980.0f;
+        p.resonance = u01(rng);
+        p.filterEnvAmt = u01(rng) * 2.0f - 1.0f;
+        p.unison = (eventDist(rng) % 4) == 0;
+        p.unisonDetune = u01(rng);
+        p.vintageDrift = u01(rng);
+        p.masterVolume = u01(rng);
+
+        const int ev = eventDist(rng);
+        if (ev < 25)
+            engine.handleNoteOn(noteDist(rng), u01(rng), p);
+        else if (ev < 45)
+            engine.handleNoteOff(noteDist(rng), p);
+        else if (ev < 50)
+            engine.handleSustainPedal((ev & 1) != 0);
+        else if (ev < 55)
+            engine.handlePitchBend(static_cast<int>(u01(rng) * 16383.0f));
+        else if (ev < 60)
+            engine.handleModWheel(static_cast<int>(u01(rng) * 127.0f));
+        else if (ev == 98)
+            engine.reset();
+        else if (ev == 99)
+            engine.prepare(rates[eventDist(rng) % 6]);
+
+        const auto s = render(engine, p, blockDist(rng));
+        if (!s.finite || !s.bounded)
+        {
+            fail("fuzz it=" + std::to_string(it) + ": invalid output (finite="
+                 + std::to_string(s.finite) + " bounded=" + std::to_string(s.bounded) + ")");
+            break;
+        }
+    }
+
+    checkAlive(engine, "after fuzz");
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const int rounds = argc > 1 ? std::atoi(argv[1]) : 1;
+    std::printf("Prophet5 pure-DSP ASan+UBSan suite, rounds=%d\n", rounds);
+
+    testSmoke();
+    testParamExtremes();
+    testHostileInputs();
+    testLifecycleAndVoices();
+    testLongRun();
+    for (int r = 0; r < rounds; ++r)
+        testFuzz(1000u + static_cast<unsigned>(r) * 17u, 2000);
+
+    std::printf("\nRESULT: failures=%d\n", failures);
+    return failures == 0 ? 0 : 1;
+}
