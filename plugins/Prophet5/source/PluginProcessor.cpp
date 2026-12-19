@@ -3,11 +3,14 @@
 
 namespace
 {
+
 std::unique_ptr<juce::AudioParameterFloat> makePctParam(const char* id, const char* name, float defVal)
 {
     return std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(id, 1), name,
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), defVal,
+        juce::ParameterID(id, 1),
+        name,
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f),
+        defVal,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; }));
 }
@@ -15,8 +18,10 @@ std::unique_ptr<juce::AudioParameterFloat> makePctParam(const char* id, const ch
 std::unique_ptr<juce::AudioParameterFloat> makeBipolarPctParam(const char* id, const char* name, float defVal)
 {
     return std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(id, 1), name,
-        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), defVal,
+        juce::ParameterID(id, 1),
+        name,
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f),
+        defVal,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int)
             {
@@ -27,12 +32,11 @@ std::unique_ptr<juce::AudioParameterFloat> makeBipolarPctParam(const char* id, c
 
 std::unique_ptr<juce::AudioParameterFloat> makeVolumeParam(const char* id, const char* name, float defGain)
 {
-    // Stored value remains linear gain [0.0, 1.0] so saved projects and
-    // factory presets stay compatible; display and text entry are true dB
-    // matching the gain applied in Prophet5DSP.h (-inf dB .. 0.0 dB).
     return std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(id, 1), name,
-        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f, 0.5f), defGain,
+        juce::ParameterID(id, 1),
+        name,
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f, 0.5f),
+        defGain,
         juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction(
                 [](float v, int)
@@ -60,14 +64,15 @@ std::unique_ptr<juce::AudioParameterFloat> makeVolumeParam(const char* id, const
 std::unique_ptr<juce::AudioParameterFloat> makeTimeParam(const char* id, const char* name,
                                                          float minSec, float maxSec, float defSec)
 {
-    // A zero lower bound has no valid logarithmic centre. Use the same gentle
-    // explicit taper as the other synth glide controls instead of asking JUCE
-    // to skew around zero.
     juce::NormalisableRange<float> range(minSec, maxSec, 0.0005f, minSec > 0.0f ? 1.0f : 0.4f);
     if (minSec > 0.0f)
         range.setSkewForCentre(std::sqrt(minSec * maxSec) * 1.4f);
+
     return std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(id, 1), name, range, defSec,
+        juce::ParameterID(id, 1),
+        name,
+        range,
+        defSec,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int)
             {
@@ -77,6 +82,7 @@ std::unique_ptr<juce::AudioParameterFloat> makeTimeParam(const char* id, const c
             }));
 }
 
+// 1-LSB TPDF dither (zero noise modulation on quiet signals/tails)
 template <typename T>
 T ditherOut(double x, uint32_t& seed) noexcept
 {
@@ -86,11 +92,15 @@ T ditherOut(double x, uint32_t& seed) noexcept
     if (x == 0.0 || std::abs(x) < std::numeric_limits<T>::min())
         return T{};
 
-    const uint32_t random = prophet5::xorshift32(seed);
-    const double dither = (static_cast<double>(random) / 4294967296.0 - 0.5)
-                        * (sizeof(T) == 4 ? 1.1920928955078125e-7 : 2.220446049250313e-16);
+    const uint32_t r1 = prophet5::xorshift32(seed);
+    const uint32_t r2 = prophet5::xorshift32(seed);
+    const double u1 = static_cast<double>(r1) / 4294967296.0;
+    const double u2 = static_cast<double>(r2) / 4294967296.0;
+    const double lsb = (sizeof(T) == 4) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
+    const double dither = (u1 + u2 - 1.0) * lsb;
     return static_cast<T>(std::clamp(x + dither, -2.0, 2.0));
 }
+
 } // namespace
 
 PluginProcessor::PluginProcessor()
@@ -98,13 +108,11 @@ PluginProcessor::PluginProcessor()
       apvts(*this, nullptr, "Prophet5State", createParameterLayout())
 {
     using namespace prophet5::ParamIDs;
-
     raw.oscAFreqSemi   = apvts.getRawParameterValue(oscAFreqSemi);
     raw.oscASaw        = apvts.getRawParameterValue(oscASaw);
     raw.oscAPulse      = apvts.getRawParameterValue(oscAPulse);
     raw.oscAPW         = apvts.getRawParameterValue(oscAPW);
     raw.oscASync       = apvts.getRawParameterValue(oscASync);
-
     raw.oscBFreqSemi   = apvts.getRawParameterValue(oscBFreqSemi);
     raw.oscBFineCents  = apvts.getRawParameterValue(oscBFineCents);
     raw.oscBSaw        = apvts.getRawParameterValue(oscBSaw);
@@ -113,18 +121,15 @@ PluginProcessor::PluginProcessor()
     raw.oscBPW         = apvts.getRawParameterValue(oscBPW);
     raw.oscBLoFreq     = apvts.getRawParameterValue(oscBLoFreq);
     raw.oscBKeyTrack   = apvts.getRawParameterValue(oscBKeyTrack);
-
     raw.mixOscA        = apvts.getRawParameterValue(mixOscA);
     raw.mixOscB        = apvts.getRawParameterValue(mixOscB);
     raw.mixNoise       = apvts.getRawParameterValue(mixNoise);
     raw.glide          = apvts.getRawParameterValue(glide);
-
     raw.polyFilEnv     = apvts.getRawParameterValue(polyFilEnv);
     raw.polyOscB       = apvts.getRawParameterValue(polyOscB);
     raw.polyDestFreqA  = apvts.getRawParameterValue(polyDestFreqA);
     raw.polyDestPWA    = apvts.getRawParameterValue(polyDestPWA);
     raw.polyDestFilter = apvts.getRawParameterValue(polyDestFilter);
-
     raw.lfoFreq        = apvts.getRawParameterValue(lfoFreq);
     raw.lfoWave        = apvts.getRawParameterValue(lfoWave);
     raw.lfoAmt         = apvts.getRawParameterValue(lfoAmt);
@@ -133,7 +138,6 @@ PluginProcessor::PluginProcessor()
     raw.lfoDestPWA     = apvts.getRawParameterValue(lfoDestPWA);
     raw.lfoDestPWB     = apvts.getRawParameterValue(lfoDestPWB);
     raw.lfoDestFilter  = apvts.getRawParameterValue(lfoDestFilter);
-
     raw.cutoff         = apvts.getRawParameterValue(cutoff);
     raw.resonance      = apvts.getRawParameterValue(resonance);
     raw.filterEnvAmt   = apvts.getRawParameterValue(filterEnvAmt);
@@ -142,13 +146,11 @@ PluginProcessor::PluginProcessor()
     raw.filDecay       = apvts.getRawParameterValue(filDecay);
     raw.filSustain     = apvts.getRawParameterValue(filSustain);
     raw.filRelease     = apvts.getRawParameterValue(filRelease);
-
     raw.ampAttack      = apvts.getRawParameterValue(ampAttack);
     raw.ampDecay       = apvts.getRawParameterValue(ampDecay);
     raw.ampSustain     = apvts.getRawParameterValue(ampSustain);
     raw.ampRelease     = apvts.getRawParameterValue(ampRelease);
     raw.velocitySens   = apvts.getRawParameterValue(velocitySens);
-
     raw.unison         = apvts.getRawParameterValue(unison);
     raw.unisonDetune   = apvts.getRawParameterValue(unisonDetune);
     raw.vintageDrift   = apvts.getRawParameterValue(vintageDrift);
@@ -176,12 +178,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
         juce::NormalisableRange<float> lfoRange(0.1f, 25.0f, 0.01f);
         lfoRange.setSkewForCentre(3.0f);
         lfoGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID(lfoFreq, 1), "LFO Freq", lfoRange, 3.5f,
+            juce::ParameterID(lfoFreq, 1),
+            "LFO Freq",
+            lfoRange,
+            3.5f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(
                 [](float v, int) { return juce::String(v, 2) + " Hz"; })));
     }
     lfoGroup->addChild(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID(lfoWave, 1), "LFO Wave", juce::StringArray { "Saw", "Tri", "Sq" }, 1));
+        juce::ParameterID(lfoWave, 1),
+        "LFO Wave",
+        juce::StringArray { "Saw", "Tri", "Sq" },
+        1));
     lfoGroup->addChild(makePctParam(lfoAmt, "Mod Amt", 0.0f));
     lfoGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(lfoDestFreqA, 1), "Freq A", false));
     lfoGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(lfoDestFreqB, 1), "Freq B", false));
@@ -192,8 +200,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 
     auto oscAGroup = std::make_unique<juce::AudioProcessorParameterGroup>("osca", "OSCILLATOR A", "|");
     oscAGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(oscAFreqSemi, 1), "Freq A",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 1.0f), 0.0f,
+        juce::ParameterID(oscAFreqSemi, 1),
+        "Freq A",
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 1.0f),
+        0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int)
             {
@@ -203,8 +213,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     oscAGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscASaw, 1), "Saw A", true));
     oscAGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscAPulse, 1), "Pulse A", false));
     oscAGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(oscAPW, 1), "PW A",
-        juce::NormalisableRange<float>(0.05f, 0.95f, 0.005f), 0.50f,
+        juce::ParameterID(oscAPW, 1),
+        "PW A",
+        juce::NormalisableRange<float>(0.05f, 0.95f, 0.005f),
+        0.50f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
     oscAGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscASync, 1), "Sync", false));
@@ -212,8 +224,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 
     auto oscBGroup = std::make_unique<juce::AudioProcessorParameterGroup>("oscb", "OSCILLATOR B", "|");
     oscBGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(oscBFreqSemi, 1), "Freq B",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 1.0f), 0.0f,
+        juce::ParameterID(oscBFreqSemi, 1),
+        "Freq B",
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 1.0f),
+        0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int)
             {
@@ -221,8 +235,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                 return (s > 0 ? "+" : "") + juce::String(s) + " st";
             })));
     oscBGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(oscBFineCents, 1), "Fine B",
-        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.5f), 6.0f,
+        juce::ParameterID(oscBFineCents, 1),
+        "Fine B",
+        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.5f),
+        6.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int)
             {
@@ -233,8 +249,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     oscBGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscBTri, 1), "Tri B", false));
     oscBGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscBPulse, 1), "Pulse B", false));
     oscBGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(oscBPW, 1), "PW B",
-        juce::NormalisableRange<float>(0.05f, 0.95f, 0.005f), 0.50f,
+        juce::ParameterID(oscBPW, 1),
+        "PW B",
+        juce::NormalisableRange<float>(0.05f, 0.95f, 0.005f),
+        0.50f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })));
     oscBGroup->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID(oscBLoFreq, 1), "Lo-Freq", false));
@@ -253,7 +271,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
         juce::NormalisableRange<float> cutRange(20.0f, 18000.0f, 0.5f);
         cutRange.setSkewForCentre(1100.0f);
         filterGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID(cutoff, 1), "Cutoff", cutRange, 2800.0f,
+            juce::ParameterID(cutoff, 1),
+            "Cutoff",
+            cutRange,
+            2800.0f,
             juce::AudioParameterFloatAttributes().withStringFromValueFunction(
                 [](float v, int)
                 {
@@ -284,8 +305,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     masterGroup->addChild(makePctParam(unisonDetune, "Spread", 0.22f));
     masterGroup->addChild(makePctParam(vintageDrift, "Vintage", 0.25f));
     masterGroup->addChild(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID(masterTune, 1), "Tune",
-        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.5f), 0.0f,
+        juce::ParameterID(masterTune, 1),
+        "Tune",
+        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.5f),
+        0.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float v, int)
             {
@@ -301,64 +324,57 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 prophet5::SynthParams PluginProcessor::readSynthParams() const noexcept
 {
     prophet5::SynthParams p;
-    p.oscAFreqSemi    = raw.oscAFreqSemi->load(std::memory_order_relaxed);
-    p.oscASaw         = raw.oscASaw->load(std::memory_order_relaxed) >= 0.5f;
-    p.oscAPulse       = raw.oscAPulse->load(std::memory_order_relaxed) >= 0.5f;
-    p.oscAPW          = raw.oscAPW->load(std::memory_order_relaxed);
-    p.oscASync        = raw.oscASync->load(std::memory_order_relaxed) >= 0.5f;
+    p.oscAFreqSemi   = raw.oscAFreqSemi->load(std::memory_order_relaxed);
+    p.oscASaw        = raw.oscASaw->load(std::memory_order_relaxed) >= 0.5f;
+    p.oscAPulse      = raw.oscAPulse->load(std::memory_order_relaxed) >= 0.5f;
+    p.oscAPW         = raw.oscAPW->load(std::memory_order_relaxed);
+    p.oscASync       = raw.oscASync->load(std::memory_order_relaxed) >= 0.5f;
+    p.oscBFreqSemi   = raw.oscBFreqSemi->load(std::memory_order_relaxed);
+    p.oscBFineCents  = raw.oscBFineCents->load(std::memory_order_relaxed);
+    p.oscBSaw        = raw.oscBSaw->load(std::memory_order_relaxed) >= 0.5f;
+    p.oscBTri        = raw.oscBTri->load(std::memory_order_relaxed) >= 0.5f;
+    p.oscBPulse      = raw.oscBPulse->load(std::memory_order_relaxed) >= 0.5f;
+    p.oscBPW         = raw.oscBPW->load(std::memory_order_relaxed);
+    p.oscBLoFreq     = raw.oscBLoFreq->load(std::memory_order_relaxed) >= 0.5f;
+    p.oscBKeyTrack   = raw.oscBKeyTrack->load(std::memory_order_relaxed) >= 0.5f;
+    p.mixOscA        = raw.mixOscA->load(std::memory_order_relaxed);
+    p.mixOscB        = raw.mixOscB->load(std::memory_order_relaxed);
+    p.mixNoise       = raw.mixNoise->load(std::memory_order_relaxed);
+    p.glideSec       = raw.glide->load(std::memory_order_relaxed);
+    p.polyModFilEnv  = raw.polyFilEnv->load(std::memory_order_relaxed);
+    p.polyModOscB    = raw.polyOscB->load(std::memory_order_relaxed);
+    p.polyDestFreqA  = raw.polyDestFreqA->load(std::memory_order_relaxed) >= 0.5f;
+    p.polyDestPWA    = raw.polyDestPWA->load(std::memory_order_relaxed) >= 0.5f;
+    p.polyDestFilter = raw.polyDestFilter->load(std::memory_order_relaxed) >= 0.5f;
+    p.lfoFreqHz      = raw.lfoFreq->load(std::memory_order_relaxed);
 
-    p.oscBFreqSemi    = raw.oscBFreqSemi->load(std::memory_order_relaxed);
-    p.oscBFineCents   = raw.oscBFineCents->load(std::memory_order_relaxed);
-    p.oscBSaw         = raw.oscBSaw->load(std::memory_order_relaxed) >= 0.5f;
-    p.oscBTri         = raw.oscBTri->load(std::memory_order_relaxed) >= 0.5f;
-    p.oscBPulse       = raw.oscBPulse->load(std::memory_order_relaxed) >= 0.5f;
-    p.oscBPW          = raw.oscBPW->load(std::memory_order_relaxed);
-    p.oscBLoFreq      = raw.oscBLoFreq->load(std::memory_order_relaxed) >= 0.5f;
-    p.oscBKeyTrack    = raw.oscBKeyTrack->load(std::memory_order_relaxed) >= 0.5f;
-
-    p.mixOscA         = raw.mixOscA->load(std::memory_order_relaxed);
-    p.mixOscB         = raw.mixOscB->load(std::memory_order_relaxed);
-    p.mixNoise        = raw.mixNoise->load(std::memory_order_relaxed);
-    p.glideSec        = raw.glide->load(std::memory_order_relaxed);
-
-    p.polyModFilEnv   = raw.polyFilEnv->load(std::memory_order_relaxed);
-    p.polyModOscB     = raw.polyOscB->load(std::memory_order_relaxed);
-    p.polyDestFreqA   = raw.polyDestFreqA->load(std::memory_order_relaxed) >= 0.5f;
-    p.polyDestPWA     = raw.polyDestPWA->load(std::memory_order_relaxed) >= 0.5f;
-    p.polyDestFilter  = raw.polyDestFilter->load(std::memory_order_relaxed) >= 0.5f;
-
-    p.lfoFreqHz       = raw.lfoFreq->load(std::memory_order_relaxed);
     const float lfoWaveValue = raw.lfoWave->load(std::memory_order_relaxed);
-    p.lfoWave         = prophet5::finiteValue(lfoWaveValue)
-                            ? juce::jlimit(0, 2, juce::roundToInt(lfoWaveValue))
-                            : 1;
-    p.lfoAmount       = raw.lfoAmt->load(std::memory_order_relaxed);
-    p.lfoDestFreqA    = raw.lfoDestFreqA->load(std::memory_order_relaxed) >= 0.5f;
-    p.lfoDestFreqB    = raw.lfoDestFreqB->load(std::memory_order_relaxed) >= 0.5f;
-    p.lfoDestPWA      = raw.lfoDestPWA->load(std::memory_order_relaxed) >= 0.5f;
-    p.lfoDestPWB      = raw.lfoDestPWB->load(std::memory_order_relaxed) >= 0.5f;
-    p.lfoDestFilter   = raw.lfoDestFilter->load(std::memory_order_relaxed) >= 0.5f;
+    p.lfoWave = prophet5::finiteValue(lfoWaveValue) ? juce::jlimit(0, 2, juce::roundToInt(lfoWaveValue)) : 1;
 
-    p.cutoffHz        = raw.cutoff->load(std::memory_order_relaxed);
-    p.resonance       = raw.resonance->load(std::memory_order_relaxed);
-    p.filterEnvAmt    = raw.filterEnvAmt->load(std::memory_order_relaxed);
-    p.filterKeyTrack  = raw.filterKeyTrack->load(std::memory_order_relaxed);
-    p.filAttack       = raw.filAttack->load(std::memory_order_relaxed);
-    p.filDecay        = raw.filDecay->load(std::memory_order_relaxed);
-    p.filSustain      = raw.filSustain->load(std::memory_order_relaxed);
-    p.filRelease      = raw.filRelease->load(std::memory_order_relaxed);
-
-    p.ampAttack       = raw.ampAttack->load(std::memory_order_relaxed);
-    p.ampDecay        = raw.ampDecay->load(std::memory_order_relaxed);
-    p.ampSustain      = raw.ampSustain->load(std::memory_order_relaxed);
-    p.ampRelease      = raw.ampRelease->load(std::memory_order_relaxed);
-    p.velocitySens    = raw.velocitySens->load(std::memory_order_relaxed);
-
-    p.unison          = raw.unison->load(std::memory_order_relaxed) >= 0.5f;
-    p.unisonDetune    = raw.unisonDetune->load(std::memory_order_relaxed);
-    p.vintageDrift    = raw.vintageDrift->load(std::memory_order_relaxed);
+    p.lfoAmount      = raw.lfoAmt->load(std::memory_order_relaxed);
+    p.lfoDestFreqA   = raw.lfoDestFreqA->load(std::memory_order_relaxed) >= 0.5f;
+    p.lfoDestFreqB   = raw.lfoDestFreqB->load(std::memory_order_relaxed) >= 0.5f;
+    p.lfoDestPWA     = raw.lfoDestPWA->load(std::memory_order_relaxed) >= 0.5f;
+    p.lfoDestPWB     = raw.lfoDestPWB->load(std::memory_order_relaxed) >= 0.5f;
+    p.lfoDestFilter  = raw.lfoDestFilter->load(std::memory_order_relaxed) >= 0.5f;
+    p.cutoffHz       = raw.cutoff->load(std::memory_order_relaxed);
+    p.resonance      = raw.resonance->load(std::memory_order_relaxed);
+    p.filterEnvAmt   = raw.filterEnvAmt->load(std::memory_order_relaxed);
+    p.filterKeyTrack = raw.filterKeyTrack->load(std::memory_order_relaxed);
+    p.filAttack      = raw.filAttack->load(std::memory_order_relaxed);
+    p.filDecay       = raw.filDecay->load(std::memory_order_relaxed);
+    p.filSustain     = raw.filSustain->load(std::memory_order_relaxed);
+    p.filRelease     = raw.filRelease->load(std::memory_order_relaxed);
+    p.ampAttack      = raw.ampAttack->load(std::memory_order_relaxed);
+    p.ampDecay       = raw.ampDecay->load(std::memory_order_relaxed);
+    p.ampSustain     = raw.ampSustain->load(std::memory_order_relaxed);
+    p.ampRelease     = raw.ampRelease->load(std::memory_order_relaxed);
+    p.velocitySens   = raw.velocitySens->load(std::memory_order_relaxed);
+    p.unison         = raw.unison->load(std::memory_order_relaxed) >= 0.5f;
+    p.unisonDetune   = raw.unisonDetune->load(std::memory_order_relaxed);
+    p.vintageDrift   = raw.vintageDrift->load(std::memory_order_relaxed);
     p.masterTuneCents = raw.masterTune->load(std::memory_order_relaxed);
-    p.masterVolume    = raw.masterVolume->load(std::memory_order_relaxed);
+    p.masterVolume   = raw.masterVolume->load(std::memory_order_relaxed);
     return p;
 }
 
@@ -492,6 +508,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
 void PluginProcessor::applyParamsToAPVTS(const prophet5::SynthParams& p)
 {
     using namespace prophet5::ParamIDs;
+
     auto setFloat = [this](const char* id, float val)
     {
         if (auto* param = apvts.getParameter(id))
@@ -501,6 +518,7 @@ void PluginProcessor::applyParamsToAPVTS(const prophet5::SynthParams& p)
             param->endChangeGesture();
         }
     };
+
     auto setBool = [this](const char* id, bool val)
     {
         if (auto* param = apvts.getParameter(id))
@@ -511,100 +529,67 @@ void PluginProcessor::applyParamsToAPVTS(const prophet5::SynthParams& p)
         }
     };
 
-    setFloat(oscAFreqSemi, p.oscAFreqSemi);
-    setBool(oscASaw, p.oscASaw);
-    setBool(oscAPulse, p.oscAPulse);
-    setFloat(oscAPW, p.oscAPW);
-    setBool(oscASync, p.oscASync);
-
-    setFloat(oscBFreqSemi, p.oscBFreqSemi);
-    setFloat(oscBFineCents, p.oscBFineCents);
-    setBool(oscBSaw, p.oscBSaw);
-    setBool(oscBTri, p.oscBTri);
-    setBool(oscBPulse, p.oscBPulse);
-    setFloat(oscBPW, p.oscBPW);
-    setBool(oscBLoFreq, p.oscBLoFreq);
-    setBool(oscBKeyTrack, p.oscBKeyTrack);
-
-    setFloat(mixOscA, p.mixOscA);
-    setFloat(mixOscB, p.mixOscB);
-    setFloat(mixNoise, p.mixNoise);
-    setFloat(glide, p.glideSec);
-
-    setFloat(polyFilEnv, p.polyModFilEnv);
-    setFloat(polyOscB, p.polyModOscB);
-    setBool(polyDestFreqA, p.polyDestFreqA);
-    setBool(polyDestPWA, p.polyDestPWA);
-    setBool(polyDestFilter, p.polyDestFilter);
-
-    setFloat(lfoFreq, p.lfoFreqHz);
-    setFloat(lfoWave, static_cast<float>(p.lfoWave));
-    setFloat(lfoAmt, p.lfoAmount);
-    setBool(lfoDestFreqA, p.lfoDestFreqA);
-    setBool(lfoDestFreqB, p.lfoDestFreqB);
-    setBool(lfoDestPWA, p.lfoDestPWA);
-    setBool(lfoDestPWB, p.lfoDestPWB);
-    setBool(lfoDestFilter, p.lfoDestFilter);
-
-    setFloat(cutoff, p.cutoffHz);
-    setFloat(resonance, p.resonance);
-    setFloat(filterEnvAmt, p.filterEnvAmt);
+    setFloat(oscAFreqSemi,   p.oscAFreqSemi);
+    setBool(oscASaw,         p.oscASaw);
+    setBool(oscAPulse,       p.oscAPulse);
+    setFloat(oscAPW,         p.oscAPW);
+    setBool(oscASync,        p.oscASync);
+    setFloat(oscBFreqSemi,   p.oscBFreqSemi);
+    setFloat(oscBFineCents,  p.oscBFineCents);
+    setBool(oscBSaw,         p.oscBSaw);
+    setBool(oscBTri,         p.oscBTri);
+    setBool(oscBPulse,       p.oscBPulse);
+    setFloat(oscBPW,         p.oscBPW);
+    setBool(oscBLoFreq,      p.oscBLoFreq);
+    setBool(oscBKeyTrack,    p.oscBKeyTrack);
+    setFloat(mixOscA,        p.mixOscA);
+    setFloat(mixOscB,        p.mixOscB);
+    setFloat(mixNoise,       p.mixNoise);
+    setFloat(glide,          p.glideSec);
+    setFloat(polyFilEnv,     p.polyModFilEnv);
+    setFloat(polyOscB,       p.polyModOscB);
+    setBool(polyDestFreqA,   p.polyDestFreqA);
+    setBool(polyDestPWA,     p.polyDestPWA);
+    setBool(polyDestFilter,  p.polyDestFilter);
+    setFloat(lfoFreq,        p.lfoFreqHz);
+    setFloat(lfoWave,        static_cast<float>(p.lfoWave));
+    setFloat(lfoAmt,         p.lfoAmount);
+    setBool(lfoDestFreqA,    p.lfoDestFreqA);
+    setBool(lfoDestFreqB,    p.lfoDestFreqB);
+    setBool(lfoDestPWA,      p.lfoDestPWA);
+    setBool(lfoDestPWB,      p.lfoDestPWB);
+    setBool(lfoDestFilter,   p.lfoDestFilter);
+    setFloat(cutoff,         p.cutoffHz);
+    setFloat(resonance,      p.resonance);
+    setFloat(filterEnvAmt,   p.filterEnvAmt);
     setFloat(filterKeyTrack, p.filterKeyTrack);
-    setFloat(filAttack, p.filAttack);
-    setFloat(filDecay, p.filDecay);
-    setFloat(filSustain, p.filSustain);
-    setFloat(filRelease, p.filRelease);
-
-    setFloat(ampAttack, p.ampAttack);
-    setFloat(ampDecay, p.ampDecay);
-    setFloat(ampSustain, p.ampSustain);
-    setFloat(ampRelease, p.ampRelease);
-    setFloat(velocitySens, p.velocitySens);
-
-    setBool(unison, p.unison);
-    setFloat(unisonDetune, p.unisonDetune);
-    setFloat(vintageDrift, p.vintageDrift);
-    setFloat(masterTune, p.masterTuneCents);
-    setFloat(masterVolume, p.masterVolume);
+    setFloat(filAttack,      p.filAttack);
+    setFloat(filDecay,       p.filDecay);
+    setFloat(filSustain,     p.filSustain);
+    setFloat(filRelease,     p.filRelease);
+    setFloat(ampAttack,      p.ampAttack);
+    setFloat(ampDecay,       p.ampDecay);
+    setFloat(ampSustain,     p.ampSustain);
+    setFloat(ampRelease,     p.ampRelease);
+    setFloat(velocitySens,   p.velocitySens);
+    setBool(unison,          p.unison);
+    setFloat(unisonDetune,   p.unisonDetune);
+    setFloat(vintageDrift,   p.vintageDrift);
+    setFloat(masterTune,     p.masterTuneCents);
+    setFloat(masterVolume,   p.masterVolume);
 }
 
 const juce::String PluginProcessor::getName() const { return JucePlugin_Name; }
-
 bool PluginProcessor::acceptsMidi() const { return true; }
-
 bool PluginProcessor::producesMidi() const { return false; }
-
 bool PluginProcessor::isMidiEffect() const { return false; }
-
 double PluginProcessor::getTailLengthSeconds() const { return 2.0; }
 
-int PluginProcessor::getNumPrograms()
-{
-    return 1;
-}
-
-int PluginProcessor::getCurrentProgram()
-{
-    return 0;
-}
-
-void PluginProcessor::setCurrentProgram(int index)
-{
-    // Host program changes are intentionally a single Default program. The
-    // custom factory bank is exposed separately to the editor below.
-    juce::ignoreUnused(index);
-}
-
-const juce::String PluginProcessor::getProgramName(int index)
-{
-    juce::ignoreUnused(index);
-    return "Default";
-}
-
-void PluginProcessor::changeProgramName(int index, const juce::String& newName)
-{
-    juce::ignoreUnused(index, newName);
-}
+int PluginProcessor::getNumPrograms() { return 1; }
+int PluginProcessor::getCurrentProgram() { return 0; }
+void PluginProcessor::setCurrentProgram(int index) { juce::ignoreUnused(index); }
+const juce::String PluginProcessor::getProgramName(int index) { juce::ignoreUnused(index); return "Default"; }
+void PluginProcessor::changeProgramName(int index, const juce::String& newName) { juce::ignoreUnused(index, newName); }
 
 int PluginProcessor::getFactoryPresetCount() const noexcept
 {
@@ -621,6 +606,7 @@ void PluginProcessor::setFactoryPreset(int index)
     const auto& presets = getFactoryPresets();
     if (index < 0 || index >= static_cast<int>(presets.size()))
         return;
+
     currentProgramIndex = index;
     applyParamsToAPVTS(presets[static_cast<size_t>(index)].params);
 }
@@ -686,8 +672,6 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
 
-    // This is an instrument, so its input bus is intentionally disabled. Only
-    // the output bus controls whether the host buffer may be rendered.
     if (outBus == nullptr || !outBus->isEnabled() || numSamples <= 0 || numChannels <= 0)
     {
         buffer.clear();
@@ -699,7 +683,6 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
         buffer.clear(ch, 0, numSamples);
 
     keyboardState.processNextMidiBuffer(midiMessages, 0, numSamples, true);
-
     const prophet5::SynthParams params = readSynthParams();
 
     auto* outL = buffer.getWritePointer(0);
@@ -714,6 +697,7 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
             double sL = 0.0;
             double sR = 0.0;
             engine.processSample(params, sL, sR);
+
             if (outR != nullptr)
             {
                 outL[samplePos] = ditherOut<SampleType>(sL, fpdL);
@@ -728,13 +712,25 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
 
         const auto msg = metadata.getMessage();
         if (msg.isNoteOn())
+        {
             engine.handleNoteOn(msg.getNoteNumber(), msg.getFloatVelocity(), params);
+        }
         else if (msg.isNoteOff())
+        {
             engine.handleNoteOff(msg.getNoteNumber(), params);
-        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+        }
+        else if (msg.isAllSoundOff())
+        {
             engine.reset();
+        }
+        else if (msg.isAllNotesOff())
+        {
+            engine.allNotesOff();
+        }
         else if (msg.isPitchWheel())
+        {
             engine.handlePitchBend(msg.getPitchWheelValue());
+        }
         else if (msg.isController())
         {
             const int cc = msg.getControllerNumber();
@@ -742,6 +738,8 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
                 engine.handleModWheel(msg.getControllerValue());
             else if (cc == 64)
                 engine.handleSustainPedal(msg.getControllerValue() >= 64);
+            else if (cc == 121)
+                engine.resetControllers();
         }
     }
 
@@ -750,6 +748,7 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
         double sL = 0.0;
         double sR = 0.0;
         engine.processSample(params, sL, sR);
+
         if (outR != nullptr)
         {
             outL[samplePos] = ditherOut<SampleType>(sL, fpdL);
@@ -763,9 +762,6 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
     }
 
     engine.publishTelemetry();
-
-    // This is an instrument, not a MIDI effect: consume the host's input events
-    // after rendering so a reused buffer cannot retrigger notes next block.
     midiMessages.clear();
 }
 
@@ -791,7 +787,8 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     {
         auto tree = juce::ValueTree::fromXml(*xmlState);
         if (tree.hasProperty("currentProgram"))
-            currentProgramIndex = juce::jlimit(0, getFactoryPresetCount() - 1, static_cast<int>(tree.getProperty("currentProgram")));
+            currentProgramIndex = juce::jlimit(0, getFactoryPresetCount() - 1,
+                                               static_cast<int>(tree.getProperty("currentProgram")));
         apvts.replaceState(tree);
     }
 }
