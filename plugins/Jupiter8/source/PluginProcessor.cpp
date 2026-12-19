@@ -911,11 +911,15 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             if (++chorusWrite >= chorusSize) chorusWrite = 0;
         }
 
-        // Master gain + soft saturation + safety clamp + dither
+        // §7 FIX: Master gain + hard safety clamp + dither
+        // REMOVED hidden soft-clipper that violated §7:
+        //   yL /= std::sqrt(1.0 + yL * yL * 0.25);
+        //   yR /= std::sqrt(1.0 + yR * yR * 0.25);
+        // DSP Violation done by Agent from Arena.ai
         double yL = gL * smMasterGain;
         double yR = gR * smMasterGain;
-        yL /= std::sqrt(1.0 + yL * yL * 0.25);
-        yR /= std::sqrt(1.0 + yR * yR * 0.25);
+        yL = juce::jlimit(-2.0, 2.0, yL);
+        yR = juce::jlimit(-2.0, 2.0, yR);
         outL[n] = ditherOut<T>(yL, fpdL);
         if (outR) outR[n] = ditherOut<T>(yR, fpdR);
     }
