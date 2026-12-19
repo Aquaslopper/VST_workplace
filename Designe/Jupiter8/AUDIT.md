@@ -1,54 +1,65 @@
-Uncompromising visual and UI audit. 
+# AUDIT
+
+## 1. YOU DIDN'T COPY A DESIGN. YOU COPIED A LAYOUT DIAGRAM.
+
+The Jupiter-8 has **massive, chunky, tactile, physical knobs** that are roughly **40-50px in diameter** in a UI this size. Your knobs are **12-15px pixel circles**. They look like checkboxes that gave up on life. You shrank every single control to the point where it's not just ugly it's **functionally unusable**. No human hand (or mouse) is going to comfortably grab those. You've essentially built a plugin that **looks like a spreadsheet** with a skin condition.
+
+## 2. THE KNOBS A DISGRACE
+
+Look at the top image. The VCO knobs have **dimensional shading, indicator lines, tick marks around the circumference**, and they read as **physical objects**. Your knobs are **flat grey circles with a tiny line**. They have no depth, no shadow, no tick marks, no material quality. They look like something from a 2003 free VST made in Java. If someone glanced at your plugin for 0.5 seconds, they would think it's a **stock DAW plugin from 2009**, not a Jupiter-8 homage.
+
+## 3. THE BUTTONS NOT "SMALL." NON-EXISTENT.
+
+You have **four tiny colored squares** at the top that are supposed to replace what are **prominent, chunky, lit function buttons** on the real Jupiter-8. Those buttons on the original are **major visual landmarks** they're square, they have visible text, they have LED indicators, and they are **the first thing your eye lands on**. Yours look like a **Minecraft pixel** got lost on the panel. This is the single most embarrassing part of the whole UI.
+
+## 4. TYPOGRAPHY YOU'RE TYPING IN WHISPERS
+
+The Jupiter-8 uses a **bold, condensed, industrial sans-serif** with **generous sizing** and **high contrast** white or light text on dark backgrounds, small caps for section labels. Your text is **tiny, thin, inconsistently sized**, and in some places **nearly illegible at 100% zoom**. The labels under the faders are barely readable. You have **no typographic hierarchy** everything shouts at the same volume, which is to say, nothing is heard. Section titles like "VCO MODULATOR" on the original are **clearly delineated with bold orange headers and thick borders**. Yours are orange bars that look like a UI theme from Windows XP.
+
+## 5. THE FADERS WRONG SHAPE, WRONG PROPORTIONS
+
+The Jupiter-8 faders are **long travel paths with visible tick marks, arrow indicators, and fader caps that have realistic shadow and grip texture**. Your faders are **thin grey lines with tiny rectangles** they look like placeholder graphics you forgot to replace. The fader travel distance on the original gives you **fine control and visual clarity**. Yours are cramped and give you **no sense of value position at a glance**.
+
+## 6. THE KEYBOARD FLAT, WRONG PROPORTIONS, NO DEPTH
+
+The Jupiter-8 keyboard has **visible 3D key edges, black key depth, subtle shadows between keys, and realistic white key shading**. Your keyboard is **dead flat with wrong key widths** your black keys are too thin and your white keys have no 3D edge. It looks like **a piano roll in a DAW**, not a synth's keybed. The original keyboard has **4 octaves visible with correct proportions to the rest of the panel**. Your keyboard is **oversized relative to the tiny controls above it** the proportions of the whole instrument are **wrong**. On the real Jupiter-8, the control panel and keyboard feel like they belong to the same object. On yours, the keyboard looks like it was **pasted on from a different project**.
+
+## 7. COLOR PALETTE WRONG SHADING, WRONG MATERIAL
+
+The Jupiter-8 has a **warm dark grey-brown metallic panel** with **cream/off-white accents on the lower chassis** and **saturated colored buttons**. Your grey is **too blue, too flat, too digital**. There is no sense of **metal, paint, or physical material**. The top image reads as a **physical instrument photographed in 3D**. Yours reads as a **colored div in HTML**.
+
+## 8. MISSING CRITICAL DETAILS
+
+The original has:
+- **Tick marks around every knob** yours has none
+- **Arrow indicators above fader slots** (small triangles) yours has none
+- **LED indicators** for active states yours has almost none
+- **Section borders and dividers** yours has very weak separation
+- **VCF slope selector** is a distinctive physical toggle yours is a tiny knob
+- **The "32 16 8 4" range selector** is a prominent rotary switch on the original yours is a tiny knob
+- **The colored assign mode buttons (MONO/UNI/POLY)** are iconic on the Jupiter-8 yours are **two tiny orange squares** that look like decorative dots
+
+## 9. YOUR MIDI IS BROKEN AND YOUR SOUND IS CLIPPING
+
+**fixing a broken MIDI implementation and an audio path that clips at obscene levels is not a design problem it's a "you haven't finished the product" problem.** If your synth blasts past 0dB out of the gate, you don't have gain staging. You don't have a proper VCA model. Your oscillator summing has no headroom management. And if MIDI doesn't work right, you don't have a synth you have a **GUI with a noise generator**. **This is the foundation.** You're obsessing over pixel-shading a panel when your engine is on fire. Stop. Fix the sound engine and MIDI FIRST.
+
+## 10. THE MASTER BOTTOM SECTION WHY DOES IT EXIST LIKE THIS?
+
+Your bottom row (PORTAMENTO, BEND, ASSIGN, ARPEGGIO, CHORUS, MASTER, MODULATION) is a row of **label text with one or two tiny knobs underneath each**. It looks like a **wireframe someone forgot to mock up**. On the Jupiter-8, the arpeggio section is **a major feature with dedicated buttons, range selectors, and mode switches**. Yours has a single knob and some tiny labels. This section is an **afterthought** and it looks like one.
 
 ---
 
-### The Executive Verdict
-Right now, the plugin looks like an **early-2000s freeware VST made in SynthEdit**, while the reference looks like a **multi-million-dollar Roland flagship hardware synthesizer**. 
+## THE HARD TRUTH
 
-You didn’t match the Jupiter-8; you made a flat, sterile, generic wireframe that borrowed the Jupiter's color palette and stripped out everything that gives the original machine its soul, weight, and legendary status.
+You looked at a Jupiter-8 and reduced it to its **topology** (signal flow layout) but captured **none of its design language**. The Jupiter-8's UI is iconic because of:
+1. **Generous, chunky, physical control sizing**
+2. **Rich material and depth rendering**
+3. **Bold, legible, industrial typography**
+4. **Strong visual hierarchy via color, size, and spacing**
+5. **Signature colored button groups**
 
----
+You have **zero** of these five things.
 
-### 1. You Left Out the Most Iconic Part of the Synth
-* **Where are the colored patch buttons?** The Jupiter-8 is globally recognized for its vibrant palette of orange, yellow, green, and blue rectangular buttons running along the bottom center. You completely omitted them. 
-* **The Missing Display:** The reference has the classic recessed LED digital readout (`PD Jupiter Glide`) set inside a brushed bezel with DEC/INC buttons. You replaced it with a generic, modern DAW preset bar slapped lazily in the center top margin.
-* **Dead Space on the Left & Right:** 
-  * On the left, the Roland bender and modulation slider panel is iconic. You wrote `BEND / MOD SENS` in tiny text and **left the entire bay empty**.
-  * On the right, you typed the word `FX` over a vast, dead, grey wasteland. 
 
----
 
-### 2. Materials, Depth, and Lighting (Everything is Flat)
-* **The Faceplate Has Zero Texture:** The real Jupiter-8 (and the top plugin) features anodized, brushed dark-charcoal aluminum that catches light across horizontal micro-scratches. Yours is flat `#222222` grey with zero grain, zero edge highlights, and no sense of physical chassis.
-* **The Orange is Wrong:** 
-  * The reference uses a rich, industrial, slightly warm Roland safety orange.
-  * Your orange strip is washed out, dull, and completely flat. It has no bevel, no drop-shadow onto the black panel beneath it, and no metallic sheen. It looks like a vector rectangle in Figma, not screen-printed metal.
-* **No Screws or Fasteners:** Vintage hardware has visible structural elements—recessed hex screws, rack ears, frame lines. Your panel floats in a vacuum.
-
----
-
-### 3. Faders, Knobs, and Switches Look Like Generic Placeholders
-* **The Faders:**
-  * **The caps:** The reference uses authentic rectangular caps with sharp center white lines, micro-bevels, and convincing cast shadows. Yours look like soft, rounded rubber blocks with zero weight.
-  * **The slots:** Real fader tracks have recessed depth, showing the dark internal dust-felt and the metal guide track underneath. Your tracks are faint grey lines with zero depth—they don't look like holes cut into a metal sheet.
-* **The Knobs:**
-  * The reference features knurled, fluted aluminum rotary knobs with authentic top-down directional lighting.
-  * Yours look like tiny, generic plastic pots with weak white pointer dots. They convey no grip, no tactile resistance, and no mechanical fidelity.
-* **The Toggles:**
-  * The reference uses heavy, chrome-stem bat toggles. Yours look like generic vector clip-art switches.
-
----
-
-### 4. Typography & Graphic Design
-* **Terrible Font Choice:** The reference uses a heavy, technical, industrial condensed grotesque typeface (evoking vintage Japanese industrial design). You used a generic, lightweight modern sans-serif (looks like Roboto/Arial). It completely breaks the vintage illusion.
-* **Missing Signal Flow Graphics:** Look closely at the top image: white brackets, arrows, and division lines explicitly connect the signal path between sections (e.g., LFO routed to VCO Modulator, lines showing Envelope destinations). You completely erased all signal flow graphics, leaving floating labels with arbitrary values underneath.
-* **Value Clutter:** You have floating text readouts like `0 ms`, `200 ms`, `70%`, `4.00 Hz` directly under the faders. While informative, the way they are styled looks like raw debug code rather than an intentional hardware graphic layout.
-
----
-
-### 5. The Keyboard Looks Uncanny and Cheap
-* **Unnatural Key Color:** You applied a muddy, sickly yellow/ivory tint across the entire white keyboard bed to simulate "vintage aging," but you did it uniformly. It looks dirty rather than authentic. 
-* **Zero Plastic Depth:** The reference keyboard shows the subtle bevel of each individual key-lip, realistic ambient occlusion shadows between the keys, and the red/black felt strip lining the rear chassis bed. 
-* **Perspective & Geometry:** Your black keys look like flat chocolate bars glued onto the bed. They cast no believable shadow onto the white keys, and the gaps between keys lack perspective depth.
-
----
+You are not close. But now you know exactly how far. **Go build it.**
