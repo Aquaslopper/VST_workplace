@@ -835,6 +835,10 @@ PluginProcessor::PluginProcessor()
         addParameterGroup(std::move(group));
     }
 
+    lowCutSmooth.reset(44100.0, 0.025);
+    dampSmooth.reset(44100.0, 0.025);
+    lowCutSmooth.setCurrentAndTargetValue(20.0);
+    dampSmooth.setCurrentAndTargetValue(20000.0);
     lowCutL.setCutoffFrequency(lowCutSmooth.getCurrentValue()); lowCutR.setCutoffFrequency(lowCutSmooth.getCurrentValue());
     dampL.setCutoffFrequency(dampSmooth.getCurrentValue()); dampR.setCutoffFrequency(dampSmooth.getCurrentValue());
     updateSampleRateCoeffs();
@@ -2235,8 +2239,15 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         preDelay.pushSample(0, revFeedL);
         preDelay.pushSample(1, revFeedR);
         const double delaySamples = smPreDelayMs > 0.01 ? smPreDelayMs * 0.001 * sr : 0.0;
-        revFeedL = preDelay.popSample(0, delaySamples);
-        revFeedR = preDelay.popSample(1, delaySamples);
+        // Advance both read heads even when bypassed, keeping the warm buffer aligned.
+        const double readDelay = std::max(1.0, delaySamples);
+        const double delayedL = preDelay.popSample(0, readDelay);
+        const double delayedR = preDelay.popSample(1, readDelay);
+        if (delaySamples >= 1.0)
+        {
+            revFeedL = delayedL;
+            revFeedR = delayedR;
+        }
 
         const double tankFade = clearGain * modeGain;
         revFeedL *= tankFade;
