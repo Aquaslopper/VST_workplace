@@ -41,6 +41,11 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - **Plugins without `APVTS`** (DSP inside `PluginProcessor.cpp`, plain `addParameterGroup()` / `addParameter()`): run `./tools/headless-test/build.sh plugins/<Name>` then `tools/headless-test/build/harness 1`. It needs no CMake/X11 and auto-clones the pinned JUCE tag (`8.0.18-security`). Use `tools/headless-test/plugins/XenoKoi/tests.cpp` as the template.
 - **Plugins using `juce::AudioProcessorValueTreeState` (`APVTS`) or with a JUCE-free DSP header** (e.g., `plugins/Prophet5/source/Prophet5DSP.h`): **do NOT modify** `tools/headless-test/build.sh`, `juce_ap_headless_partial.cpp`, `juce_ap_editor_partial.cpp`, or `stubs/` to pull in `APVTS`, `juce_data_structures`, or `juce_gui_basics`. Instead, write a standalone pure-C++ ASan+UBSan test suite under `tools/headless-test/plugins/<Name>/tests.cpp` that includes only the JUCE-free DSP header and compile/run it directly with `g++` (see `tools/headless-test/plugins/Prophet5/tests.cpp` as the template and `tools/headless-test/README.md`). Leave `APVTS`/host wrapper checks to `pluginval` in CI.
 - Before trusting results on a different plugin, read `tools/headless-test/README.md` (honest limits): GUI stubbed, JUCE-version-coupled to 8.0.18-security, auto-stubs are only safe for symbols never called headless, and test suites are per-plugin.
+- **Prevent hangs & enforce timeouts:** Always run `tools/headless-test` commands with an explicit timeout (e.g. `timeout 120s bash run.sh`).
+- If a run times out, immediately diagnose whether it stalled during CMake/JUCE compilation or inside the test binary execution:
+  - Never allow a test binary to hang indefinitely on `MessageManager` shutdown (ensure `juce::ScopedJuceInitialiser_GUI` is properly scoped and cleaned up) or zero-length/oversized audio blocks.
+  - Reuse an existing CMake/JUCE build directory if available instead of re-fetching or rebuilding all of JUCE from scratch.
+
 
 ## 6. Audio Engineering & Industry-Standard Parameter Conventions
 - Strictly follow music production, mixing, and mastering industry standards for all parameter labels, units, value ranges, and tapers/scaling.
