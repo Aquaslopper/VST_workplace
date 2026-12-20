@@ -5,7 +5,7 @@
 #include "BasePluginEditor.h"
 #include <bit>
 #include <cmath>
-#include <vector>
+#include <juce_dsp/juce_dsp.h>
 
 namespace
 {
@@ -294,103 +294,109 @@ PluginProcessor::Values PluginProcessor::settings() const noexcept
 // belong to this instance. The external key never enters the reverberator.
 namespace
 {
-struct Coefficients
+struct NativeFilter
 {
-    float b0, b1, b2, a1, a2;
+    juce::dsp::StateVariableTPTFilter<float> filter;
 
-    // First-order allpass frequency substitution. Keep the stored coefficients
-    // verbatim at the reference rate and zero frequency offset.
-    Coefficients shifted(float octaves, float overallscale) const noexcept
+    void prepare(double sampleRate, juce::dsp::StateVariableTPTFilterType type)
     {
-        if (octaves == 0 && overallscale == 1) return *this;
-        const double ratio = std::exp2(static_cast<double>(octaves)) / overallscale;
-        const double k = (ratio - 1) / (ratio + 1);
-        const double norm = 1 + a1*k + a2*k*k;
-        return { float((b0 + b1*k + b2*k*k) / norm),
-                 float((2*k*(b0 + b2) + b1*(1 + k*k)) / norm),
-                 float((b0*k*k + b1*k + b2) / norm),
-                 float((2*k*(1 + a2) + a1*(1 + k*k)) / norm),
-                 float((k*k + a1*k + a2) / norm) };
+        filter.setType(type);
+        filter.setResonance(0.70710678f);
+        filter.prepare({ sampleRate, 1, 1 });
+        filter.reset();
     }
 
-    Coefficients towards(const Coefficients& other, float t) const noexcept
-    {
-        return { b0 + t*(other.b0-b0), b1 + t*(other.b1-b1), b2 + t*(other.b2-b2),
-                 a1 + t*(other.a1-a1), a2 + t*(other.a2-a2) };
-    }
-};
-constexpr Coefficients shelf { 1.00826505f, -1.97860751f, 0.97104258f, -1.97884687f, 0.97906827f };
-constexpr Coefficients hp { 0.9800525f, -1.9601050f, 0.9800525f, -1.9597070f, 0.9605029f };
-constexpr Coefficients lp { 0.0831599f, 0.1663197f, 0.0831599f, -1.0351712f, 0.3678107f };
+    void reset() noexcept { filter.reset(); }
 
-struct BiquadState
-{
-    float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
-    float run(float x, const Coefficients& c) noexcept
+    float run(float input, float cutoff) noexcept
     {
-        const float y = c.b0*x + c.b1*x1 + c.b2*x2 - c.a1*y1 - c.a2*y2;
-        x2 = x1; x1 = x; y2 = y1; y1 = y;
-        return y;
+        if (!finiteValue(input) || !(input >= -100.0f && input <= 100.0f))
+        {
+            filter.reset();
+            return 0.0f;
+        }
+
+        filter.setCutoffFrequency(cutoff);
+        const float output = filter.processSample(0, input);
+        if (!finiteValue(output) || !(output >= -100.0f && output <= 100.0f))
+        {
+            filter.reset();
+            return 0.0f;
+        }
+        return output;
     }
 };
 
 struct Delay
 {
-    std::vector<float> data;
-    int index = 0;
-    void prepare(int n) { data.resize(static_cast<size_t>(n)); }
-    void clear() noexcept { std::fill(data.begin(), data.end(), 0.0f); index = 0; }
-    float tap(float delay) const noexcept
+    using Line = juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear>;
+    Line line;
+    int maximumDelay = 2;
+
+    void prepare(int samples, double sampleRate)
     {
-        const int capacity = static_cast<int>(data.size());
-        float position = static_cast<float>(index) - juce::jlimit(1.0f, float(capacity - 1), delay);
-        if (position < 0) position += float(capacity);
-        // When index - delay is a tiny negative value the float addition above
-        // can round up to exactly capacity; wrap to 0 so the tap stays in range.
-        if (position >= float(capacity)) position = 0.0f;
-        const int i = static_cast<int>(position);
-        const float fraction = position - float(i);
-        return data[i] + fraction * (data[i + 1 == capacity ? 0 : i + 1] - data[i]);
+        maximumDelay = juce::jmax(2, samples);
+        line.setMaximumDelayInSamples(maximumDelay);
+        line.prepare({ sampleRate, 1, 1 });
+        line.reset();
     }
-    void advance() noexcept { if (++index == static_cast<int>(data.size())) index = 0; }
-    void push(float x) noexcept { data[index] = x; advance(); }
+
+    void clear() noexcept { line.reset(); }
+
+    float tap(float delay, bool updateReadPointer = true) noexcept
+    {
+        const auto safeDelay = juce::jlimit(1.0f, static_cast<float>(maximumDelay - 1), delay);
+        const float sample = line.popSample(0, safeDelay, updateReadPointer);
+        return finiteValue(sample) && sample >= -100.0f && sample <= 100.0f ? sample : 0.0f;
+    }
+
+    void push(float x) noexcept
+    {
+        line.pushSample(0, finiteValue(x) && x >= -100.0f && x <= 100.0f ? x : 0.0f);
+    }
 };
 
 struct Channel
 {
     Delay pre, history, comb[8], ap[4];
     float lpMemory[8] {};
-    BiquadState bass, high, low;
-    void prepare(float scale)
+    NativeFilter bass, high, low;
+
+    void prepare(float scale, double sampleRate)
     {
-        // Allow the size trim to take the longest comb beyond the game buffer.
-        pre.prepare(int(4096 * scale) + 4);
-        history.prepare(int(2048 * scale) + 4);
-        for (auto& d : comb) d.prepare(int(6144 * scale) + 4);
-        for (auto& d : ap) d.prepare(int(2120 * scale) + 4);
+        pre.prepare(int(4096 * scale) + 4, sampleRate);
+        history.prepare(int(2048 * scale) + 4, sampleRate);
+        for (auto& d : comb) d.prepare(int(6144 * scale) + 4, sampleRate);
+        for (auto& d : ap) d.prepare(int(2120 * scale) + 4, sampleRate);
+        bass.prepare(sampleRate, juce::dsp::StateVariableTPTFilterType::lowpass);
+        high.prepare(sampleRate, juce::dsp::StateVariableTPTFilterType::highpass);
+        low.prepare(sampleRate, juce::dsp::StateVariableTPTFilterType::lowpass);
     }
+
     void clear() noexcept
     {
         pre.clear(); history.clear();
         for (auto& d : comb) d.clear();
         for (auto& d : ap) d.clear();
         for (auto& x : lpMemory) x = 0;
-        bass = high = low = {};
+        bass.reset(); high.reset(); low.reset();
     }
+
     float roomReturn(int ch, float feed, float size, float feedback, float damp, float diffusion, float offsetSamples) noexcept
     {
         static constexpr int lengths[2][8] { {1123,1201,1289,1367,1433,1499,1571,1627},
                                              {1126,1204,1292,1370,1436,1502,1574,1631} };
         static constexpr int allpass[2][4] { {557,443,337,227}, {561,446,341,231} };
-        // Stereo Offset trims the right taps on top of the built-in +3/+4
-        // sample right-channel lengths above. 0 preserves the original tunings.
         const float offset = ch == 1 ? offsetSamples : 0.0f;
         float acc = 0;
         for (int i = 0; i < 8; ++i)
         {
             const float out = comb[i].tap((float(lengths[ch][i]) + offset) * size);
             lpMemory[i] = out * (1.0f - damp) + lpMemory[i] * damp;
-            comb[i].push(juce::jlimit(-0.80f, 0.80f, feed + lpMemory[i] * feedback));
+            if (!finiteValue(lpMemory[i]) || !(lpMemory[i] >= -100.0f && lpMemory[i] <= 100.0f))
+                lpMemory[i] = 0.0f;
+            // Saturation is deliberately confined to this feedback loop for stability.
+            comb[i].push(std::tanh(feed + lpMemory[i] * feedback));
             acc += lpMemory[i];
         }
         acc *= 7.0f;
@@ -399,18 +405,22 @@ struct Channel
             const float buf = ap[i].tap((float(allpass[ch][i]) + offset) * size);
             const float in = acc;
             acc = buf - diffusion * in;
-            ap[i].push(in + diffusion * acc);
+            ap[i].push(std::tanh(in + diffusion * acc));
         }
-        return acc;
+        return finiteValue(acc) && acc >= -100.0f && acc <= 100.0f ? acc : 0.0f;
     }
 };
-static float soft_knee_limit(float x, float knee, float max_val) {
-    float ax = (x < 0.0f) ? -x : x;
-    if (ax <= knee) return x;
-    float span = max_val - knee;
-    float u = (ax - knee) / (span + (ax - knee));
-    float out = knee + span * u;
-    return (x < 0.0f) ? -out : out;
+
+// Kept only for the existing, user-facing Limiter control; the mandatory final
+// safety guard is separate and allows peaks through to +/-2.0.
+static float soft_knee_limit(float x, float knee, float max_val) noexcept
+{
+    const float magnitude = std::abs(x);
+    if (magnitude <= knee) return x;
+    const float span = max_val - knee;
+    const float u = (magnitude - knee) / (span + magnitude - knee);
+    const float limited = knee + span * u;
+    return x < 0.0f ? -limited : limited;
 }
 
 float follow(float& env, float x, float rise, float fall) noexcept
@@ -436,15 +446,25 @@ T dither(float sample, uint32_t& seed) noexcept
 struct PluginProcessor::Engine
 {
     Channel left, right;
-    BiquadState chorusFilter;
-    float scale = 1, bassEnv = 0, phase = 0;
+    NativeFilter chorusFilter;
+    juce::dsp::Oscillator<float> lfoSine, lfoCosine;
+    float scale = 1, sampleRate = 44100.0f, bassEnv = 0;
     float wetMix = 0, bass = 0, room = 0.5f, chorus = 0;
     float rise = 0, fall = 0, effectSpeed = 0, fadeStep = 0, meterSpeed = 0;
     float wet = 1, level = 0, signalHold = 0, peakHold = 0;
     float sidechainGain = 1;
     uint32_t fpdL = 0x783ad71bu, fpdR = 0xb67026d3u;
     Values previous {};
-    struct Filters { Coefficients bass, high, low, side; } filters {};
+    struct Filters
+    {
+        float bass = 140.0f, high = 200.0f, low = 5000.0f, side = 200.0f;
+
+        Filters towards(const Filters& other, float t) const noexcept
+        {
+            return { bass + t * (other.bass - bass), high + t * (other.high - high),
+                     low + t * (other.low - low), side + t * (other.side - side) };
+        }
+    } filters {};
 
     float timed(float original, float percent = 100) const noexcept
     {
@@ -453,8 +473,13 @@ struct PluginProcessor::Engine
     }
     Filters coefficients(const Values& v) const noexcept
     {
-        return { shelf.shifted(v[bassFreq], scale), hp.shifted(v[roomHP], scale),
-                 lp.shifted(v[roomLP], scale), hp.shifted(v[chorusHP], scale) };
+        const float maximum = sampleRate * 0.45f;
+        const auto cutoff = [maximum](float base, float octaves)
+        {
+            return juce::jlimit(10.0f, maximum, base * std::exp2(octaves));
+        };
+        return { cutoff(140.0f, v[bassFreq]), cutoff(200.0f, v[roomHP]),
+                 cutoff(5000.0f, v[roomLP]), cutoff(200.0f, v[chorusHP]) };
     }
     Values mapped(Values v) const noexcept
     {
@@ -495,8 +520,8 @@ struct PluginProcessor::Engine
         smooth(bass, v[boost]); smooth(room, v[space]); smooth(chorus, v[chorusAmount]);
         const float bass_amount = bass;
         const float shelf_mix = (powf(10, bass_amount) - 1) / 2.16227766f * v[shelfGain];
-        const float added_l = (left.bass.run(dry_l, c.bass) - dry_l) * shelf_mix;
-        const float added_r = (right.bass.run(dry_r, c.bass) - dry_r) * shelf_mix;
+        const float added_l = left.bass.run(dry_l, c.bass) * 2.16227766f * shelf_mix;
+        const float added_r = right.bass.run(dry_r, c.bass) * 2.16227766f * shelf_mix;
         // Mono blend: the shelf is linear, so its mono added component is
         // exactly the average of the two channel components.
         const float added_m = 0.5f * (added_l + added_r);
@@ -574,26 +599,40 @@ struct PluginProcessor::Engine
         float wetSignalL = bassWetL + spaceWetL;
         float wetSignalR = bassWetR + spaceWetR;
 
-        left.history.data[left.history.index] = tapL;
-        right.history.data[right.history.index] = tapR;
+        left.history.push(tapL);
+        right.history.push(tapR);
+        const float lfoSineSample = lfoSine.processSample(0.0f);
+        const float lfoCosineSample = lfoCosine.processSample(0.0f);
         const float amount = chorus;
         if (amount > 0.00001f)
         {
             const float depth = 264*chorus * v[chorusDepth];
             // Phase A/B offset each voice's LFO. Defaults 0/90 deg reproduce
             // the original fixed sin(phase)/cos(phase) quadrature.
-            const float d1 = (662 + v[delayA]*44.1f + depth*sinf(phase + v[phaseA])) * scale;
-            const float d2 = (1014 + v[delayB]*44.1f + depth*sinf(phase + v[phaseB])) * scale;
-            const float va = 0.5f*(left.history.tap(d1) + right.history.tap(d1));
-            const float vb = 0.5f*(left.history.tap(d2) + right.history.tap(d2));
+            const float d1 = (662 + v[delayA]*44.1f
+                               + depth * (lfoSineSample * std::cos(v[phaseA])
+                                        + lfoCosineSample * std::sin(v[phaseA]))) * scale;
+            const float d2 = (1014 + v[delayB]*44.1f
+                               + depth * (lfoSineSample * std::cos(v[phaseB])
+                                        + lfoCosineSample * std::sin(v[phaseB]))) * scale;
+            const float readA = left.history.tap(d1 + 1.0f, false);
+            const float readAR = right.history.tap(d1 + 1.0f, false);
+            const float readB = left.history.tap(d2 + 1.0f, false);
+            const float readBR = right.history.tap(d2 + 1.0f, false);
+            // Advance each shared read head once after both chorus taps.
+            (void) left.history.tap(d1 + 1.0f);
+            (void) right.history.tap(d1 + 1.0f);
+            const float va = 0.5f * (readA + readAR);
+            const float vb = 0.5f * (readB + readBR);
             const float voice_side = 2.0f * chorusFilter.run(0.5f*(va - vb), c.side) * v[chorusReturn];
             wetSignalL += amount*voice_side;
             wetSignalR -= amount*voice_side;
         }
-        left.history.advance(); right.history.advance();
-        phase += 6.28318530718f * v[chorusRate] / (44100 * scale);
-        if (phase >= 6.28318530718f) phase -= 6.28318530718f;
-
+        else
+        {
+            (void) left.history.tap(1.0f);
+            (void) right.history.tap(1.0f);
+        }
         // Synergy is the master wet gain for every effect return; Dysergie
         // independently scales the unprocessed input path.
         float out_l = dryInputL * v[dysergie] + wetSignalL * wetMix;
@@ -617,12 +656,19 @@ PluginProcessor::~PluginProcessor() = default;
 
 void PluginProcessor::prepareToPlay(double sampleRate, int)
 {
-    const auto overallscale = sampleRate > 0 && finiteValue(sampleRate) ? sampleRate / 44100.0 : 1.0;
+    const auto safeSampleRate = sampleRate > 0 && finiteValue(sampleRate) ? sampleRate : 44100.0;
+    const auto overallscale = safeSampleRate / 44100.0;
     engine = std::make_unique<Engine>();
     auto& e = *engine;
     e.scale = static_cast<float>(overallscale);
-    e.left.prepare(e.scale);
-    e.right.prepare(e.scale);
+    e.sampleRate = static_cast<float>(safeSampleRate);
+    e.lfoSine.initialise([](float phase) { return -std::sin(phase); });
+    e.lfoCosine.initialise([](float phase) { return -std::cos(phase); });
+    e.lfoSine.prepare({ safeSampleRate, 1, 1 });
+    e.lfoCosine.prepare({ safeSampleRate, 1, 1 });
+    e.left.prepare(e.scale, safeSampleRate);
+    e.right.prepare(e.scale, safeSampleRate);
+    e.chorusFilter.prepare(safeSampleRate, juce::dsp::StateVariableTPTFilterType::highpass);
     e.rise = e.timed(0.0004f);
     e.fall = e.timed(0.0008f);
     e.effectSpeed = e.timed(0.001f);
@@ -636,8 +682,9 @@ void PluginProcessor::reset()
     if (!engine) return;
     auto& e = *engine;
     e.left.clear(); e.right.clear();
-    e.chorusFilter = {};
-    e.bassEnv = e.phase = 0;
+    e.chorusFilter.reset();
+    e.lfoSine.reset(); e.lfoCosine.reset();
+    e.bassEnv = 0;
     e.wetMix = e.bass = e.chorus = 0;
     e.room = 0.5f;
     e.level = e.signalHold = e.peakHold = 0;
@@ -682,6 +729,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
     auto& e = *engine;
     const auto next = e.mapped(settings());
     const auto end = e.coefficients(next);
+    e.lfoSine.setFrequency(next[chorusRate]);
+    e.lfoCosine.setFrequency(next[chorusRate]);
     const float inv = 1.0f / static_cast<float>(frames);
     const float dt = 1.0f / (44100.0f * e.scale);
     const auto advance = [&](float value, float target)
@@ -696,8 +745,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
         for (size_t i = 0; i < count; ++i)
             if (i != boost && i != space && i != chorusAmount && i != synergy && i != external && i != scDetector && i != active)
                 v[i] = e.previous[i] + t * (next[i] - e.previous[i]);
-        const Engine::Filters filters { e.filters.bass.towards(end.bass, t), e.filters.high.towards(end.high, t),
-                                        e.filters.low.towards(end.low, t), e.filters.side.towards(end.side, t) };
+        const Engine::Filters filters = [&]
+        {
+            const auto f = e.filters.towards(end, t);
+            return Engine::Filters { f.bass, f.high, f.low, f.side };
+        }();
         e.wet = advance(e.wet, next[active]);
         e.signalHold = juce::jmax(0.0f, e.signalHold - dt);
         e.peakHold = juce::jmax(0.0f, e.peakHold - dt);
@@ -722,8 +774,14 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio)
             if (e.wet == 1.0f) return processed;
             return static_cast<T>((1.0f - e.wet) * original + e.wet * processed);
         };
-        l[n] = compare(dryL, a, e.fpdL);
-        if (r) r[n] = compare(dryR, b, e.fpdR);
+        const auto safetyGuard = [](T sample) noexcept
+        {
+            if (sample > T(2)) return T(2);
+            if (sample < T(-2)) return T(-2);
+            return sample >= T(-2) && sample <= T(2) ? sample : T{};
+        };
+        l[n] = safetyGuard(compare(dryL, a, e.fpdL));
+        if (r) r[n] = safetyGuard(compare(dryR, b, e.fpdR));
         const float absL = std::abs(static_cast<float>(l[n]));
         const float absR = r ? std::abs(static_cast<float>(r[n])) : absL;
         if (juce::jmax(absL, absR) >= 1.0f) e.peakHold = 0.7f;
@@ -757,11 +815,12 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destination)
 
 void PluginProcessor::setStateInformation(const void* data, int bytes)
 {
+    if (data == nullptr || bytes <= 0) return;
     const auto xml = getXmlFromBinary(data, bytes);
     if (!xml || !xml->hasTagName("xenokoieffect")) return;
     for (auto* p : params)
     {
-        if (!xml->hasAttribute(p->paramID)) continue;
+        if (p == nullptr || !xml->hasAttribute(p->paramID)) continue;
         const double value = xml->getDoubleAttribute(p->paramID);
         if (finiteValue(value)) p->setValueNotifyingHost(static_cast<float>(juce::jlimit(0.0, 1.0, value)));
     }
