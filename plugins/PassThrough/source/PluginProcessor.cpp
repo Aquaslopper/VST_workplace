@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "BasePluginEditor.h"
+#include <cstring>
 #include <memory>
 
 PluginProcessor::PluginProcessor()
@@ -131,8 +132,18 @@ void PluginProcessor::processAudio(juce::AudioBuffer<Sample>& buffer)
     if (!(getBus(false, 0)->isEnabled() && getBus(true, 0)->isEnabled()))
         return;
 
-    // The supported main input and output layouts match and share this buffer.
-    juce::dsp::AudioBlock<Sample> block(buffer);
+    auto mainOutput = getBusBuffer(buffer, false, 0);
+    auto mainInput = getBusBuffer(buffer, true, 0);
+    const auto numChannels = juce::jmin(mainInput.getNumChannels(), mainOutput.getNumChannels());
+    for (int channel = 0; channel < numChannels; ++channel)
+    {
+        auto* out = mainOutput.getWritePointer(channel);
+        const auto* in = mainInput.getReadPointer(channel);
+        if (out != in)
+            std::memcpy(out, in, static_cast<size_t>(buffer.getNumSamples()) * sizeof(Sample));
+    }
+
+    juce::dsp::AudioBlock<Sample> block(mainOutput);
     // A prepared ProcessorChain can process juce::dsp::ProcessContextReplacing<Sample>(block).
     smoothedGain.setTargetValue(juce::Decibels::decibelsToGain(gainParameter->load(std::memory_order_relaxed)));
     for (size_t sample = 0; sample < block.getNumSamples(); ++sample)
@@ -177,7 +188,9 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState != nullptr && xmlState->hasTagName("passthrough"))
+    {
         parameters.replaceState(juce::ValueTree::fromXml(*xmlState));
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
