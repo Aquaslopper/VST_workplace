@@ -19,8 +19,10 @@ tools/headless-test/build/harness 1              # run the suite (arg = fuzz rou
 ## How it works
 
 1. Compiles the plugin's `PluginProcessor.cpp` against a *partial* headless
-   build of `juce_core`, `juce_events`, `juce_audio_basics` and a curated
-   subset of `juce_audio_processors`, plus a stub of the shared `BasePluginEditor`.
+   build of `juce_core`, `juce_events`, `juce_audio_basics`, and a curated
+   subset of `juce_audio_processors`; it compiles the DSP implementations
+   listed in `juce_dsp_partial.cpp` when the plugin includes that module. The
+   shared `BasePluginEditor` remains stubbed.
 2. **Probe-links first**: whatever GUI symbols come back undefined are
    auto-extracted and emitted as inert assembly stubs, so the final link is
    real and the tests can run. The stub list adapts automatically to whatever
