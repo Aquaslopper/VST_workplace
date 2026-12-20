@@ -41,5 +41,6 @@ target_link_libraries(PluginUI
         juce::juce_recommended_warning_flags
     PUBLIC
         juce::juce_audio_processors
+        juce::juce_audio_utils
         juce::juce_gui_basics
 )
