@@ -683,14 +683,27 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
     const double dt = 1.0 / sr;
     const int fMode = pFltMode->getIndex();
     using FilterType = juce::dsp::StateVariableTPTFilterType;
-    const auto firstFilterType = (fMode == 1) ? FilterType::bandpass
-                                  : (fMode == 2) ? FilterType::highpass
-                                                 : FilterType::lowpass;
-    const auto secondFilterType = (fMode == 1) ? FilterType::bandpass
-                                   : (fMode == 2 || fMode == 5) ? FilterType::highpass
-                                                                : FilterType::lowpass;
-    const auto thirdFilterType = fMode == 4 ? FilterType::highpass : FilterType::lowpass;
-    const auto fourthFilterType = fMode == 5 ? FilterType::highpass : FilterType::lowpass;
+    auto firstFilterType = FilterType::lowpass;
+    auto secondFilterType = FilterType::lowpass;
+    auto thirdFilterType = FilterType::lowpass;
+    auto fourthFilterType = FilterType::lowpass;
+    switch (fMode)
+    {
+        case 1: // BP: two band-pass stages
+            firstFilterType = secondFilterType = FilterType::bandpass;
+            break;
+        case 2: // HP: two high-pass stages
+            firstFilterType = secondFilterType = FilterType::highpass;
+            break;
+        case 4: // LP + notch: SVF 2/3 form the low-pass + high-pass notch pair
+            thirdFilterType = FilterType::highpass;
+            break;
+        case 5: // Double notch: SVF 1/2 and 3/4 each form low-pass + high-pass pairs
+            secondFilterType = fourthFilterType = FilterType::highpass;
+            break;
+        default:
+            break;
+    }
     for (auto& voice : voices)
         for (auto& layer : voice.layers)
         {
@@ -821,7 +834,9 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
         }
 
         const double baseCutHz = cutoffHzFromNorm(smCutoff);
-        const double filterResonance = 1.0 - 0.30 * juce::jlimit(0.0, 1.0, smReso);
+        const double filterResonance = 0.7071067811865476
+                                     * std::pow(8.0 / 0.7071067811865476,
+                                                juce::jlimit(0.0, 1.0, smReso));
         // PW max left (0.0) = default 50% square; turning right shortens one side (0.50 -> 0.06).
         const double basePw = 0.50 - smPw * 0.44;
         const double toneLpHz = juce::jmin(450.0 * std::pow(26.0, juce::jlimit(0.0, 1.0, smTone)), 0.45 * sr);

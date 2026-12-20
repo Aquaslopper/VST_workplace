@@ -369,7 +369,8 @@ void testFiltersModulationAndEdges()
             juce::MidiBuffer on;
             on.addEvent(juce::MidiMessage::noteOn(1, 57, 0.9f), 0);
             auto st = h.runBlocks(20, &on);
-            if (!st.finite || st.rms < 0.005 || st.peak >= 0.99)
+            // The intentionally removed output limiter leaves headroom up to the §7 safety bound.
+            if (!st.finite || st.rms < 0.005 || st.peak > 2.0)
             {
                 fail("filter mode " + std::to_string(fm) + " reso=" + std::to_string(res)
                      + " rms=" + std::to_string(st.rms) + " peak=" + std::to_string(st.peak));
