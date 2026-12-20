@@ -630,6 +630,47 @@ void testSidechain()
              std::to_string(ratio) + ")");
 }
 
+void testHeadroomAndSafetyGuard()
+{
+    std::printf("[test] floating-point headroom and +/-2 safety guard\n");
+    Host h;
+    h.indexParams();
+    h.configure(44100.0, 16, false);
+    h.setAllDefaults();
+    h.setNorm("duck", 0.0f);
+
+    const auto check = [&](auto sample, const char* precision)
+    {
+        using Sample = decltype(sample);
+        juce::AudioBuffer<Sample> buffer(2, 4);
+        for (int i = 0; i < 4; ++i)
+        {
+            buffer.setSample(0, i, static_cast<Sample>(1.5));
+            buffer.setSample(1, i, static_cast<Sample>(-1.5));
+        }
+        juce::MidiBuffer midi;
+        h.proc.processBlock(buffer, midi);
+        if (!(buffer.getSample(0, 0) > static_cast<Sample>(1.4)
+              && buffer.getSample(0, 0) < static_cast<Sample>(2.0)
+              && buffer.getSample(1, 0) < static_cast<Sample>(-1.4)
+              && buffer.getSample(1, 0) > static_cast<Sample>(-2.0)))
+            fail(std::string(precision) + ": signal below safety ceiling lost >0 dBFS headroom");
+
+        for (int i = 0; i < 4; ++i)
+        {
+            buffer.setSample(0, i, static_cast<Sample>(3.0));
+            buffer.setSample(1, i, static_cast<Sample>(-3.0));
+        }
+        h.proc.processBlock(buffer, midi);
+        if (buffer.getSample(0, 0) != static_cast<Sample>(2.0)
+            || buffer.getSample(1, 0) != static_cast<Sample>(-2.0))
+            fail(std::string(precision) + ": final +/-2 safety guard was not applied");
+    };
+
+    check(0.0f, "float");
+    check(0.0, "double");
+}
+
 void testHostWeirdness()
 {
     std::printf("[test] hostile input: NaN/Inf, hot, denormal, zero-length blocks\n");
@@ -782,6 +823,7 @@ int main(int argc, char** argv)
     testLifecycle();
     testLayouts();
     testSidechain();
+    testHeadroomAndSafetyGuard();
     testHostWeirdness();
     testStereoOffsetCombos();
     testLongRun();

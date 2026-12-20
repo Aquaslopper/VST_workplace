@@ -62,9 +62,21 @@ compile() { # src out
   names+=("$2")
 }
 
+compile_dsp() { # Keep sanitizer instrumentation while avoiding bulky debug symbols.
+  echo "CXX $1 (sanitized, no debug symbols)"
+  "$CXX" "${FLAGS[@]}" -O0 -g0 -c "$1" -o "$2" > "$2.log" 2>&1 &
+  pids+=($!)
+  names+=("$2")
+}
+
 compile "$JUCE/modules/juce_core/juce_core.cpp"                 "$OUT/juce_core.o"
 compile "$JUCE/modules/juce_events/juce_events.cpp"             "$OUT/juce_events.o"
 compile "$JUCE/modules/juce_audio_basics/juce_audio_basics.cpp" "$OUT/juce_audio_basics.o"
+EXTRA_OBJS=()
+if grep -q 'juce_dsp/juce_dsp.h' "$PROC"; then
+  compile_dsp "tools/headless-test/juce_dsp_partial.cpp" "$OUT/juce_dsp.o"
+  EXTRA_OBJS+=("$OUT/juce_dsp.o")
+fi
 compile "tools/headless-test/juce_ap_headless_partial.cpp"      "$OUT/ap_headless.o"
 compile "tools/headless-test/juce_ap_editor_partial.cpp"        "$OUT/ap_editor.o"
 compile "$PROC"                                                 "$OUT/processor.o"
@@ -81,7 +93,7 @@ done
 if [ "$FAIL" -ne 0 ]; then exit 1; fi
 
 OBJS=("$OUT/juce_core.o" "$OUT/juce_events.o" "$OUT/juce_audio_basics.o"
-      "$OUT/ap_headless.o" "$OUT/ap_editor.o" "$OUT/processor.o" "$OUT/harness.o")
+      "${EXTRA_OBJS[@]}" "$OUT/ap_headless.o" "$OUT/ap_editor.o" "$OUT/processor.o" "$OUT/harness.o")
 
 echo "PROBE LINK"
 if "$CXX" -std=c++20 -O1 -g -pthread -fsanitize=address,undefined \
