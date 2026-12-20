@@ -15,4 +15,5 @@ Audit and refactor `plugins/<PluginName>` (restored from `archive/`) to comply s
 5. **Real-Time Safety:**
    - Enforce `juce::ScopedNoDenormals` and verify zero heap allocations, locks, or I/O in `processBlock` (single and double precision).
 6. **Verification:**
-   - Build the target with CMake, run `tools/headless-test` (including ASan+UBSan checks if applicable), and confirm `BasePluginEditor` renders all parameter groups cleanly.
+   - Build the target with CMake, run `tools/headless-test` with an explicit timeout (`timeout 120s`) including ASan+UBSan checks if applicable, and confirm that `BasePluginEditor` (or the plugin's dedicated custom `<PluginName>Editor`, if present) renders all parameter groups cleanly without overwriting custom UI layouts.
+
