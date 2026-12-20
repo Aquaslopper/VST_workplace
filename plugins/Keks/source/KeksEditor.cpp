@@ -78,8 +78,8 @@ private:
 class KeksEditor::MiniKeyboard final : public juce::Component
 {
 public:
-    MiniKeyboard(juce::MidiKeyboardState& state, HardwareLookAndFeel& look)
-        : keyState(state), ui(look) {}
+    MiniKeyboard(PluginProcessor& owner, juce::MidiKeyboardState& state, HardwareLookAndFeel& look)
+        : processor(owner), keyState(state), ui(look) {}
 
     ~MiniKeyboard() override
     {
@@ -169,6 +169,7 @@ private:
         if (note >= 0)
         {
             activeMouseNote = note;
+            processor.queueKeyboardNoteOn(note, 0.85f);
             keyState.noteOn(1, note, 0.85f);
             repaint();
         }
@@ -178,12 +179,14 @@ private:
     {
         if (activeMouseNote >= 0)
         {
+            processor.queueKeyboardNoteOff(activeMouseNote);
             keyState.noteOff(1, activeMouseNote, 0.0f);
             activeMouseNote = -1;
             repaint();
         }
     }
 
+    PluginProcessor& processor;
     juce::MidiKeyboardState& keyState;
     HardwareLookAndFeel& ui;
     int activeMouseNote = -1;
@@ -198,7 +201,7 @@ KeksEditor::KeksEditor(PluginProcessor& processorRef)
     programBank = std::make_unique<ProgramBank>(proc, hardware());
     addAndMakeVisible(*programBank);
 
-    miniKeyboard = std::make_unique<MiniKeyboard>(proc.getKeyboardState(), hardware());
+    miniKeyboard = std::make_unique<MiniKeyboard>(proc, proc.getKeyboardState(), hardware());
     addAndMakeVisible(*miniKeyboard);
 
     setSize(kEditorWidth, kEditorHeight);

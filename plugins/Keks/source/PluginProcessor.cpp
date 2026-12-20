@@ -84,13 +84,12 @@ std::unique_ptr<juce::AudioParameterFloat> makeTimeParam(const char* id, const c
 
 // 1-LSB TPDF dither (zero noise modulation on quiet signals/tails)
 template <typename T>
-T ditherOut(double x, uint32_t& seed) noexcept
+double ditherOut(double x, uint32_t& seed) noexcept
 {
     if (!Keks::finiteValue(x))
         x = 0.0;
-    x = std::clamp(x, -2.0, 2.0);
     if (x == 0.0 || std::abs(x) < std::numeric_limits<T>::min())
-        return T{};
+        return 0.0;
 
     const uint32_t r1 = Keks::xorshift32(seed);
     const uint32_t r2 = Keks::xorshift32(seed);
@@ -98,7 +97,15 @@ T ditherOut(double x, uint32_t& seed) noexcept
     const double u2 = static_cast<double>(r2) / 4294967296.0;
     const double lsb = (sizeof(T) == 4) ? 1.1920928955078125e-7 : 2.220446049250313e-16;
     const double dither = (u1 + u2 - 1.0) * lsb;
-    return static_cast<T>(std::clamp(x + dither, -2.0, 2.0));
+    return x + dither;
+}
+
+template <typename T>
+T applyOutputSafetyGuard(double sample) noexcept
+{
+    if (!Keks::finiteValue(sample))
+        sample = 0.0;
+    return static_cast<T>(std::clamp(sample, -2.0, 2.0));
 }
 
 } // namespace
@@ -159,6 +166,45 @@ PluginProcessor::PluginProcessor()
 }
 
 PluginProcessor::~PluginProcessor() = default;
+
+void PluginProcessor::queueKeyboardNoteOn(int note, float velocity) noexcept
+{
+    note = juce::jlimit(0, 127, note);
+    velocity = Keks::finiteValue(velocity) ? juce::jlimit(0.0f, 1.0f, velocity) : 0.0f;
+    const auto write = keyboardWriteIndex.load(std::memory_order_relaxed);
+    const auto next = (write + 1u) & keyboardQueueMask;
+    if (next == keyboardReadIndex.load(std::memory_order_acquire))
+    {
+        keyboardQueueOverflow.store(true, std::memory_order_release);
+        return;
+    }
+    keyboardEvents[write] = { note, velocity, true };
+    keyboardWriteIndex.store(next, std::memory_order_release);
+}
+
+void PluginProcessor::queueKeyboardNoteOff(int note) noexcept
+{
+    note = juce::jlimit(0, 127, note);
+    const auto write = keyboardWriteIndex.load(std::memory_order_relaxed);
+    const auto next = (write + 1u) & keyboardQueueMask;
+    if (next == keyboardReadIndex.load(std::memory_order_acquire))
+    {
+        keyboardQueueOverflow.store(true, std::memory_order_release);
+        return;
+    }
+    keyboardEvents[write] = { note, 0.0f, false };
+    keyboardWriteIndex.store(next, std::memory_order_release);
+}
+
+bool PluginProcessor::popKeyboardEvent(KeyboardEvent& event) noexcept
+{
+    const auto read = keyboardReadIndex.load(std::memory_order_relaxed);
+    if (read == keyboardWriteIndex.load(std::memory_order_acquire))
+        return false;
+    event = keyboardEvents[read];
+    keyboardReadIndex.store((read + 1u) & keyboardQueueMask, std::memory_order_release);
+    return true;
+}
 
 juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout()
 {
@@ -646,7 +692,6 @@ void PluginProcessor::releaseResources()
 void PluginProcessor::reset()
 {
     engine.reset();
-    keyboardState.reset();
     fpdL = 0x783AD71Bu;
     fpdR = 0xB67026D3u;
 }
@@ -689,11 +734,27 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
         return;
     }
 
+    if (pendingDspReset.exchange(false, std::memory_order_acq_rel))
+        engine.reset();
+
     for (int ch = 0; ch < numChannels; ++ch)
         buffer.clear(ch, 0, numSamples);
 
-    keyboardState.processNextMidiBuffer(midiMessages, 0, numSamples, true);
     const Keks::SynthParams params = readSynthParams();
+
+    // MidiKeyboardState::processNextMidiBuffer takes a lock. The custom editor
+    // publishes keyboard notes through this bounded, lock-free SPSC queue.
+    if (keyboardQueueOverflow.exchange(false, std::memory_order_acq_rel))
+        engine.allNotesOff();
+
+    KeyboardEvent keyboardEvent;
+    while (popKeyboardEvent(keyboardEvent))
+    {
+        if (keyboardEvent.isNoteOn)
+            engine.handleNoteOn(keyboardEvent.note, keyboardEvent.velocity, params);
+        else
+            engine.handleNoteOff(keyboardEvent.note, params);
+    }
 
     auto* outL = buffer.getWritePointer(0);
     auto* outR = (numChannels > 1) ? buffer.getWritePointer(1) : nullptr;
@@ -710,46 +771,49 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
 
             if (outR != nullptr)
             {
-                outL[samplePos] = ditherOut<SampleType>(sL, fpdL);
-                outR[samplePos] = ditherOut<SampleType>(sR, fpdR);
+                outL[samplePos] = applyOutputSafetyGuard<SampleType>(ditherOut<SampleType>(sL, fpdL));
+                outR[samplePos] = applyOutputSafetyGuard<SampleType>(ditherOut<SampleType>(sR, fpdR));
             }
             else
             {
-                outL[samplePos] = ditherOut<SampleType>(0.5 * (sL + sR), fpdL);
+                outL[samplePos] = applyOutputSafetyGuard<SampleType>(ditherOut<SampleType>(0.5 * (sL + sR), fpdL));
             }
             ++samplePos;
         }
 
-        const auto msg = metadata.getMessage();
-        if (msg.isNoteOn())
+        const auto* const midiData = metadata.data;
+        if (midiData == nullptr || metadata.numBytes < 1)
+            continue;
+
+        const int messageType = midiData[0] & 0xf0;
+        if ((messageType == 0x80 || messageType == 0x90) && metadata.numBytes >= 3)
         {
-            engine.handleNoteOn(msg.getNoteNumber(), msg.getFloatVelocity(), params);
+            const int note = midiData[1] & 0x7f;
+            const int velocity = midiData[2] & 0x7f;
+            if (messageType == 0x90 && velocity > 0)
+                engine.handleNoteOn(note, static_cast<float>(velocity) / 127.0f, params);
+            else
+                engine.handleNoteOff(note, params);
         }
-        else if (msg.isNoteOff())
+        else if (messageType == 0xb0 && metadata.numBytes >= 3)
         {
-            engine.handleNoteOff(msg.getNoteNumber(), params);
-        }
-        else if (msg.isAllSoundOff())
-        {
-            engine.reset();
-        }
-        else if (msg.isAllNotesOff())
-        {
-            engine.allNotesOff();
-        }
-        else if (msg.isPitchWheel())
-        {
-            engine.handlePitchBend(msg.getPitchWheelValue());
-        }
-        else if (msg.isController())
-        {
-            const int cc = msg.getControllerNumber();
-            if (cc == 1)
-                engine.handleModWheel(msg.getControllerValue());
+            const int cc = midiData[1] & 0x7f;
+            const int value = midiData[2] & 0x7f;
+            if (cc == 120)
+                engine.reset();
+            else if (cc == 123)
+                engine.allNotesOff();
+            else if (cc == 1)
+                engine.handleModWheel(value);
             else if (cc == 64)
-                engine.handleSustainPedal(msg.getControllerValue() >= 64);
+                engine.handleSustainPedal(value >= 64);
             else if (cc == 121)
                 engine.resetControllers();
+        }
+        else if (messageType == 0xe0 && metadata.numBytes >= 3)
+        {
+            const int pitch = (midiData[1] & 0x7f) | ((midiData[2] & 0x7f) << 7);
+            engine.handlePitchBend(pitch);
         }
     }
 
@@ -761,12 +825,12 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<SampleType>& buffer
 
         if (outR != nullptr)
         {
-            outL[samplePos] = ditherOut<SampleType>(sL, fpdL);
-            outR[samplePos] = ditherOut<SampleType>(sR, fpdR);
+            outL[samplePos] = applyOutputSafetyGuard<SampleType>(ditherOut<SampleType>(sL, fpdL));
+            outR[samplePos] = applyOutputSafetyGuard<SampleType>(ditherOut<SampleType>(sR, fpdR));
         }
         else
         {
-            outL[samplePos] = ditherOut<SampleType>(0.5 * (sL + sR), fpdL);
+            outL[samplePos] = applyOutputSafetyGuard<SampleType>(ditherOut<SampleType>(0.5 * (sL + sR), fpdL));
         }
         ++samplePos;
     }
@@ -792,6 +856,9 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
 void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    if (data == nullptr || sizeInBytes <= 0)
+        return;
+
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType()))
     {
@@ -800,6 +867,7 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
             currentProgramIndex = juce::jlimit(0, getFactoryPresetCount() - 1,
                                                static_cast<int>(tree.getProperty("currentProgram")));
         apvts.replaceState(tree);
+        pendingDspReset.store(true, std::memory_order_release);
     }
 }
 
