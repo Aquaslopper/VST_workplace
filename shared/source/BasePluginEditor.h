@@ -43,9 +43,14 @@ protected:
     struct CustomPanel {};
     BasePluginEditor(juce::AudioProcessor&, CustomPanel);
     void placeControl(juce::AudioProcessorParameter&, const juce::String& label, juce::Rectangle<int>,
-                      Knob = Knob::Standard, const SwitchSpec* = nullptr, bool verticalFader = false);
+                      Knob = Knob::Standard, const SwitchSpec* = nullptr, bool verticalFader = false,
+                      int knobDiameter = 0);
     void setControlEnabled(juce::AudioProcessorParameter&, bool enabled, float disabledAlpha = 0.32f);
     void setControlDragSensitivity(juce::AudioProcessorParameter&, int pixels);
+    void setPanelValueLabelsVisible(bool visible);
+    void setDiscretePanelValueLabelsVisible();
+    void setPresetBarVisible(bool visible);
+    void setPresetBarBounds(juce::Rectangle<int> bounds);
     virtual void refreshMeters() {}
     HardwareLookAndFeel& hardware() noexcept { return lookAndFeel; }
     void showContextMenuForParameter(juce::AudioProcessorParameter& param, juce::Component& target);
@@ -77,6 +82,8 @@ private:
 
     HardwareLookAndFeel lookAndFeel;
     std::unique_ptr<PresetBar> presetBar;
+    bool presetBarSuppressed = false;
+    juce::Rectangle<int> customPresetBounds;
     std::vector<ColumnSection> sections;
     std::vector<std::unique_ptr<ParameterControl>> panelControls;
     int maxSectionHeight = 0;

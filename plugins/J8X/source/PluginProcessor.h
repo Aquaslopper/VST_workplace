@@ -2,7 +2,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <vector>
 
 class PluginProcessor final : public juce::AudioProcessor
 {
@@ -18,6 +20,7 @@ public:
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     void processBlock(juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
     bool supportsDoublePrecisionProcessing() const override { return true; }
+    bool enqueueKeyboardNote(int note, float velocity, bool isNoteOn) noexcept;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -26,7 +29,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.1; }
+    double getTailLengthSeconds() const override { return 16.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -59,6 +62,7 @@ private:
         bool held = false;
         bool sustained = false;
         int note = -1;
+        double velocity = 1.0;
         uint64_t age = 0;
         double freqHz = 261.63;
         double targetFreqHz = 261.63;
@@ -85,6 +89,7 @@ private:
         {
             active = held = sustained = false;
             note = -1;
+            velocity = 1.0;
             phase1 = phase2 = prevVco2 = 0.0;
             lfoPhase = lfoHold = lfoDelayEnv = 0.0;
             hpfX1 = hpfY1 = ladS1 = ladS2 = ladS3 = ladS4 = 0.0;
@@ -111,12 +116,28 @@ private:
         lfoWave, lfoRate, lfoDelay,
         chorus, portaTime, portaOn, arpOn, arpRate, arpRange, arpMode, assigner,
         tune, volume, bendPitch, bendFilter, modRise, modVco, modVcf,
+        effectType, effectTone, effectDepth, delayType, delayTime, delayLevel,
+        reverbType, reverbTime, reverbLevel,
         paramCount
     };
 
     std::array<juce::AudioParameterFloat*, paramCount> fltParams {};
     std::array<juce::AudioParameterChoice*, paramCount> chcParams {};
     std::array<juce::AudioParameterBool*, paramCount> bolParams {};
+
+    struct KeyboardEvent
+    {
+        uint8_t note = 0;
+        float velocity = 0.0f;
+        bool isNoteOn = false;
+    };
+    static constexpr uint32_t keyboardQueueSize = 256;
+    static_assert(std::atomic<uint32_t>::is_always_lock_free,
+                  "The GUI keyboard queue requires lock-free 32-bit atomics");
+    std::array<KeyboardEvent, keyboardQueueSize> keyboardQueue {};
+    std::atomic<uint32_t> keyboardWrite { 0 };
+    std::atomic<uint32_t> keyboardRead { 0 };
+    std::atomic<bool> keyboardOverflowPanic { false };
 
     std::array<Voice, maxVoices> voices {};
     uint64_t noteAge = 0;
@@ -132,17 +153,41 @@ private:
     int monoStackSize = 0;
 
     std::array<int, maxHeld> arpHeld {};
+    std::array<double, maxHeld> arpVelocities {};
     int arpHeldSize = 0;
     int arpCurrentNote = -1;
     double arpPhase = 0.0;
     int arpStep = 0;
     int arpDir = 1;
+    bool arpEnabled = false;
     uint32_t arpSeed = 0x51a7c3d9u;
 
     juce::AudioBuffer<double> chorusBuffer;
     int chorusSize = 0;
     int chorusWrite = 0;
     double chorusPhase = 0.0;
+
+    // Preallocated stereo delay and four-comb stereo reverb network.
+    juce::AudioBuffer<double> effectDelayBuffer;
+    int effectDelaySize = 0;
+    int effectDelayWrite = 0;
+    double effectToneStateL = 0.0;
+    double effectToneStateR = 0.0;
+    double effectModPhase = 0.0;
+    int crusherHoldCounter = 0;
+    double crusherHeldL = 0.0;
+    double crusherHeldR = 0.0;
+    std::array<std::array<double, 4>, 2> phaserX1 {};
+    std::array<std::array<double, 4>, 2> phaserY1 {};
+    std::array<std::array<std::vector<double>, 4>, 2> reverbLines;
+    std::array<std::array<int, 4>, 2> reverbLineWrites {};
+    std::array<std::array<double, 4>, 2> reverbDampState {};
+    double fxToneSmoothed = 0.5;
+    double fxDepthSmoothed = 0.0;
+    double fxDelayTimeSmoothed = 0.35;
+    double fxDelayLevelSmoothed = 0.0;
+    double fxReverbTimeSmoothed = 2.0;
+    double fxReverbLevelSmoothed = 0.0;
 
     double currentSampleRate = 44100.0;
     double dt = 1.0 / 44100.0;
@@ -154,9 +199,9 @@ private:
     uint32_t fpdR = 0xb67026d3u;
 
     void handleMidi(const juce::MidiMessage& msg) noexcept;
-    void triggerNoteOn(int note) noexcept;
+    void triggerNoteOn(int note, double velocity = 1.0) noexcept;
     void triggerNoteOff(int note) noexcept;
-    void arpNoteOn(int note) noexcept;
+    void arpNoteOn(int note, double velocity) noexcept;
     void arpNoteOff(int note) noexcept;
     double readFlt(Param p) const noexcept;
     int readChc(Param p) const noexcept;
