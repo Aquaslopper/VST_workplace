@@ -17,6 +17,15 @@ component's channel, parameter, and thread-safety requirements.
   audio thread; design a safe handoff and lifetime strategy.
 - `juce::dsp::LinkwitzRileyFilter`: crossover low/high/all-pass filtering.
 
+### Filter Parameter & Topology Rules (Mandatory)
+- **Resonance Scaling (`StateVariableTPTFilter` & `LadderFilter`):**
+  - `StateVariableTPTFilter::setResonance(Q)` expects a Q-factor where `0.70710678` (\(1/\sqrt{2}\)) is flat Butterworth (0% resonance). Never map `0..1` linearly below `0.7071` or invert it.
+  - Always map a normalized `0.0 .. 1.0` resonance knob exponentially:
+    `const double q = 0.7071067811865476 * std::pow(8.0 / 0.7071067811865476, std::clamp(resoNorm, 0.0, 1.0));`
+- **Notch / Band-Stop Filters:**
+  - `StateVariableTPTFilter` only supports `lowpass`, `bandpass`, and `highpass`.
+  - When a **Notch** filter is needed, either use `juce::dsp::IIR::Filter` with `juce::dsp::IIR::Coefficients::makeNotch(sampleRate, cutoffHz, q)` (updating coefficients safely) or sum **one `lowpass` + one `highpass`** `StateVariableTPTFilter` at the exact same cutoff and Q (never `highpass + highpass`).
+
 ## Oscillators and synthesis
 
 - `juce::dsp::Oscillator`: waveform function, optionally accelerated with a
