@@ -13,8 +13,6 @@
 
 namespace
 {
-const juce::Colour kOrOrange  { 0xFFE87830 };
-const juce::Colour kSeamDark  { 0xFF151412 };
 
 // Draw in one fixed design coordinate system, scaled uniformly to the
 // requested 1600 x 600 editor. This keeps controls and hit targets aligned.
@@ -43,8 +41,8 @@ class ChoiceButtonStrip final : public juce::Component,
 public:
     ChoiceButtonStrip(juce::AudioProcessorParameter& p, HardwareLookAndFeel& ui,
                       juce::String title, juce::StringArray labels,
-                      HardwareLookAndFeel::Finish buttonFinish)
-        : parameter(p), hardware(ui), heading(std::move(title)), choices(std::move(labels)), finish(buttonFinish)
+                      juce::Colour buttonColour)
+        : parameter(p), hardware(ui), heading(std::move(title)), choices(std::move(labels)), colour(buttonColour)
     {
         parameter.addListener(this);
         selected.store(indexFromValue(parameter.getValue()), std::memory_order_relaxed);
@@ -65,9 +63,6 @@ public:
         const int gap = 3;
         const int width = (area.getWidth() - gap * (count - 1)) / count;
         const int active = selected.load(std::memory_order_relaxed);
-        const auto colour = finish == HardwareLookAndFeel::Finish::Ivory ? juce::Colour(0xffe8e3d5)
-                            : heading == "RANGE" ? juce::Colour(0xffe6d43e)
-                                                  : juce::Colour(0xffdd8c38);
         for (int i = 0; i < count; ++i)
         {
             const int x = area.getX() + i * (width + gap);
@@ -81,7 +76,7 @@ public:
             g.setColour(juce::Colours::white.withAlpha(0.55f));
             g.drawHorizontalLine(static_cast<int>(button.getY()) + 1, button.getX() + 1, button.getRight() - 1);
             hardware.drawIndicatorLamp(g, {button.getCentreX() - 3.0f, button.getY() + 3.0f, 6.0f, 6.0f},
-                                       active == i, juce::Colour(0xffff452c));
+                                       active == i, juce::Colour(0xff66e9ed));
             g.setColour(juce::Colour(0xfff1eadf));
             g.setFont(hardware.makeBoldFont(7.5f));
             g.drawFittedText(choices[i], x, area.getY() + 32, width, 12,
@@ -126,7 +121,7 @@ private:
     HardwareLookAndFeel& hardware;
     juce::String heading;
     juce::StringArray choices;
-    HardwareLookAndFeel::Finish finish;
+    juce::Colour colour;
     std::atomic<int> selected { 0 };
     std::atomic<bool> dirty { false };
 };
@@ -372,20 +367,20 @@ J8XEditor::J8XEditor(juce::AudioProcessor& proc)
     if (auto* parameter = findParam("assigner"))
     {
         selectorButtons[0] = std::make_unique<ChoiceButtonStrip>(*parameter, hardware(), "ASSIGN",
-            juce::StringArray { "MONO", "UNI", "POLY1", "POLY2" }, HardwareLookAndFeel::Finish::Ochre);
+            juce::StringArray { "MONO", "UNI", "POLY1", "POLY2" }, juce::Colour(0xff265baf));
         addAndMakeVisible(*selectorButtons[0]); selectorButtons[0]->setBounds(255, 220, 94, 61);
     }
     placeToggle("arp_on", "ARP", {216, 221, 29, 58});
     if (auto* parameter = findParam("arp_range"))
     {
         selectorButtons[1] = std::make_unique<ChoiceButtonStrip>(*parameter, hardware(), "RANGE",
-            juce::StringArray { "1", "2", "3", "4" }, HardwareLookAndFeel::Finish::Ochre);
+            juce::StringArray { "1", "2", "3", "4" }, juce::Colour(0xff84cbe7));
         addAndMakeVisible(*selectorButtons[1]); selectorButtons[1]->setBounds(365, 220, 83, 61);
     }
     if (auto* parameter = findParam("arp_mode"))
     {
         selectorButtons[2] = std::make_unique<ChoiceButtonStrip>(*parameter, hardware(), "ARPEGGIO",
-            juce::StringArray { "UP", "DOWN", "U&D", "RND" }, HardwareLookAndFeel::Finish::Ivory);
+            juce::StringArray { "UP", "DOWN", "U&D", "RND" }, juce::Colour(0xffe8f1f2));
         addAndMakeVisible(*selectorButtons[2]); selectorButtons[2]->setBounds(463, 220, 96, 61);
     }
     placeChoice("chorus", "CHORUS", {923, 221, 46, 58});
@@ -416,6 +411,11 @@ J8XEditor::J8XEditor(juce::AudioProcessor& proc)
     setPresetBarVisible(true);
     setPresetBarBounds({675, 221, 240, 58});
     setSize(kWindowWidth, kWindowHeight);
+    // Opt in only J8X faders; other editors retain their existing slider style.
+    for (auto* control : getChildren())
+        for (auto* child : control->getChildren())
+            if (auto* slider = dynamic_cast<juce::Slider*>(child); slider != nullptr && slider->isVertical())
+                slider->getProperties().set("j8xModernFader", true);
     for (auto* child : getChildren())
         child->setTransform(juce::AffineTransform::scale(kPanelScale).translated(kPanelOffsetX, 0.0f));
 }
@@ -466,15 +466,15 @@ void J8XEditor::placeChoice(const juce::String& id, const juce::String& label,
 // ---------------------------------------------------------------------------
 // Chrome
 // ---------------------------------------------------------------------------
-void J8XEditor::drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h,
+void J8XEditor::drawTealTab(juce::Graphics& g, int x, int y, int w, int h,
                                     const juce::String& text)
 {
-    g.setColour(juce::Colour(0xffe5531e));
+    g.setColour(juce::Colour(0xff167c80));
     g.fillRect(x, y, w, h);
-    g.setColour(juce::Colour(0xffa93818));
+    g.setColour(juce::Colour(0xff39b9b4));
     g.drawRect(x, y, w, h, 1);
     const int titleWidth = juce::jmin(w - 8, text.length() * 7 + 12);
-    g.setColour(juce::Colour(0xff33302c));
+    g.setColour(juce::Colour(0xff143e45));
     g.fillRoundedRectangle(static_cast<float>(x + (w - titleWidth) / 2),
                            static_cast<float>(y + 6), static_cast<float>(titleWidth), 12.0f, 1.0f);
     g.setColour(juce::Colour(0xfff0e9df));
@@ -496,14 +496,14 @@ void J8XEditor::paint(juce::Graphics& g)
     g.fillRect(0, 288, kWidth, kHeight - 288);
     for (const auto& section : kUpper)
     {
-        drawOrangeTab(g, section.x + 1, 5, section.w - 2, 23, section.name);
+        drawTealTab(g, section.x + 1, 5, section.w - 2, 23, section.name);
         if (section.x != 0)
         {
             g.setColour(juce::Colour(0xffc3b6a6).withAlpha(0.42f));
             g.drawVerticalLine(section.x, 5.0f, 207.0f);
         }
     }
-    g.setColour(juce::Colour(0xffb4a99d).withAlpha(0.55f));
+    g.setColour(juce::Colour(0xff45bbb8).withAlpha(0.7f));
     g.drawHorizontalLine(209, 0.0f, static_cast<float>(kWidth));
     g.drawHorizontalLine(287, 0.0f, static_cast<float>(kWidth));
     for (int x : { 70, 164, 250, 355, 565, 668, 920, 1100, 1167 })

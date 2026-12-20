@@ -561,6 +561,33 @@ void HardwareLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int 
         return;
     }
 
+    // J8X opts into a slim, modern handle without changing other plugins.
+    if (static_cast<bool>(slider.getProperties().getWithDefault("j8xModernFader", false)))
+    {
+        const float cx = static_cast<float>(x) + 0.5f * static_cast<float>(width);
+        const float top = static_cast<float>(y);
+        const float bottom = top + static_cast<float>(height);
+        const float handleWidth = juce::jmax(4.0f, juce::jmin(16.0f, static_cast<float>(width) - 4.0f));
+        g.setColour(juce::Colour(0xff111c20));
+        g.fillRoundedRectangle(cx - 2.0f, top, 4.0f, static_cast<float>(height), 2.0f);
+        g.setColour(juce::Colour(0xff38a9a9).withAlpha(0.75f));
+        g.fillRoundedRectangle(cx - 1.0f, sliderPos, 2.0f, juce::jmax(0.0f, bottom - sliderPos), 1.0f);
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float markY = top + static_cast<float>(height) * static_cast<float>(i) / 10.0f;
+            const float markWidth = i % 5 == 0 ? 3.0f : 2.0f;
+            g.setColour(juce::Colour(0xffb3c7c7).withAlpha(0.55f));
+            g.drawHorizontalLine(juce::roundToInt(markY), cx - 6.0f - markWidth, cx - 6.0f);
+            g.drawHorizontalLine(juce::roundToInt(markY), cx + 6.0f, cx + 6.0f + markWidth);
+        }
+        const juce::Rectangle<float> handle(cx - handleWidth * 0.5f, sliderPos - 3.0f, handleWidth, 6.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.5f));
+        g.fillRoundedRectangle(handle.translated(0.0f, 1.5f), 3.0f);
+        g.setColour(slider.isMouseOverOrDragging() ? juce::Colour(0xff9df4ef) : juce::Colour(0xff8cbdbd));
+        g.fillRoundedRectangle(handle, 3.0f);
+        return;
+    }
+
     // Preserve the fader's track and markings in narrow hardware columns.
     if (width > 0 && width < 46)
     {

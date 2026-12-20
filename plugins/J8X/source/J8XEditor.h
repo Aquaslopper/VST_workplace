@@ -26,7 +26,7 @@ private:
     void placeToggle(const juce::String& id, const juce::String& label, juce::Rectangle<int> bounds);
     void placeChoice(const juce::String& id, const juce::String& label, juce::Rectangle<int> bounds);
 
-    void drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h, const juce::String& text);
+    void drawTealTab(juce::Graphics& g, int x, int y, int w, int h, const juce::String& text);
 
     juce::MidiKeyboardState keyboardState;
     PluginProcessor& processor;

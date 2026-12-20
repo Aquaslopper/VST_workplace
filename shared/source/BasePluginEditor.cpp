@@ -508,7 +508,7 @@ private:
         g.fillRoundedRectangle(display.reduced(3.0f), 1.5f);
         g.setColour(juce::Colour(0xff050505));
         g.fillRoundedRectangle(display.reduced(7.0f), 1.0f);
-        g.setColour(juce::Colour(0xffffaa43));
+        g.setColour(juce::Colour(0xff78e2de));
         g.setFont(ui.makeBoldFont(11.0f));
         g.drawFittedText(currentName, nameBounds().reduced(11, 9), juce::Justification::centredLeft, 1, 0.7f);
         auto button = [&](juce::Rectangle<int> bounds, const char* label, juce::Colour colour, bool enabled)
@@ -525,9 +525,9 @@ private:
             g.fillRoundedRectangle(cap, 1.0f);
             ui.drawIndicatorLamp(g, {cap.getCentreX() - 2.5f, cap.getY() + 3.0f, 5.0f, 5.0f}, enabled, colour);
         };
-        button(prevBounds(), "DEC", juce::Colour(0xff6ab74d), !presetFiles.empty());
-        button(nextBounds(), "INC", juce::Colour(0xff6ab74d), !presetFiles.empty());
-        button(saveBounds(), "SAVE", juce::Colour(0xff397bc0), true);
+        button(prevBounds(), "DEC", juce::Colour(0xff265baf), !presetFiles.empty());
+        button(nextBounds(), "INC", juce::Colour(0xff84cbe7), !presetFiles.empty());
+        button(saveBounds(), "SAVE", juce::Colour(0xffe8f1f2), true);
     }
 
     juce::Rectangle<int> prevBounds() const noexcept
