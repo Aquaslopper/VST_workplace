@@ -10,7 +10,7 @@ juce_add_plugin(Prophet5
     PLUGIN_MANUFACTURER_CODE Aplp
     PLUGIN_CODE Prp5
     FORMATS VST3
-    PRODUCT_NAME "Prophet-5"
+    PRODUCT_NAME "Keks"
     VST3_CATEGORIES Instrument Synth
 )
 
