@@ -16,6 +16,7 @@ public:
 
     void drawHardwarePanel(juce::Graphics& g, juce::Rectangle<int> bounds) const;
     void drawHeaderBar(juce::Graphics& g, juce::Rectangle<int> bounds, const juce::String& title) const;
+    void drawBrandLogo(juce::Graphics& g, juce::Rectangle<float> bounds) const;
     void drawSectionDivider(juce::Graphics& g, int x, int topY, int bottomY) const;
 
     // Horizontal dark/light seam across the panel, and the centred bold heading
