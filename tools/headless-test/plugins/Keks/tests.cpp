@@ -44,6 +44,17 @@ void testNativeFilterLifecycle()
         const auto quiet = filter.processSubSample(0.0, sampleRate, 1.0);
         check(Keks::finiteValue(quiet), "filter reset did not recover");
     }
+
+    Keks::TPTLowpassFilter highQFilter;
+    highQFilter.prepare(44100.0);
+    double peak = 0.0;
+    for (int i = 0; i < 44100; ++i)
+    {
+        const double output = highQFilter.processSubSample(i == 0 ? 1.0 : 0.0, 1000.0, 1.0);
+        check(Keks::finiteValue(output), "max-resonance impulse response became non-finite");
+        peak = std::max(peak, std::abs(output));
+    }
+    check(peak <= 100.0, "max-resonance impulse response exceeded safety bound");
 }
 
 void testEngineLifecycleAndNotes()

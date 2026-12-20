@@ -284,7 +284,7 @@ public:
         }
 
         filter.coefficients = new juce::dsp::FIR::Coefficients<double>(coefficients.data(), coefficients.size());
-        filter.prepare({ sampleRate, 1u, 64u });
+        filter.prepare({ sampleRate, 1u, 1u });
         reset();
     }
 
@@ -446,8 +446,8 @@ private:
 
 // -----------------------------------------------------------------------------
 //  Oversampled low-pass using JUCE's modulation-friendly TPT state-variable
-//  filter. Cutoff stays below host Nyquist and filter resonance is capped below
-//  unity to avoid self-oscillation. The audio path deliberately has no
+//  filter. Cutoff stays below host Nyquist and resonance is mapped exponentially
+//  to a finite maximum Q of 8. The audio path deliberately has no
 //  saturation or input clipping.
 // -----------------------------------------------------------------------------
 class TPTLowpassFilter
@@ -480,8 +480,9 @@ public:
 
         const double maxCutoff = sampleRate * 0.45;
         const double cutoff = std::clamp(cutoffHz, 16.0, maxCutoff);
+        const double normalizedResonance = std::clamp(resonance, 0.0, 1.0);
         const double filterResonance = kMinResonance
-            + std::clamp(resonance, 0.0, 1.0) * (kMaxResonance - kMinResonance);
+            * std::pow(kMaxResonance / kMinResonance, normalizedResonance);
         filter.setCutoffFrequency(cutoff);
         filter.setResonance(filterResonance);
 
@@ -496,7 +497,7 @@ public:
 
 private:
     static constexpr double kMinResonance = 0.7071067811865476;
-    static constexpr double kMaxResonance = 0.95;
+    static constexpr double kMaxResonance = 8.0;
     double sampleRate = 44100.0;
     juce::dsp::StateVariableTPTFilter<double> filter;
 };
