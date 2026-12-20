@@ -2,6 +2,7 @@
 
 #include "PsxSpuTables.h"
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -170,18 +171,6 @@ private:
         double step44k(bool trigger, bool retrigger, bool expMode, const Coeffs& c) noexcept;
     };
 
-    struct Biquad
-    {
-        double b0 = 1.0, b1 = 0.0, b2 = 0.0;
-        double a1 = 0.0, a2 = 0.0;
-        double z1 = 0.0, z2 = 0.0;
-
-        void reset() noexcept { z1 = z2 = 0.0; }
-        void setLowPass(double fc, double sr) noexcept;
-        void setHighPass(double fc, double sr) noexcept;
-        double process(double x) noexcept;
-    };
-
     struct AllpassLine
     {
         std::vector<double> buf;
@@ -323,8 +312,6 @@ private:
     double slowAtk = 0.0;
     double slowRel = 0.0;
     int retrigCoolSamples = 1;
-    double lastLowCutHz = -1.0;
-    double lastDampHz = -1.0;
     int lastCompClock = -1;
     double lastCompViir = -2.0;
     double cachedCompViir = 0.0;
@@ -337,8 +324,8 @@ private:
     double revPhase = 0.0;
     double revPrevOutL = 0.0, revPrevOutR = 0.0;
     double revCurOutL = 0.0, revCurOutR = 0.0;
-    Biquad aaFilter22L, aaFilter22R;
-    Biquad aaFilter11L, aaFilter11R;
+    juce::dsp::StateVariableTPTFilter<double> aaFilter22L, aaFilter22R;
+    juce::dsp::StateVariableTPTFilter<double> aaFilter11L, aaFilter11R;
     double dcX1L = 0.0, dcY1L = 0.0;
     double dcX1R = 0.0, dcY1R = 0.0;
     std::array<double, 4> tankDcX1 {};
@@ -359,10 +346,10 @@ private:
     std::array<AdpcmChannel, 2> adpcm {};
     SpuEnv spuEnv;
 
-    std::vector<double> preDelayBufL, preDelayBufR;
-    size_t preDelayPos = 0;
+    juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::Linear> preDelay;
     std::array<AllpassLine, 4> diffL {}, diffR {};
-    Biquad lowCutL, lowCutR, dampL, dampR;
+    juce::dsp::StateVariableTPTFilter<double> lowCutL, lowCutR, dampL, dampR;
+    juce::SmoothedValue<double> lowCutSmooth, dampSmooth;
 
     std::array<std::vector<double>, 2> pitchBuf;
     size_t pitchWritePos = 0;

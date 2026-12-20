@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include <juce_dsp/juce_dsp.h>
 #include "BasePluginEditor.h"
 
 #include <algorithm>
@@ -45,6 +46,18 @@ inline double clampSafe(double x, double limit) noexcept
 {
     if (!finiteValue(x)) return 0.0;
     return x < -limit ? -limit : (x > limit ? limit : x);
+}
+
+// Keep native filter state bounded even when hostile input reaches a filter.
+inline double processFilter(juce::dsp::StateVariableTPTFilter<double>& filter, double input) noexcept
+{
+    const double output = filter.processSample(0, clampSafe(input, 100.0));
+    if (!finiteValue(output) || output < -100.0 || output > 100.0)
+    {
+        filter.reset();
+        return 0.0;
+    }
+    return output;
 }
 
 // Transparent below +/-knee, C1-continuous tanh soft saturation asymptoting to +/-ceil.
@@ -358,47 +371,8 @@ inline void ensureZeroed(std::vector<double>& buf, size_t len)
 } // namespace
 
 // =============================================================================
-// Post-SPU Shaping Helpers (Butterworth RBJ Biquads + Schroeder Allpass)
+// Post-SPU Shaping Helpers (Schroeder Allpass)
 // =============================================================================
-void PluginProcessor::Biquad::setLowPass(double fc, double sr) noexcept
-{
-    const double safeSr = sr > 100.0 ? sr : 44100.0;
-    const double f = juce::jlimit(20.0, 0.44 * safeSr, fc);
-    const double w0 = kTwoPi * f / safeSr;
-    const double c = std::cos(w0);
-    const double alpha = std::sin(w0) * 0.7071067811865475;
-    const double invA0 = 1.0 / (1.0 + alpha);
-    b0 = ((1.0 - c) * 0.5) * invA0;
-    b1 = (1.0 - c) * invA0;
-    b2 = b0;
-    a1 = (-2.0 * c) * invA0;
-    a2 = (1.0 - alpha) * invA0;
-}
-
-void PluginProcessor::Biquad::setHighPass(double fc, double sr) noexcept
-{
-    const double safeSr = sr > 100.0 ? sr : 44100.0;
-    const double f = juce::jlimit(10.0, 0.44 * safeSr, fc);
-    const double w0 = kTwoPi * f / safeSr;
-    const double c = std::cos(w0);
-    const double alpha = std::sin(w0) * 0.7071067811865475;
-    const double invA0 = 1.0 / (1.0 + alpha);
-    b0 = ((1.0 + c) * 0.5) * invA0;
-    b1 = -(1.0 + c) * invA0;
-    b2 = b0;
-    a1 = (-2.0 * c) * invA0;
-    a2 = (1.0 - alpha) * invA0;
-}
-
-double PluginProcessor::Biquad::process(double x) noexcept
-{
-    const double s = clampSafe(x, 100.0);
-    const double y = sanitizeState(b0 * s + z1);
-    z1 = sanitizeState(b1 * s - a1 * y + z2);
-    z2 = sanitizeState(b2 * s - a2 * y);
-    return y;
-}
-
 double PluginProcessor::AllpassLine::process(double x, double g) noexcept
 {
     if (buf.empty()) return x;
@@ -861,6 +835,8 @@ PluginProcessor::PluginProcessor()
         addParameterGroup(std::move(group));
     }
 
+    lowCutL.setCutoffFrequency(lowCutSmooth.getCurrentValue()); lowCutR.setCutoffFrequency(lowCutSmooth.getCurrentValue());
+    dampL.setCutoffFrequency(dampSmooth.getCurrentValue()); dampR.setCutoffFrequency(dampSmooth.getCurrentValue());
     updateSampleRateCoeffs();
     resetDspState();
 }
@@ -900,10 +876,10 @@ void PluginProcessor::updateSampleRateCoeffs() noexcept
     const double sr = currentSampleRate;
 
     // 2-pole Butterworth anti-aliasing filters for 22.05 kHz and 11.025 kHz SPU clock modes
-    aaFilter22L.setLowPass(std::min(0.42 * 22050.0, 0.44 * sr), sr);
-    aaFilter22R.setLowPass(std::min(0.42 * 22050.0, 0.44 * sr), sr);
-    aaFilter11L.setLowPass(std::min(0.42 * 11025.0, 0.44 * sr), sr);
-    aaFilter11R.setLowPass(std::min(0.42 * 11025.0, 0.44 * sr), sr);
+    aaFilter22L.setCutoffFrequency(std::min(0.42 * 22050.0, 0.44 * sr));
+    aaFilter22R.setCutoffFrequency(std::min(0.42 * 22050.0, 0.44 * sr));
+    aaFilter11L.setCutoffFrequency(std::min(0.42 * 11025.0, 0.44 * sr));
+    aaFilter11R.setCutoffFrequency(std::min(0.42 * 11025.0, 0.44 * sr));
 
     regCoef = 1.0 - std::exp(-1.0 / (0.025 * sr));
     apfCoef = 1.0 - std::exp(-1.0 / (0.045 * sr));
@@ -926,8 +902,6 @@ void PluginProcessor::updateSampleRateCoeffs() noexcept
     slowAtk = 1.0 - std::exp(-1.0 / (0.045 * sr));
     slowRel = 1.0 - std::exp(-1.0 / (0.220 * sr));
     retrigCoolSamples = std::max(1, static_cast<int>(std::llround(0.110 * sr)));
-    lastLowCutHz = -1.0;
-    lastDampHz = -1.0;
     lastCompClock = -1;
     lastCompViir = -2.0;
 }
@@ -946,9 +920,7 @@ void PluginProcessor::clearReverbBuffersNow() noexcept
     dcX1R = dcY1R = 0.0;
     tankDcX1.fill(0.0);
     tankDcY1.fill(0.0);
-    std::fill(preDelayBufL.begin(), preDelayBufL.end(), 0.0);
-    std::fill(preDelayBufR.begin(), preDelayBufR.end(), 0.0);
-    preDelayPos = 0;
+    preDelay.reset();
     for (auto& a : diffL) a.reset();
     for (auto& a : diffR) a.reset();
     lowCutL.reset(); lowCutR.reset();
@@ -1043,7 +1015,7 @@ void PluginProcessor::resetDspState() noexcept
     clearManualHold.store(false, std::memory_order_relaxed);
 }
 
-void PluginProcessor::prepareToPlay(double sampleRate, int)
+void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     const double overallscale = (finiteValue(sampleRate) && sampleRate > 0.0) ? (sampleRate / 44100.0) : 1.0;
     currentSampleRate = 44100.0 * overallscale;
@@ -1061,8 +1033,21 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
     for (auto& pb : pitchBuf) ensureZeroed(pb, pitchLen);
 
     const size_t maxPd = std::max<size_t>(64, static_cast<size_t>(std::ceil(0.510 * currentSampleRate)));
-    ensureZeroed(preDelayBufL, maxPd);
-    ensureZeroed(preDelayBufR, maxPd);
+    const juce::dsp::ProcessSpec monoSpec { currentSampleRate, static_cast<juce::uint32>(std::max(1, samplesPerBlock)), 1 };
+    const juce::dsp::ProcessSpec stereoSpec { currentSampleRate, static_cast<juce::uint32>(std::max(1, samplesPerBlock)), 2 };
+    preDelay.setMaximumDelayInSamples(static_cast<int>(maxPd));
+    preDelay.prepare(stereoSpec);
+    for (auto* filter : { &aaFilter22L, &aaFilter22R, &aaFilter11L, &aaFilter11R, &lowCutL, &lowCutR, &dampL, &dampR })
+    {
+        filter->prepare(monoSpec);
+        filter->setResonance(0.7071067811865476);
+    }
+    for (auto* filter : { &lowCutL, &lowCutR })
+        filter->setType(juce::dsp::StateVariableTPTFilterType::highpass);
+    lowCutSmooth.reset(currentSampleRate, 0.025);
+    dampSmooth.reset(currentSampleRate, 0.025);
+    lowCutSmooth.setCurrentAndTargetValue(juce::jlimit(10.0, currentSampleRate * 0.44, static_cast<double>(pRevLowCut->get())));
+    dampSmooth.setCurrentAndTargetValue(juce::jlimit(10.0, currentSampleRate * 0.44, static_cast<double>(pRevDamping->get())));
 
     // Compact prime diffuser lengths (~8 ms total at 44.1 kHz) so diffusion smears
     // cleanly without adding sluggish slapback latency.
@@ -1074,6 +1059,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int)
         diffR[i].allocate(static_cast<size_t>(std::llround(kDiffBaseR[i] * overallscale)));
     }
 
+    lowCutL.setCutoffFrequency(lowCutSmooth.getCurrentValue()); lowCutR.setCutoffFrequency(lowCutSmooth.getCurrentValue());
+    dampL.setCutoffFrequency(dampSmooth.getCurrentValue()); dampR.setCutoffFrequency(dampSmooth.getCurrentValue());
     updateSampleRateCoeffs();
     resetDspState();
 }
@@ -1632,18 +1619,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     const bool lowCutOn = lowCutHz > 20.5;
     const bool dampOn = dampingHz < 19950.0;
-    if (lowCutOn && lowCutHz != lastLowCutHz)
-    {
-        lowCutL.setHighPass(lowCutHz, sr);
-        lowCutR.setHighPass(lowCutHz, sr);
-        lastLowCutHz = lowCutHz;
-    }
-    if (dampOn && dampingHz != lastDampHz)
-    {
-        dampL.setLowPass(dampingHz, sr);
-        dampR.setLowPass(dampingHz, sr);
-        lastDampHz = dampingHz;
-    }
+    lowCutSmooth.setTargetValue(juce::jlimit(10.0, sr * 0.44, lowCutHz));
+    dampSmooth.setTargetValue(juce::jlimit(10.0, sr * 0.44, dampingHz));
 
     constexpr double kInv32k = 1.0 / 32768.0;
     const auto& reqPr = psxspu::kReverbPresets[static_cast<size_t>(reqPreset)];
@@ -1833,6 +1810,16 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
     for (int n = 0; n < numSamples; ++n)
     {
+        if (lowCutSmooth.isSmoothing())
+        {
+            const auto frequency = lowCutSmooth.getNextValue();
+            lowCutL.setCutoffFrequency(frequency); lowCutR.setCutoffFrequency(frequency);
+        }
+        if (dampSmooth.isSmoothing())
+        {
+            const auto frequency = dampSmooth.getNextValue();
+            dampL.setCutoffFrequency(frequency); dampR.setCutoffFrequency(frequency);
+        }
         if (clearState == 1)
         {
             clearPhase += fadeDownStep;
@@ -2245,23 +2232,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         double revFeedL = wetL + noiseRev;
         double revFeedR = wetR + noiseRev;
 
-        if (!preDelayBufL.empty())
-        {
-            const size_t pdLen = preDelayBufL.size();
-            preDelayBufL[preDelayPos] = revFeedL;
-            preDelayBufR[preDelayPos] = revFeedR;
-            if (smPreDelayMs > 0.01)
-            {
-                const double dSamp = juce::jlimit(0.0, static_cast<double>(pdLen - 2), smPreDelayMs * 0.001 * sr);
-                const size_t i0 = static_cast<size_t>(dSamp);
-                const double frac = dSamp - static_cast<double>(i0);
-                const size_t r0 = (preDelayPos + pdLen - i0) % pdLen;
-                const size_t r1 = (r0 + pdLen - 1) % pdLen;
-                revFeedL = preDelayBufL[r0] + (preDelayBufL[r1] - preDelayBufL[r0]) * frac;
-                revFeedR = preDelayBufR[r0] + (preDelayBufR[r1] - preDelayBufR[r0]) * frac;
-            }
-            if (++preDelayPos >= pdLen) preDelayPos = 0;
-        }
+        preDelay.pushSample(0, revFeedL);
+        preDelay.pushSample(1, revFeedR);
+        const double delaySamples = smPreDelayMs > 0.01 ? smPreDelayMs * 0.001 * sr : 0.0;
+        revFeedL = preDelay.popSample(0, delaySamples);
+        revFeedR = preDelay.popSample(1, delaySamples);
 
         const double tankFade = clearGain * modeGain;
         revFeedL *= tankFade;
@@ -2281,8 +2256,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
         else
         {
             // 2-pole Butterworth anti-aliasing filter before downsampling to 22.05 / 11.025 kHz
-            const double aaL = (clockMode == 0) ? aaFilter22L.process(revFeedL) : aaFilter11L.process(revFeedL);
-            const double aaR = (clockMode == 0) ? aaFilter22R.process(revFeedR) : aaFilter11R.process(revFeedR);
+            const double aaL = (clockMode == 0) ? processFilter(aaFilter22L, revFeedL) : processFilter(aaFilter11L, revFeedL);
+            const double aaR = (clockMode == 0) ? processFilter(aaFilter22R, revFeedR) : processFilter(aaFilter11R, revFeedR);
             revPhase += revInc;
             while (revPhase >= 1.0)
             {
@@ -2333,13 +2308,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer)
 
         if (smLowCutBlend > 1e-4)
         {
-            wetL += (lowCutL.process(wetL) - wetL) * smLowCutBlend;
-            wetR += (lowCutR.process(wetR) - wetR) * smLowCutBlend;
+            wetL += (processFilter(lowCutL, wetL) - wetL) * smLowCutBlend;
+            wetR += (processFilter(lowCutR, wetR) - wetR) * smLowCutBlend;
         }
         if (smDampBlend > 1e-4)
         {
-            wetL += (dampL.process(wetL) - wetL) * smDampBlend;
-            wetR += (dampR.process(wetR) - wetR) * smDampBlend;
+            wetL += (processFilter(dampL, wetL) - wetL) * smDampBlend;
+            wetR += (processFilter(dampR, wetR) - wetR) * smDampBlend;
         }
         if (std::abs(smWidth - 1.0) > 1e-4)
         {
@@ -2475,6 +2450,7 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
 void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    if (data == nullptr || sizeInBytes <= 0) return;
     const auto xml = getXmlFromBinary(data, sizeInBytes);
     if (!xml || !xml->hasTagName("psxverb")) return;
     for (auto* p : getParameters())

@@ -1,11 +1,82 @@
 #include "PluginProcessor.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+static void set(PluginProcessor& p, const char* id, float value)
+{
+    for (auto* param : p.getParameters())
+        if (auto* named = dynamic_cast<juce::AudioProcessorParameterWithID*>(param); named && named->paramID == id)
+        {
+            param->setValueNotifyingHost(value);
+            return;
+        }
+    std::fprintf(stderr, "Missing parameter %s\n", id);
+    std::abort();
+}
+
+template<typename T> static void block(PluginProcessor& p, int count, double& phase)
+{
+    juce::AudioBuffer<T> b(2, count);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < count; ++i)
+    {
+        b.setSample(0, i, static_cast<T>(0.5 * std::sin(phase)));
+        b.setSample(1, i, static_cast<T>(0.4 * std::cos(phase)));
+        phase += 0.071;
+    }
+    p.processBlock(b, midi);
+    for (int c = 0; c < 2; ++c)
+        for (int i = 0; i < count; ++i)
+            if (!std::isfinite(b.getSample(c, i)) || std::abs(b.getSample(c, i)) > 2.0)
+                std::abort();
+}
+
+static int testAutomation()
+{
+    PluginProcessor p;
+    if (p.getParameters().size() != 55) return 1;
+    p.setStateInformation(nullptr, 0);
+    double phase = 0;
+    for (double sr : { 22050.0, 44100.0, 96000.0 })
+    {
+        p.setRateAndBufferSizeDetails(sr, 256);
+        p.prepareToPlay(sr, 256);
+        for (int preset = 0; preset < 10; ++preset)
+        {
+            p.loadHardwarePreset(preset);
+            if (p.getActivePreset() != preset) return 2;
+            set(p, "rev_clock", static_cast<float>(preset % 3) * 0.5f);
+            set(p, "rev_bits", (preset & 1) ? 1.0f : 0.0f);
+            for (int i = 0; i < 20; ++i)
+            {
+                float x = (i & 1) ? 1.0f : 0.0f;
+                set(p, "adpcm_on", x);
+                set(p, "adpcm_clamp", x);
+                set(p, "rev_pre_delay", x);
+                set(p, "rev_freeze", (i % 4 < 2) ? 1.0f : 0.0f);
+                set(p, "rev_size", x);
+                set(p, "rev_lowcut", x);
+                set(p, "rev_damping", 1.0f - x);
+                set(p, "vWALL", x);
+                block<float>(p, 256, phase);
+                block<double>(p, 127, phase);
+            }
+        }
+        p.releaseResources();
+    }
+    std::puts("PSXVerb preset, freeze, ADPCM and automation tests passed");
+    return 0;
+}
+
+#include "PluginProcessor.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-int main()
+static int testRouting()
 {
     PluginProcessor proc;
     proc.setRateAndBufferSizeDetails(44100.0, 256);
@@ -85,4 +156,10 @@ int main()
         }
     std::printf("PSXVerb headless routing smoke test passed (clean dry, finite output, mono blend).\n");
     return 0;
+}
+
+int main()
+{
+    if (const int result = testRouting()) return result;
+    return testAutomation();
 }
