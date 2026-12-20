@@ -1,9 +1,9 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <cstdint>
-#include <vector>
 
 class PluginProcessor final : public juce::AudioProcessor
 {
@@ -163,21 +163,6 @@ private:
         void process(double& L, double& R, double sampleRate) noexcept;
     };
 
-    struct TptSvf
-    {
-        double ic1eq = 0.0;
-        double ic2eq = 0.0;
-
-        void reset() noexcept
-        {
-            ic1eq = 0.0;
-            ic2eq = 0.0;
-        }
-
-        void process(double v0, double g, double resNorm, double drive, double clipDrive,
-                     double& lpOut, double& bpOut, double& hpOut) noexcept;
-    };
-
     struct Voice
     {
         enum class EnvStage { idle, attack, decay, sustain, release };
@@ -196,8 +181,7 @@ private:
         double kfFreq = -1.0;
         double kfTrk = -1.0;
         double kfVal = 1.0;
-        double svfFC = -1.0;
-        double svfG = 0.0;
+        int filterMode = -1;
         double cutX = 0.0;
         double cutPowVal = 1.0;
         bool cutPowValid = false;
@@ -212,10 +196,10 @@ private:
         double envReleaseStart = 0.0;
         double envReleasePos = 0.0;
 
-        TptSvf svf1L;
-        TptSvf svf1R;
-        TptSvf svf2L;
-        TptSvf svf2R;
+        juce::dsp::StateVariableTPTFilter<double> filter1L;
+        juce::dsp::StateVariableTPTFilter<double> filter1R;
+        juce::dsp::StateVariableTPTFilter<double> filter2L;
+        juce::dsp::StateVariableTPTFilter<double> filter2R;
 
         void reset() noexcept
         {
@@ -232,16 +216,16 @@ private:
                 sp = kInitSuperPhases;
             kfFreq = -1.0;
             kfTrk = -1.0;
-            svfFC = -1.0;
+            filterMode = -1;
             cutPowValid = false;
             for (auto& d : oscDist)
                 d.reset();
             for (auto& d : oscDistR)
                 d.reset();
-            svf1L.reset();
-            svf1R.reset();
-            svf2L.reset();
-            svf2R.reset();
+            filter1L.reset();
+            filter1R.reset();
+            filter2L.reset();
+            filter2R.reset();
         }
     };
 
@@ -319,9 +303,8 @@ private:
     std::array<double, 2> nyMidState {};
     std::array<double, 2> nyHighState {};
     double limiterGrDb = 0.0;
-    std::vector<double> spreadBufM; // power-of-two, sized to the sample rate in resetSynthState
-    size_t spreadMask = 0;
-    size_t spreadWriteIdx = 0;
+    juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::Linear> spreadDelay;
+    bool dspPrepared = false;
 
     // SuperSaw stereo gain table + normalizer (depend on Spread alone)
     double superCachedSpread = -1.0;

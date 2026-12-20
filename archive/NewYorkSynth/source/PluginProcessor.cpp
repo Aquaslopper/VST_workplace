@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "BasePluginEditor.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <memory>
 
@@ -8,6 +9,12 @@ namespace
 {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 6.28318530717958647692;
+
+inline bool isFiniteSample(double value) noexcept
+{
+    constexpr uint64_t exponentMask = 0x7ff0000000000000ULL;
+    return (std::bit_cast<uint64_t>(value) & exponentMask) != exponentMask;
+}
 
 const juce::StringArray kWaveChoices { "Sine", "Tri", "Saw", "Pulse", "Super" };
 const juce::StringArray kDistChoices { "Tube", "Tape", "Mech", "Amp", "Fold", "FM", "Bit" };
@@ -473,36 +480,6 @@ void PluginProcessor::Pressure5Bus::process(double& L, double& R, double sampleR
     R = inR;
 }
 
-void PluginProcessor::TptSvf::process(double v0, double g, double resNorm, double drive, double clipDrive,
-                                      double& lpOut, double& bpOut, double& hpOut) noexcept
-{
-    const double k = std::max(0.03, 2.0 - 2.02 * std::clamp(resNorm, 0.0, 0.96));
-
-    // Flt Drive: gain into the filter. Clp Drive blends in soft clipping (0% = pure gain, 100% = clipped).
-    const double gain = 1.0 + drive * 3.5;
-    const double gained = v0 * gain;
-    const double clipped = (drive > 0.001)
-        ? (gained / (1.0 + 0.22 * drive * std::abs(gained)))
-        : gained;
-    const double drivenIn = gained + std::clamp(clipDrive, 0.0, 1.0) * (clipped - gained);
-
-    const double a1 = 1.0 / (1.0 + g * (g + k));
-    const double a2 = g * a1;
-    const double a3 = g * a2;
-
-    const double v3 = drivenIn - ic2eq;
-    const double v1 = a1 * ic1eq + a2 * v3;
-    const double v2 = ic2eq + a2 * ic1eq + a3 * v3;
-
-    // Standard TPT SVF state update (Cytomic/Simper linear trapezoidal SVF).
-    ic1eq = 2.0 * v1 - ic1eq;
-    ic2eq = 2.0 * v2 - ic2eq;
-
-    lpOut = v2;
-    bpOut = v1;
-    hpOut = drivenIn - k * v1 - v2;
-}
-
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties()
         .withOutput("Output", juce::AudioChannelSet::stereo(), true))
@@ -962,14 +939,8 @@ void PluginProcessor::resetSynthState()
     nyMidState.fill(0.0);
     nyHighState.fill(0.0);
     limiterGrDb = 0.0;
-    // Size the Haas delay line to the actual sample rate (power of two, just big
-    // enough for the 40 ms maximum): 64 KB fixed array -> 16 KB at 44.1/48 kHz.
-    size_t spreadLen = 64;
-    while (spreadLen < static_cast<size_t>(0.040 * currentSampleRate) + 4)
-        spreadLen <<= 1;
-    spreadBufM.assign(spreadLen, 0.0);
-    spreadMask = spreadLen - 1;
-    spreadWriteIdx = 0;
+    if (dspPrepared)
+        spreadDelay.reset();
     superCachedSpread = -1.0;
 
     for (int o = 0; o < numOscs; ++o)
@@ -1003,8 +974,20 @@ void PluginProcessor::resetSynthState()
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    juce::ignoreUnused(samplesPerBlock);
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+    const auto blockSize = static_cast<juce::uint32>(juce::jmax(1, samplesPerBlock));
+    const juce::dsp::ProcessSpec spec { currentSampleRate, blockSize, 1 };
+    for (auto& voice : voices)
+    {
+        voice.filter1L.prepare(spec);
+        voice.filter1R.prepare(spec);
+        voice.filter2L.prepare(spec);
+        voice.filter2R.prepare(spec);
+    }
+    spreadDelay.setMaximumDelayInSamples(static_cast<int>(std::ceil(0.040 * currentSampleRate)) + 2);
+    spreadDelay.prepare(spec);
+    dspPrepared = true;
+    nyPressure.prepare(currentSampleRate);
     resetSynthState();
 }
 
@@ -1294,8 +1277,6 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
     const double limRelCoef = std::exp(-1.0 / (0.080 * currentSampleRate));
     // LFO stop: glide-to-zero time constant (100 ms) once Rate is turned off
     const double lfoStopCoef = 1.0 - std::exp(-1.0 / (0.10 * currentSampleRate));
-    // Pressure5 vari-mu constant factors (once per block, not per sample)
-    nyPressure.prepare(currentSampleRate);
     // Limiter ceiling: hoisted while Gain Red isn't moving between blocks
     const bool gainRedStatic = (gainRedA == gainRedB);
     const double gainRedCeiling = gainRedStatic ? std::pow(10.0, -gainRedA / 20.0) : 0.0;
@@ -1575,38 +1556,42 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             const double modCutoff = cutoffBase * keyFactor * voice.cutPowVal;
             const double clampedCutoff = std::clamp(modCutoff, 20.0, 0.44 * currentSampleRate);
 
-            // One tan per voice, shared by both channels and both LP24 stages
-            if (voice.svfFC != clampedCutoff)
+            const double filterGain = 1.0 + fltDrive * 3.5;
+            const auto shapeFilterInput = [filterGain, fltDrive, fltClip](double input) noexcept
             {
-                voice.svfFC = clampedCutoff;
-                voice.svfG = std::tan(kPi * clampedCutoff / currentSampleRate);
+                const double gained = input * filterGain;
+                const double shaped = fltDrive > 0.001
+                    ? gained / (1.0 + 0.22 * fltDrive * std::abs(gained))
+                    : gained;
+                return gained + fltClip * (shaped - gained);
+            };
+            const double drivenL = shapeFilterInput(preFltL);
+            const double drivenR = shapeFilterInput(preFltR);
+            const auto filterType = fltMode == 2
+                ? juce::dsp::StateVariableTPTFilterType::bandpass
+                : (fltMode == 3 ? juce::dsp::StateVariableTPTFilterType::highpass
+                                : juce::dsp::StateVariableTPTFilterType::lowpass);
+            if (voice.filterMode != fltMode)
+            {
+                voice.filterMode = fltMode;
+                voice.filter1L.setType(filterType);
+                voice.filter1R.setType(filterType);
             }
-
-            double lp1L = 0.0, bp1L = 0.0, hp1L = 0.0;
-            double lp1R = 0.0, bp1R = 0.0, hp1R = 0.0;
-            voice.svf1L.process(preFltL, voice.svfG, reso, fltDrive, fltClip, lp1L, bp1L, hp1L);
-            voice.svf1R.process(preFltR, voice.svfG, reso, fltDrive, fltClip, lp1R, bp1R, hp1R);
-
-            double filteredL = lp1L;
-            double filteredR = lp1R;
-            if (fltMode == 0) // LP24: dual cascaded resonant stages
+            voice.filter1L.setCutoffFrequency(clampedCutoff);
+            voice.filter1R.setCutoffFrequency(clampedCutoff);
+            const double nativeResonance = std::max(0.1, reso);
+            voice.filter1L.setResonance(nativeResonance);
+            voice.filter1R.setResonance(nativeResonance);
+            double filteredL = voice.filter1L.processSample(0, drivenL);
+            double filteredR = voice.filter1R.processSample(0, drivenR);
+            if (fltMode == 0) // LP24: dual cascaded native TPT stages
             {
-                double lp2L = 0.0, bp2L = 0.0, hp2L = 0.0;
-                double lp2R = 0.0, bp2R = 0.0, hp2R = 0.0;
-                voice.svf2L.process(lp1L, voice.svfG, reso * 0.85, 0.0, 0.0, lp2L, bp2L, hp2L);
-                voice.svf2R.process(lp1R, voice.svfG, reso * 0.85, 0.0, 0.0, lp2R, bp2R, hp2R);
-                filteredL = lp2L;
-                filteredR = lp2R;
-            }
-            else if (fltMode == 2) // BP12
-            {
-                filteredL = bp1L;
-                filteredR = bp1R;
-            }
-            else if (fltMode == 3) // HP12
-            {
-                filteredL = hp1L;
-                filteredR = hp1R;
+                voice.filter2L.setCutoffFrequency(clampedCutoff);
+                voice.filter2R.setCutoffFrequency(clampedCutoff);
+                voice.filter2L.setResonance(std::max(0.1, nativeResonance * 0.85));
+                voice.filter2R.setResonance(std::max(0.1, nativeResonance * 0.85));
+                filteredL = voice.filter2L.processSample(0, filteredL);
+                filteredR = voice.filter2R.processSample(0, filteredR);
             }
 
             const double amp = voice.envLevel * (0.45 + 0.55 * voice.velocity);
@@ -1619,23 +1604,16 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         // (+L / -R), so the effect scales smoothly instead of jumping, mono content actually
         // widens, the image never pulls to the left, and the mono sum stays echo-free.
         const double midNow = 0.5 * (sumL + sumR);
-        spreadBufM[spreadWriteIdx] = midNow;
+        const double delaySamples = 0.040 * spread * spread * currentSampleRate;
+        spreadDelay.setDelay(delaySamples);
+        spreadDelay.pushSample(0, midNow);
+        const double midDelayed = spreadDelay.popSample(0);
         if (spread > 1.0e-5)
         {
-            const double sr = (currentSampleRate > 0.0) ? currentSampleRate : 44100.0;
-            const double delaySec = 0.040 * spread * spread;
-            const double delaySamples = std::clamp(delaySec * sr, 0.0, static_cast<double>(spreadMask));
-            const double readPos = static_cast<double>(spreadWriteIdx) - delaySamples;
-            const double wrapped = (readPos < 0.0) ? (readPos + static_cast<double>(spreadMask + 1)) : readPos;
-            const size_t idx0 = static_cast<size_t>(wrapped) & spreadMask;
-            const size_t idx1 = (idx0 + 1) & spreadMask;
-            const double frac = wrapped - std::floor(wrapped);
-            const double midDelayed = spreadBufM[idx0] + frac * (spreadBufM[idx1] - spreadBufM[idx0]);
             const double ghost = 0.5 * spread * (midNow - midDelayed);
             sumL += ghost;
             sumR -= ghost;
         }
-        spreadWriteIdx = (spreadWriteIdx + 1) & spreadMask;
 
         // Gentle Airwindows-style anti-denormal dither before bus compression
         if (std::abs(sumL) < 1.18e-23)
@@ -1688,8 +1666,8 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
             nyHighState.fill(0.0);
         }
 
-        double finalL = std::isfinite(outSampleL) ? outSampleL : 0.0;
-        double finalR = std::isfinite(outSampleR) ? outSampleR : 0.0;
+        double finalL = isFiniteSample(outSampleL) ? outSampleL : 0.0;
+        double finalR = isFiniteSample(outSampleR) ? outSampleR : 0.0;
 
         // THE ONLY LIMITER: Stereo-linked brickwall peak limiter at the end of the chain (before Vol).
         // At 0.0 dB (gainRed < 0.05), the limiter is completely OFF/bypassed so the synth can clip freely.
@@ -1717,6 +1695,10 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer, juce::
         // Output Gain (Vol) applied after the limiter so it always scales the final output level
         finalL *= masterVol;
         finalR *= masterVol;
+
+        // Required last-resort output safety guard; this is not a programme limiter.
+        finalL = std::clamp(finalL, -2.0, 2.0);
+        finalR = std::clamp(finalR, -2.0, 2.0);
 
         if (numOutChannels > 1)
         {
@@ -1790,6 +1772,9 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
 void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    if (data == nullptr || sizeInBytes <= 0)
+        return;
+
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState != nullptr && xmlState->hasTagName("newyorksynth"))
     {
@@ -1804,6 +1789,7 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
                 }
             }
         }
+        resetSynthState();
     }
 }
 
