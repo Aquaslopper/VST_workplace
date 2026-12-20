@@ -35,6 +35,8 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Assign a unique 4-character `PLUGIN_CODE` (at least one uppercase letter) and unique `PRODUCT_NAME` per plugin; never reuse codes across plugins.
 - Keep `AudioParameterFloat` string IDs, `JUCE_VST3_CAN_REPLACE_VST2=0`, and each plugin's XML root tag name stable once created so saved DAW projects remain compatible.
 - Use sample-rate-aware JUCE DSP preparation and smooth audible parameter changes with `juce::SmoothedValue` or the relevant JUCE processor. Add dither only when appropriate to the requested algorithm.
+- If a plugin already implements a custom <PluginName>Editor, preserve its custom UI layout and only refactor unsafe audio-thread interactions (such as replacing direct UI/MIDI locks with lock-free queues).
+
 
 ## 5. Headless Sanitizer Harness (tools/headless-test)
 - After any DSP or `processBlock()` change, build and run the manual ASan+UBSan harness. It is deliberately not part of CMake or CI, and a green run does NOT cover the GUI or VST3 validation — pluginval in CI still owns those.
