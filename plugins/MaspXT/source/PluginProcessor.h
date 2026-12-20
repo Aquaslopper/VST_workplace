@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -66,16 +67,6 @@ private:
         double processAD(double dt, double aSec, double dSec) noexcept;
     };
 
-    struct Svf2
-    {
-        double ic1 = 0.0;
-        double ic2 = 0.0;
-
-        void reset() noexcept { ic1 = ic2 = 0.0; }
-        void step(double x, double g, double k, bool analog,
-                  double& hp, double& bp, double& lp) noexcept;
-    };
-
     struct Layer
     {
         double p1 = 0.0, p2 = 0.0, p3 = 0.0;
@@ -83,9 +74,17 @@ private:
         double driftVal = 0.0, driftTarget = 0.0, driftCnt = 0.0;
         uint32_t noiseSeed = 0x9e3779b9u;
         uint32_t driftSeed = 0x85ebca6bu;
-        Svf2 svf1, svf2;
+        juce::dsp::StateVariableTPTFilter<double> svf1, svf2, svf3, svf4;
 
-        void clearFilters() noexcept { svf1.reset(); svf2.reset(); }
+        void prepareFilters(const juce::dsp::ProcessSpec& spec)
+        {
+            svf1.prepare(spec);
+            svf2.prepare(spec);
+            svf3.prepare(spec);
+            svf4.prepare(spec);
+            clearFilters();
+        }
+        void clearFilters() noexcept { svf1.reset(); svf2.reset(); svf3.reset(); svf4.reset(); }
         void reset() noexcept
         {
             p1 = p2 = p3 = 0.0;
@@ -226,21 +225,19 @@ private:
     double lfo1FreePhase = 0.0, lfo1FreeHold = 0.0;
     double lfo2FreePhase = 0.0, lfo2FreeHold = 0.0;
 
-    // Block-to-block smoothed continuous parameters.
-    bool smoothInit = false;
-    double smCutoff = 0.56, smReso = 0.28, smFltEnv = 0.58;
-    double smOscMix = 0.50, smOsc3Amt = 0.0, smPw = 0.0, smFm = 0.0;
-    double smTone = 0.50, smDriveAmt = 0.35, smVol = 0.72;
+    // Preconfigured, allocation-free parameter ramps.
+    juce::SmoothedValue<double> smoothCutoff, smoothResonance, smoothFilterEnv;
+    juce::SmoothedValue<double> smoothOscMix, smoothOsc3Amount, smoothPulseWidth, smoothFm;
+    juce::SmoothedValue<double> smoothTone, smoothDriveAmount, smoothOutputVolume;
 
-    // Distortion Tone filter state (per channel, active when Drive is enabled).
-    double toneLpL = 0.0, toneLpR = 0.0;
-    double toneTiltL = 0.0, toneTiltR = 0.0;
+    // Distortion Tone colour filters (per channel; prepared outside processing).
+    juce::dsp::StateVariableTPTFilter<double> toneFilterL, toneFilterR;
+    juce::dsp::StateVariableTPTFilter<double> toneTiltFilterL, toneTiltFilterR;
 
     // Fixed cyclic noise wavetable used when W.NOISE is off.
     std::array<double, noiseTableSize> noiseTable {};
 
     uint32_t globalSeed = 0x51a7e3b9u;
-    uint32_t fpdL = 1u, fpdR = 2u;
 
     std::array<Voice, maxVoices> voices {};
 

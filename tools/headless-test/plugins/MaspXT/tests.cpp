@@ -217,6 +217,8 @@ void testExactSpecBehaviors()
         hL1.setNorm("osc_mix", 0.0f); hL1.setNorm("osc_fm", 0.85f);
         hR0.setNorm("osc_mix", 1.0f); hR0.setNorm("osc_fm", 0.0f);
         hR1.setNorm("osc_mix", 1.0f); hR1.setNorm("osc_fm", 0.85f);
+        // Settle the 20 ms JUCE ramps before checking routing isolation.
+        for (auto* hp : { &hL0, &hL1, &hR0, &hR1 }) hp->runBlocks(4);
         std::vector<float> l0, l1, r0, r1;
         hL0.runBlocks(8, &on, &l0); hL1.runBlocks(8, &on, &l1);
         hR0.runBlocks(8, &on, &r0); hR1.runBlocks(8, &on, &r1);
@@ -240,6 +242,7 @@ void testExactSpecBehaviors()
         offB.setNorm("out_drive", 0.0f); offB.setNorm("out_tone", 1.0f);
         onA.setNorm("out_drive", 1.0f);  onA.setNorm("out_drive_amt", 0.7f); onA.setNorm("out_tone", 0.0f);
         onB.setNorm("out_drive", 1.0f);  onB.setNorm("out_drive_amt", 0.7f); onB.setNorm("out_tone", 1.0f);
+        for (auto* hp : { &offA, &offB, &onA, &onB }) hp->runBlocks(4);
         std::vector<float> a0, b0, a1, b1;
         offA.runBlocks(10, &on, &a0); offB.runBlocks(10, &on, &b0);
         onA.runBlocks(10, &on, &a1);  onB.runBlocks(10, &on, &b1);
@@ -293,6 +296,7 @@ void testExactSpecBehaviors()
         }
         t1.setNorm("opt_wnoise", 0.0f); t2.setNorm("opt_wnoise", 0.0f);
         w1.setNorm("opt_wnoise", 1.0f); w2.setNorm("opt_wnoise", 1.0f);
+        for (auto* hp : { &t1, &t2, &w1, &w2 }) hp->runBlocks(4);
         juce::MidiBuffer off; off.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
         std::vector<float> ta, tb, wa, wb;
         t1.runBlocks(6, &on, &ta);
@@ -410,7 +414,8 @@ void testFiltersModulationAndEdges()
             juce::MidiBuffer on;
             on.addEvent(juce::MidiMessage::noteOn(1, 52, 1.0f), 0);
             auto st = h.runBlocks(16, &on);
-            if (!st.finite || st.rms < 0.005 || st.peak >= 0.99)
+            // No legacy sub-0 dB ceiling: assert only the required +/-2 safety limit.
+            if (!st.finite || st.rms < 0.005 || st.peak > 2.0)
             {
                 fail("mod/drive matrix failed d1=" + std::to_string(d1) + " d2=" + std::to_string(d2));
                 return;

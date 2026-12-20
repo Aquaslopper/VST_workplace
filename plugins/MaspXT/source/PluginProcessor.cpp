@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include <juce_dsp/juce_dsp.h>
 #include "BasePluginEditor.h"
 #include <algorithm>
 #include <bit>
@@ -94,31 +95,6 @@ double lfoRateHzFromNorm(double norm) noexcept
 {
     const double v = juce::jlimit(0.0, 1.0, norm);
     return 0.05 * std::pow(560.0, v); // 0.05 Hz .. 28 Hz
-}
-
-double cmosSat(double x) noexcept
-{
-    return 1.65 * std::tanh(x / 1.65);
-}
-
-template <typename T>
-T ditherOut(double x, uint32_t& fpd) noexcept
-{
-    if (!finiteValue(x)) x = 0.0;
-    x = juce::jlimit(-1.5, 1.5, x);
-    const uint32_t r = xorshift32(fpd);
-    if constexpr (std::is_same_v<T, float>)
-    {
-        if (std::abs(x) < 1.18e-23) x = static_cast<double>(r) * 1.18e-17;
-        double d = static_cast<double>(r) / 4294967296.0 - 0.5;
-        return static_cast<float>(x + d * 1.1920928955078125e-7);
-    }
-    else
-    {
-        if (std::abs(x) < 1.18e-38) x = static_cast<double>(r) * 1.18e-30;
-        double d = static_cast<double>(r) / 4294967296.0 - 0.5;
-        return x + d * 2.220446049250313e-16;
-    }
 }
 
 float envPlayheadPos(const double aNorm, const double dNorm, const double rNorm,
@@ -314,36 +290,6 @@ double PluginProcessor::Env::processAD(double dt, double aSec, double dSec) noex
     return 0.0;
 }
 
-void PluginProcessor::Svf2::step(double x, double g, double k, bool analog,
-                                 double& hp, double& bp, double& lp) noexcept
-{
-    const double a1 = 1.0 / (1.0 + g * (g + k));
-    const double a2 = g * a1;
-    const double a3 = g * a2;
-    const double v3 = x - ic2;
-    const double v1 = a1 * ic1 + a2 * v3;
-    const double v2 = ic2 + a2 * ic1 + a3 * v3;
-
-    double next1 = 2.0 * v1 - ic1;
-    double next2 = 2.0 * v2 - ic2;
-    if (analog)
-    {
-        next1 = cmosSat(next1);
-        next2 = 2.2 * std::tanh(next2 / 2.2);
-    }
-    else
-    {
-        next1 = juce::jlimit(-6.0, 6.0, next1);
-        next2 = juce::jlimit(-6.0, 6.0, next2);
-    }
-    ic1 = finiteValue(next1) ? next1 : 0.0;
-    ic2 = finiteValue(next2) ? next2 : 0.0;
-
-    lp = finiteValue(v2) ? v2 : 0.0;
-    bp = finiteValue(v1) ? v1 : 0.0;
-    hp = finiteValue(x - k * v1 - v2) ? (x - k * v1 - v2) : 0.0;
-}
-
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true))
 {
@@ -444,9 +390,25 @@ PluginProcessor::PluginProcessor()
     reset();
 }
 
-void PluginProcessor::prepareToPlay(double sampleRate, int)
+void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = (sampleRate > 0.0 && finiteValue(sampleRate)) ? sampleRate : 44100.0;
+    const juce::dsp::ProcessSpec spec { currentSampleRate,
+                                       static_cast<juce::uint32>(juce::jmax(1, samplesPerBlock)), 1 };
+    for (auto& voice : voices)
+        for (auto& layer : voice.layers)
+            layer.prepareFilters(spec);
+
+    for (auto* filter : { &toneFilterL, &toneFilterR, &toneTiltFilterL, &toneTiltFilterR })
+    {
+        filter->prepare(spec);
+        filter->setType(juce::dsp::StateVariableTPTFilterType::lowpass);
+        filter->setResonance(0.7071067811865476);
+        filter->reset();
+    }
+    const auto safeToneCutoff = juce::jmin(1400.0, 0.45 * currentSampleRate);
+    toneTiltFilterL.setCutoffFrequency(safeToneCutoff);
+    toneTiltFilterR.setCutoffFrequency(safeToneCutoff);
     reset();
 }
 
@@ -457,11 +419,25 @@ void PluginProcessor::reset()
     noteCounter = 0;
     lfo1FreePhase = lfo1FreeHold = 0.0;
     lfo2FreePhase = lfo2FreeHold = 0.0;
-    smoothInit = false;
-    toneLpL = toneLpR = 0.0;
-    toneTiltL = toneTiltR = 0.0;
-    fpdL = 1u;
-    fpdR = 2u;
+    const auto resetSmoother = [this](juce::SmoothedValue<double>& smoother, double value)
+    {
+        smoother.reset(currentSampleRate, 0.02);
+        smoother.setCurrentAndTargetValue(value);
+    };
+    resetSmoother(smoothCutoff, pFltCutoff->get());
+    resetSmoother(smoothResonance, pFltReso->get());
+    resetSmoother(smoothFilterEnv, pFltEnv->get());
+    resetSmoother(smoothOscMix, pOscMix->get());
+    resetSmoother(smoothOsc3Amount, pOsc3Amt->get());
+    resetSmoother(smoothPulseWidth, pOscPw->get());
+    resetSmoother(smoothFm, pOscFm->get());
+    resetSmoother(smoothTone, pOutTone->get());
+    resetSmoother(smoothDriveAmount, pOutDriveAmt->get());
+    resetSmoother(smoothOutputVolume, pOutVol->get());
+    toneFilterL.reset();
+    toneFilterR.reset();
+    toneTiltFilterL.reset();
+    toneTiltFilterR.reset();
     uiPeakHold = 0;
     ampPlayhead.store(-1.0f, std::memory_order_relaxed);
     fltPlayhead.store(-1.0f, std::memory_order_relaxed);
@@ -685,6 +661,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
 {
     juce::ScopedNoDenormals noDenormals;
 
+    auto* outputBus = getBus(false, 0);
+    if (outputBus == nullptr || !outputBus->isEnabled())
+    {
+        buffer.clear();
+        return;
+    }
+
     const int numCh = buffer.getNumChannels();
     const int samples = buffer.getNumSamples();
     if (numCh <= 0 || samples <= 0 || currentSampleRate <= 0.0)
@@ -698,9 +681,24 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
 
     const double sr = currentSampleRate;
     const double dt = 1.0 / sr;
-    const double invN = 1.0 / static_cast<double>(samples);
-
     const int fMode = pFltMode->getIndex();
+    using FilterType = juce::dsp::StateVariableTPTFilterType;
+    const auto firstFilterType = (fMode == 1) ? FilterType::bandpass
+                                  : (fMode == 2) ? FilterType::highpass
+                                                 : FilterType::lowpass;
+    const auto secondFilterType = (fMode == 1) ? FilterType::bandpass
+                                   : (fMode == 2 || fMode == 5) ? FilterType::highpass
+                                                                : FilterType::lowpass;
+    const auto thirdFilterType = fMode == 4 ? FilterType::highpass : FilterType::lowpass;
+    const auto fourthFilterType = fMode == 5 ? FilterType::highpass : FilterType::lowpass;
+    for (auto& voice : voices)
+        for (auto& layer : voice.layers)
+        {
+            layer.svf1.setType(firstFilterType);
+            layer.svf2.setType(secondFilterType);
+            layer.svf3.setType(thirdFilterType);
+            layer.svf4.setType(fourthFilterType);
+        }
     const double tCut = static_cast<double>(pFltCutoff->get());
     const double tReso = static_cast<double>(pFltReso->get());
     const double tFltEnv = static_cast<double>(pFltEnv->get());
@@ -772,33 +770,19 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
     const bool analogOn = pOptAnalog->get();
     const bool whiteNoise = pOptWNoise->get();
 
-    if (!smoothInit)
-    {
-        smCutoff = tCut; smReso = tReso; smFltEnv = tFltEnv;
-        smOscMix = tMix; smOsc3Amt = tO3Amt; smPw = tPw; smFm = tFm;
-        smTone = tTone; smDriveAmt = tDrvAmt; smVol = tVol;
-        smoothInit = true;
-    }
-    const double dCut = (tCut - smCutoff) * invN;
-    const double dRes = (tReso - smReso) * invN;
-    const double dFEn = (tFltEnv - smFltEnv) * invN;
-    const double dMix = (tMix - smOscMix) * invN;
-    const double dO3  = (tO3Amt - smOsc3Amt) * invN;
-    const double dPw  = (tPw - smPw) * invN;
-    const double dFm  = (tFm - smFm) * invN;
-    const double dTon = (tTone - smTone) * invN;
-    const double dDrv = (tDrvAmt - smDriveAmt) * invN;
-    const double dVol = (tVol - smVol) * invN;
+    smoothCutoff.setTargetValue(tCut);
+    smoothResonance.setTargetValue(tReso);
+    smoothFilterEnv.setTargetValue(tFltEnv);
+    smoothOscMix.setTargetValue(tMix);
+    smoothOsc3Amount.setTargetValue(tO3Amt);
+    smoothPulseWidth.setTargetValue(tPw);
+    smoothFm.setTargetValue(tFm);
+    smoothTone.setTargetValue(tTone);
+    smoothDriveAmount.setTargetValue(tDrvAmt);
+    smoothOutputVolume.setTargetValue(tVol);
 
-    const double tiltCoef = 1.0 - std::exp(-kTwoPi * std::min(1400.0, 0.35 * sr) / sr);
     const double bendSemi = pitchBendSemis;
     const double baseVoiceNorm = dualOn ? 0.15 : 0.20;
-
-    if (!driveOn)
-    {
-        toneLpL = toneLpR = 0.0;
-        toneTiltL = toneTiltR = 0.0;
-    }
 
     auto midiIt = midi.cbegin();
     const auto midiEnd = midi.cend();
@@ -812,9 +796,16 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
             ++midiIt;
         }
 
-        smCutoff += dCut; smReso += dRes; smFltEnv += dFEn;
-        smOscMix += dMix; smOsc3Amt += dO3; smPw += dPw; smFm += dFm;
-        smTone += dTon; smDriveAmt += dDrv; smVol += dVol;
+        const double smCutoff = smoothCutoff.getNextValue();
+        const double smReso = smoothResonance.getNextValue();
+        const double smFltEnv = smoothFilterEnv.getNextValue();
+        const double smOscMix = smoothOscMix.getNextValue();
+        const double smOsc3Amt = smoothOsc3Amount.getNextValue();
+        const double smPw = smoothPulseWidth.getNextValue();
+        const double smFm = smoothFm.getNextValue();
+        const double smTone = smoothTone.getNextValue();
+        const double smDriveAmt = smoothDriveAmount.getNextValue();
+        const double smVol = smoothOutputVolume.getNextValue();
 
         lfo1FreePhase += lfo1RateHz * dt;
         if (lfo1FreePhase >= 1.0)
@@ -830,11 +821,10 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
         }
 
         const double baseCutHz = cutoffHzFromNorm(smCutoff);
-        const double resK = juce::jlimit(0.07, 1.9, 1.85 - 1.78 * smReso);
+        const double filterResonance = 1.0 - 0.30 * juce::jlimit(0.0, 1.0, smReso);
         // PW max left (0.0) = default 50% square; turning right shortens one side (0.50 -> 0.06).
         const double basePw = 0.50 - smPw * 0.44;
-        const double toneLpHz = 450.0 * std::pow(26.0, juce::jlimit(0.0, 1.0, smTone)); // 450 Hz .. 11.7 kHz
-        const double toneLpCoef = 1.0 - std::exp(-kTwoPi * std::min(toneLpHz, 0.42 * sr) / sr);
+        const double toneLpHz = juce::jmin(450.0 * std::pow(26.0, juce::jlimit(0.0, 1.0, smTone)), 0.45 * sr);
 
         double sumL = 0.0, sumR = 0.0;
 
@@ -944,64 +934,73 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
                 double sig = ringOn ? (o1 * o2) : (o1 * mixG1 + o2 * mixG2);
                 sig += o3;
 
-                const double fc = juce::jlimit(25.0, 0.44 * sr, baseCutHz * std::pow(2.0, envOct) * cutScale);
-                const double g1 = std::tan(kPi * fc * dt);
-                double hp = 0.0, bp = 0.0, lp = 0.0;
+                const double maxCutoff = 0.45 * sr;
+                const double fc = juce::jlimit(juce::jmin(25.0, maxCutoff), maxCutoff,
+                                               baseCutHz * std::pow(2.0, envOct) * cutScale);
+                layer.svf1.setCutoffFrequency(fc);
+                layer.svf1.setResonance(filterResonance);
+                if (fMode != 0)
+                {
+                    layer.svf2.setCutoffFrequency(fc);
+                    layer.svf2.setResonance(filterResonance);
+                }
+                if (fMode == 4)
+                {
+                    const double notchFc = juce::jmin(maxCutoff, fc * 1.38);
+                    layer.svf2.setCutoffFrequency(notchFc);
+                    layer.svf3.setCutoffFrequency(notchFc);
+                    layer.svf3.setResonance(filterResonance);
+                }
+                else if (fMode == 5)
+                {
+                    const double notchFc = juce::jmin(maxCutoff, fc * 1.65);
+                    layer.svf3.setCutoffFrequency(notchFc);
+                    layer.svf3.setResonance(filterResonance);
+                    layer.svf4.setCutoffFrequency(notchFc);
+                    layer.svf4.setResonance(filterResonance);
+                }
 
                 double fltOut = 0.0;
                 switch (fMode)
                 {
-                    case 0: // LP: 12 dB Lowpass
-                        layer.svf1.step(sig, g1, resK, analogOn, hp, bp, lp);
-                        fltOut = lp;
+                    case 0: // LP: 12 dB low-pass
+                        fltOut = layer.svf1.processSample(0, sig);
                         break;
-                    case 1: // BP: 24 dB Bandpass
+                    case 1: // BP: 24 dB band-pass
                     {
-                        const double kBp = std::max(0.22, resK * 1.15);
-                        const double bpGain = 0.90 + 0.50 * kBp;
-                        layer.svf1.step(sig, g1, kBp, analogOn, hp, bp, lp);
-                        double hp2 = 0.0, bp2 = 0.0, lp2 = 0.0;
-                        layer.svf2.step(bp * bpGain, g1, kBp, analogOn, hp2, bp2, lp2);
-                        fltOut = bp2 * bpGain;
+                        const double bpGain = 0.90 + 0.50 * filterResonance;
+                        const double first = layer.svf1.processSample(0, sig);
+                        fltOut = layer.svf2.processSample(0, first * bpGain) * bpGain;
                         break;
                     }
-                    case 2: // HP: 24 dB Highpass
+                    case 2: // HP: 24 dB high-pass
                     {
-                        layer.svf1.step(sig, g1, resK, analogOn, hp, bp, lp);
-                        double hp2 = 0.0, bp2 = 0.0, lp2 = 0.0;
-                        layer.svf2.step(hp, g1, std::max(0.28, resK * 0.9), analogOn, hp2, bp2, lp2);
-                        fltOut = hp2;
+                        const double first = layer.svf1.processSample(0, sig);
+                        fltOut = layer.svf2.processSample(0, first);
                         break;
                     }
-                    case 3: // LP FAT: 24 dB Lowpass
+                    case 3: // LP FAT: explicit filter-mode saturation followed by low-pass
                     {
-                        layer.svf1.step(sig, g1, resK, analogOn, hp, bp, lp);
-                        double hp2 = 0.0, bp2 = 0.0, lp2 = 0.0;
+                        const double first = layer.svf1.processSample(0, sig);
                         const double drv = 1.0 + (analogOn ? 0.35 : 0.15) + smReso * 0.35;
-                        layer.svf2.step(std::tanh(lp * drv) / std::tanh(drv), g1, std::max(0.28, resK * 0.9), analogOn, hp2, bp2, lp2);
-                        fltOut = lp2;
+                        fltOut = layer.svf2.processSample(0, std::tanh(first * drv) / std::tanh(drv));
                         break;
                     }
-                    case 4: // LP+NT: 12 dB Lowpass + Notch Cascade
+                    case 4: // LP + notch built as parallel native low/high-pass SVFs
                     {
-                        layer.svf1.step(sig, g1, resK, analogOn, hp, bp, lp);
-                        const double fc2 = juce::jlimit(25.0, 0.44 * sr, fc * 1.38);
-                        const double g2 = std::tan(kPi * fc2 * dt);
-                        double hp2 = 0.0, bp2 = 0.0, lp2 = 0.0;
-                        layer.svf2.step(lp, g2, std::max(0.22, resK * 0.7), analogOn, hp2, bp2, lp2);
-                        fltOut = hp2 + lp2;
+                        const double low = layer.svf1.processSample(0, sig);
+                        const double notchInput = low;
+                        fltOut = layer.svf2.processSample(0, notchInput)
+                               + layer.svf3.processSample(0, notchInput);
                         break;
                     }
-                    case 5: // DBL.NT: Double Notch
+                    case 5: // Double notch: two cascaded low/high-pass pairs
                     default:
                     {
-                        layer.svf1.step(sig, g1, resK, analogOn, hp, bp, lp);
-                        const double n1 = hp + lp;
-                        const double fc2 = juce::jlimit(25.0, 0.44 * sr, fc * 1.65);
-                        const double g2 = std::tan(kPi * fc2 * dt);
-                        double hp2 = 0.0, bp2 = 0.0, lp2 = 0.0;
-                        layer.svf2.step(n1, g2, std::max(0.22, resK * 0.75), analogOn, hp2, bp2, lp2);
-                        fltOut = hp2 + lp2;
+                        const double firstNotch = layer.svf1.processSample(0, sig)
+                                                + layer.svf2.processSample(0, sig);
+                        fltOut = layer.svf3.processSample(0, firstNotch)
+                               + layer.svf4.processSample(0, firstNotch);
                         break;
                     }
                 }
@@ -1031,24 +1030,27 @@ void PluginProcessor::render(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& mid
             yL = std::tanh((yL + 0.06 * smDriveAmt * yL * yL) * drv) * norm;
             yR = std::tanh((yR + 0.06 * smDriveAmt * yR * yR) * drv) * norm;
 
-            toneLpL += toneLpCoef * (yL - toneLpL);
-            toneLpR += toneLpCoef * (yR - toneLpR);
-            toneTiltL += tiltCoef * (toneLpL - toneTiltL);
-            toneTiltR += tiltCoef * (toneLpR - toneTiltR);
+            toneFilterL.setCutoffFrequency(toneLpHz);
+            toneFilterR.setCutoffFrequency(toneLpHz);
+            const double lowL = toneFilterL.processSample(0, yL);
+            const double lowR = toneFilterR.processSample(0, yR);
+            const double tiltL = toneTiltFilterL.processSample(0, lowL);
+            const double tiltR = toneTiltFilterR.processSample(0, lowR);
             const double bright = std::max(0.0, (smTone - 0.5) * 1.4);
-            yL = toneLpL + bright * (toneLpL - toneTiltL);
-            yR = toneLpR + bright * (toneLpR - toneTiltR);
+            yL = lowL + bright * (lowL - tiltL);
+            yR = lowR + bright * (lowR - tiltR);
         }
 
-        // Master Volume + soft protective ceiling (asymptote ~0.93).
+        // The output-volume parameter is the only normal master gain stage.
         const double gain = smVol * smVol * 1.45;
         yL *= gain;
         yR *= gain;
-        yL /= std::sqrt(1.0 + yL * yL * 1.15);
-        yR /= std::sqrt(1.0 + yR * yR * 1.15);
 
-        const T sL = ditherOut<T>(yL, fpdL);
-        const T sR = ditherOut<T>(yR, fpdR);
+        // Required §7 fault-containment guard: retain DAW headroom to +6 dBFS.
+        if (!finiteValue(yL)) yL = 0.0;
+        if (!finiteValue(yR)) yR = 0.0;
+        const T sL = static_cast<T>(juce::jlimit(-2.0, 2.0, yL));
+        const T sR = static_cast<T>(juce::jlimit(-2.0, 2.0, yR));
         outL[n] = sL;
         if (outR) outR[n] = sR;
 
@@ -1097,6 +1099,8 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
 void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    if (data == nullptr || sizeInBytes <= 0)
+        return;
     const auto xml = getXmlFromBinary(data, sizeInBytes);
     if (!xml || !xml->hasTagName("maspxt")) return;
     for (auto* p : getParameters())
@@ -1106,6 +1110,7 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
         const double val = xml->getDoubleAttribute(pid->paramID);
         if (finiteValue(val)) p->setValueNotifyingHost(static_cast<float>(juce::jlimit(0.0, 1.0, val)));
     }
+    reset();
 }
 
 class PluginProcessor::Editor final : public BasePluginEditor
