@@ -1,3 +1,6 @@
+// XENOKOI's Synergy is the DRY signal and the Dysergie is the WET signal
+// The Bass Boost is on purpose +20dB, it is seen as an effect of destruction.
+// The idea for this effect plugin comes from the game Xenokoi (see reference).
 #include "PluginProcessor.h"
 #include "BasePluginEditor.h"
 #include <bit>
