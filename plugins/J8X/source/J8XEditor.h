@@ -6,13 +6,13 @@
 
 class PluginProcessor;
 
-// Jupiter-8 hardware layout on top of the shared BasePluginEditor panel.
+// J8X layout on top of the shared BasePluginEditor panel.
 // Controls are created once in the constructor; BasePluginEditor owns the
 // parameter bindings, the header and the preset bar.
-class Jupiter8Editor final : public BasePluginEditor
+class J8XEditor final : public BasePluginEditor
 {
 public:
-    explicit Jupiter8Editor(juce::AudioProcessor& processor);
+    explicit J8XEditor(juce::AudioProcessor& processor);
 
     void paint(juce::Graphics& g) override;
 
@@ -34,5 +34,5 @@ private:
     std::unique_ptr<juce::Component> keyboardInput;
     std::unique_ptr<juce::Component> vcoModSelector;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Jupiter8Editor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(J8XEditor)
 };

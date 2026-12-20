@@ -1,6 +1,6 @@
 #include "PluginProcessor.h"
 #include "BasePluginEditor.h"
-#include "Jupiter8Editor.h"
+#include "J8XEditor.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -301,7 +301,7 @@ PluginProcessor::PluginProcessor()
     gMaster->addChild(std::move(gModLfo));
     addParameterGroup(std::move(gMaster));
 
-    // Roland JUPITER-8 Plug-Out EFFECT / DELAY / REVERB panel controls.
+    // EFFECT / DELAY / REVERB panel controls.
     // Defaults are bypass/silent to preserve the previous patch balance.
     auto gEffects = std::make_unique<Group>("effects", "Effect / Delay / Reverb", "|");
     addC(*gEffects, effectType, "effect_type", "Effect Type",
@@ -757,8 +757,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         ? 1.0 : (1.0 - std::exp(-1.0 / (portaTimeValue * currentSampleRate)));
     const double modRiseCoef = modRiseValue < 0.001
         ? 1.0 : (1.0 - std::exp(-1.0 / (modRiseValue * currentSampleRate)));
-    const double bendMul = std::pow(2.0, pitchBend * bendPitchValue / 12.0);
-    const double bendFiltMul = std::pow(2.0, pitchBend * bendFilterOct);
+    double bendMul = std::pow(2.0, pitchBend * bendPitchValue / 12.0);
+    double bendFiltMul = std::pow(2.0, pitchBend * bendFilterOct);
 
     double choRate = 0.0, choDepth = 0.0, choMix = 0.0;
     if (chorusMode == 1) { choRate = 0.8; choDepth = 0.0005; choMix = 0.4; }
@@ -842,7 +842,13 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
     {
         while (midiIt != midiEnd && (*midiIt).samplePosition <= n)
         {
-            handleMidi((*midiIt).getMessage());
+            const auto message = (*midiIt).getMessage();
+            handleMidi(message);
+            if (message.isPitchWheel())
+            {
+                bendMul = std::pow(2.0, pitchBend * bendPitchValue / 12.0);
+                bendFiltMul = std::pow(2.0, pitchBend * bendFilterOct);
+            }
             ++midiIt;
         }
 
@@ -965,6 +971,8 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             const double e1 = env1Inv ? -e1raw : e1raw;
             const double vcoPitchSemis = (lfoVal * vcoLfoDepth + e1 * vcoEnvDepth) * 12.0;
             const double vcoPitchMul = std::pow(2.0, vcoPitchSemis / 12.0);
+            const bool mod1 = (modSw == 0 || modSw == 1);
+            const bool mod2 = (modSw == 2 || modSw == 1);
             const double baseFreq = juce::jlimit(12.0, 0.42 * currentSampleRate,
                                                  v.freqHz * tuneMul * bendMul * modPitchMul);
 
@@ -979,7 +987,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
 
             // VCO-1 (Cross Mod uses previous VCO-2 sample to allow Sync ordering)
             const double f1 = juce::jlimit(12.0, 0.44 * currentSampleRate,
-                                           baseFreq * r1m * vcoPitchMul * (1.0 + cross * v.prevVco2 * 0.7));
+                                           baseFreq * r1m * (mod1 ? vcoPitchMul : 1.0) * (1.0 + cross * v.prevVco2 * 0.7));
             const double step1 = f1 * dt;
             const bool wrapped1 = (v.phase1 + step1) >= 1.0;
             v.phase1 = wrap01(v.phase1 + step1);
@@ -991,7 +999,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
                 f2 = juce::jlimit(0.05, 40.0, 1.0 * std::pow(2.0, subSt / 12.0) * fineMul);
             else
                 f2 = juce::jlimit(12.0, 0.44 * currentSampleRate,
-                                  baseFreq * r2m * fineMul * vcoPitchMul);
+                                  baseFreq * r2m * fineMul * (mod2 ? vcoPitchMul : 1.0));
             if (syncOn && wrapped1 && !lowFreq)
                 v.phase2 = 0.0;
             const double step2 = f2 * dt;
@@ -1003,11 +1011,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
                 osc2 = evalOsc(w2, v.phase2, step2, pulseWidth, v.noiseSeed);
             v.prevVco2 = osc2;
 
-            const bool mod1 = (modSw == 0 || modSw == 1);
-            const bool mod2 = (modSw == 2 || modSw == 1);
-            double sig = (mod1 ? osc1 * lvl1 : 0.0) + (mod2 ? osc2 * lvl2 : 0.0);
-            if (!mod1 && !mod2) sig = osc1 * lvl1 + osc2 * lvl2;
-            sig *= 0.5;
+            const double sig = (osc1 * lvl1 + osc2 * lvl2) * 0.5;
 
             // HPF (1-pole, non-resonant)
             const double hpfFc = juce::jlimit(20.0, 0.44 * currentSampleRate, smHpf);
@@ -1025,14 +1029,17 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
                                            * bendFiltMul * modFiltMul);
             const double g = std::tan(kPi * fc / currentSampleRate);
             const double G = g / (1.0 + g);
-            const double k = juce::jlimit(0.0, 3.95, (smReso - 0.5) * 0.34);
+            // Use the selected pole's feedback state. Keep the feedback below
+            // self-oscillation and compensate resonance gain in the filter,
+            // rather than relying on the final emergency output clamp.
+            const double resonance = juce::jlimit(0.0, 1.0, (smReso - 0.5) / 11.5);
+            const double k = resonance * (fourPole ? 2.5 : 1.4);
             const double G2 = G * G, G3 = G2 * G, G4 = G3 * G;
-            const double S = G3 * v.ladS1 + G2 * v.ladS2 + G * v.ladS3 + v.ladS4;
-            // Resonant ladder feedback protection (AGENTS.md §7): tanh is
-            // inside the resonance return term, preventing runaway state while
-            // preserving the requested resonant filter character. Resonance is
-            // also bounded above at k <= 3.95; this is not a master limiter.
-            const double u = (hp * (1.0 + k * 0.24) - k * std::tanh(S)) / (1.0 + k * G4);
+            const double feedbackState = fourPole
+                ? G3 * v.ladS1 + G2 * v.ladS2 + G * v.ladS3 + v.ladS4
+                : G * v.ladS1 + v.ladS2;
+            const double feedbackGain = fourPole ? G4 : G2;
+            const double u = (hp - k * std::tanh(feedbackState)) / (1.0 + k * feedbackGain);
             auto stg = [&](double in, double& s) noexcept
             {
                 const double dv = (in - s) * G;
@@ -1042,12 +1049,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
             };
             const double y1 = stg(u, v.ladS1);
             const double y2 = stg(y1, v.ladS2);
-            double fltOut = y2;
-            if (fourPole)
-            {
-                const double y3 = stg(y2, v.ladS3);
-                fltOut = stg(y3, v.ladS4);
-            }
+            // Update all stages even in two-pole mode so slope changes do not
+            // revive stale state from an earlier four-pole setting.
+            const double y3 = stg(y2, v.ladS3);
+            const double y4 = stg(y3, v.ladS4);
+            double fltOut = (fourPole ? y4 : y2) / (1.0 + 0.5 * k);
             if (!finiteValue(fltOut) || std::abs(fltOut) > 100.0)
             {
                 v.ladS1 = v.ladS2 = v.ladS3 = v.ladS4 = 0.0;
@@ -1114,8 +1120,6 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
                 x *= drive;
                 if (effectTypeValue == 3) // Metal: harder, bright asymmetric clipping
                     x += 0.35 * fxDepthSmoothed * x * x;
-                else if (effectTypeValue == 4) // Fuzz: asymmetric transistor-style transfer
-                    x += 0.45 * fxDepthSmoothed;
                 const double bias = effectTypeValue == 4 ? 0.45 * fxDepthSmoothed : 0.0;
                 return (std::tanh(x + bias) - std::tanh(bias)) / normalise;
             };
@@ -1160,8 +1164,11 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
                     y1 = finiteValue(saturatedY) && std::abs(saturatedY) <= 100.0 ? saturatedY : 0.0;
                     x = y1;
                 }
-                if (ch == 0) fxL = effectToneStateL + 0.7 * fxDepthSmoothed * (x - effectToneStateL);
-                else fxR = effectToneStateR + 0.7 * fxDepthSmoothed * (x - effectToneStateR);
+                const double tone = ch == 0 ? effectToneStateL : effectToneStateR;
+                const double dry = ch == 0 ? gL : gR;
+                const double wet = tone + 0.7 * (x - tone);
+                if (ch == 0) fxL = dry + fxDepthSmoothed * (wet - dry);
+                else fxR = dry + fxDepthSmoothed * (wet - dry);
             }
         }
 
@@ -1214,7 +1221,7 @@ void PluginProcessor::render(juce::AudioBuffer<T>& audio, juce::MidiBuffer& midi
         // feedback write. RT60-derived feedback is capped at 0.985; the soft
         // clipper is still required because that high coefficient alone is not
         // adequate protection against runaway/state corruption.
-        const double dampingAlpha = 0.12 + 0.78 * fxToneSmoothed;
+        const double dampingAlpha = 0.51;
         for (int ch = 0; ch < (outR != nullptr ? 2 : 1); ++ch)
         {
             const double input = ch == 0 ? fxL : fxR;
@@ -1301,7 +1308,7 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
 {
-    return new Jupiter8Editor(*this);
+    return new J8XEditor(*this);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

@@ -1,4 +1,4 @@
-#include "Jupiter8Editor.h"
+#include "J8XEditor.h"
 #include "PluginProcessor.h"
 #include <cmath>
 #include <memory>
@@ -6,7 +6,7 @@
 #include <functional>
 
 // ===========================================================================
-// Jupiter-8 faithful layout editor
+// J8X synthesizer editor
 // Uses only HardwareLookAndFeel / BasePluginEditor primitives so DAW
 // context menus, host automation and the preset bar keep working.
 // ===========================================================================
@@ -307,7 +307,7 @@ private:
 } // namespace
 
 // ---------------------------------------------------------------------------
-Jupiter8Editor::Jupiter8Editor(juce::AudioProcessor& proc)
+J8XEditor::J8XEditor(juce::AudioProcessor& proc)
     : BasePluginEditor(proc, CustomPanel{}), processor(static_cast<PluginProcessor&>(proc))
 {
     using Knob = HardwareLookAndFeel::Knob;
@@ -423,7 +423,7 @@ Jupiter8Editor::Jupiter8Editor(juce::AudioProcessor& proc)
 // ---------------------------------------------------------------------------
 // Parameter lookup by string ID
 // ---------------------------------------------------------------------------
-juce::AudioProcessorParameter* Jupiter8Editor::findParam(const juce::String& id)
+juce::AudioProcessorParameter* J8XEditor::findParam(const juce::String& id)
 {
     for (auto* p : getAudioProcessor()->getParameters())
         if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(p))
@@ -433,21 +433,21 @@ juce::AudioProcessorParameter* Jupiter8Editor::findParam(const juce::String& id)
     return nullptr;
 }
 
-void Jupiter8Editor::placeKnob(const juce::String& id, const juce::String& label,
+void J8XEditor::placeKnob(const juce::String& id, const juce::String& label,
                                juce::Rectangle<int> bounds, HardwareLookAndFeel::Knob style)
 {
     if (auto* p = findParam(id))
         placeControl(*p, label, bounds, style);
 }
 
-void Jupiter8Editor::placeFader(const juce::String& id, const juce::String& label,
+void J8XEditor::placeFader(const juce::String& id, const juce::String& label,
                                 juce::Rectangle<int> bounds)
 {
     if (auto* p = findParam(id))
         placeControl(*p, label, bounds, HardwareLookAndFeel::Knob::Standard, nullptr, true);
 }
 
-void Jupiter8Editor::placeToggle(const juce::String& id, const juce::String& label,
+void J8XEditor::placeToggle(const juce::String& id, const juce::String& label,
                                  juce::Rectangle<int> bounds)
 {
     static const SwitchSpec toggleSpec { {}, Type::Toggle };
@@ -456,7 +456,7 @@ void Jupiter8Editor::placeToggle(const juce::String& id, const juce::String& lab
         placeControl(*p, label, bounds, HardwareLookAndFeel::Knob::Standard, &toggleSpec);
 }
 
-void Jupiter8Editor::placeChoice(const juce::String& id, const juce::String& label,
+void J8XEditor::placeChoice(const juce::String& id, const juce::String& label,
                                  juce::Rectangle<int> bounds)
 {
     if (auto* p = findParam(id))
@@ -466,7 +466,7 @@ void Jupiter8Editor::placeChoice(const juce::String& id, const juce::String& lab
 // ---------------------------------------------------------------------------
 // Chrome
 // ---------------------------------------------------------------------------
-void Jupiter8Editor::drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h,
+void J8XEditor::drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h,
                                     const juce::String& text)
 {
     g.setColour(juce::Colour(0xffe5531e));
@@ -482,7 +482,7 @@ void Jupiter8Editor::drawOrangeTab(juce::Graphics& g, int x, int y, int w, int h
     g.drawText(text, x + 3, y + 5, w - 6, 13, juce::Justification::centred, false);
 }
 
-void Jupiter8Editor::paint(juce::Graphics& g)
+void J8XEditor::paint(juce::Graphics& g)
 {
     g.fillAll(juce::Colour(0xff201d1d));
     g.addTransform(juce::AffineTransform::scale(kPanelScale).translated(kPanelOffsetX, 0.0f));
@@ -509,6 +509,8 @@ void Jupiter8Editor::paint(juce::Graphics& g)
     for (int x : { 70, 164, 250, 355, 565, 668, 920, 1100, 1167 })
         g.drawVerticalLine(x, 211.0f, 285.0f);
     g.setColour(juce::Colour(0xffe5ded4));
+    g.setFont(hardware().makeBoldFont(19.0f));
+    g.drawText("J8X", 1101, 228, 65, 36, juce::Justification::centred, false);
     g.setFont(hardware().makeBoldFont(10.0f));
     g.drawText("BEND / MOD SENS", 3, 302, 156, 14, juce::Justification::centred, false);
     hardware().drawMiniKeyboard(g, {kKeyX, kKeyY, kKeyW, kKeyH}, keyboardState, 36, 96);
