@@ -508,9 +508,7 @@ void J8XEditor::paint(juce::Graphics& g)
     g.drawHorizontalLine(287, 0.0f, static_cast<float>(kWidth));
     for (int x : { 70, 164, 250, 355, 565, 668, 920, 1100, 1167 })
         g.drawVerticalLine(x, 211.0f, 285.0f);
-    g.setColour(juce::Colour(0xffe5ded4));
-    g.setFont(hardware().makeBoldFont(19.0f));
-    g.drawText("J8X", 1101, 228, 65, 36, juce::Justification::centred, false);
+    hardware().drawBrandLogo(g, { 1102.0f, 215.0f, 63.0f, 55.0f });
     g.setFont(hardware().makeBoldFont(10.0f));
     g.drawText("BEND / MOD SENS", 3, 302, 156, 14, juce::Justification::centred, false);
     hardware().drawMiniKeyboard(g, {kKeyX, kKeyY, kKeyW, kKeyH}, keyboardState, 36, 96);

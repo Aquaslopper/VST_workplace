@@ -168,6 +168,19 @@ void HardwareLookAndFeel::drawHeaderBar(juce::Graphics& g, juce::Rectangle<int> 
     }
 }
 
+void HardwareLookAndFeel::drawBrandLogo(juce::Graphics& g, juce::Rectangle<float> bounds) const
+{
+    if (!logoImage.isValid())
+        return;
+
+    const float scale = juce::jmin(bounds.getWidth() / static_cast<float>(logoImage.getWidth()),
+                                   bounds.getHeight() / static_cast<float>(logoImage.getHeight()));
+    const auto logoBounds = bounds.withSizeKeepingCentre(
+        static_cast<float>(logoImage.getWidth()) * scale,
+        static_cast<float>(logoImage.getHeight()) * scale);
+    g.drawImage(logoImage, logoBounds);
+}
+
 void HardwareLookAndFeel::drawSectionDivider(juce::Graphics& g, int x, int topY, int bottomY) const
 {
     g.setColour(kGrooveDark.withAlpha(0.85f));
