@@ -12,6 +12,11 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Do not overcomplicate logic, create unnecessary abstractions, or add unrequested features, wrappers, or boilerplate.
 - Prefer straightforward, standard C++ implementations over clever or complex patterns.
 
+## Mandatory JUCE references and verification
+- Before writing audio code, read `docs/juce-dsp-catalog.md` and `docs/realtime-safety-rules.md`; also read `docs/synth-and-osc-blueprint.md` for synths.
+- Use JUCE DSP primitives rather than implementing manual biquads, naive un-bandlimited oscillators, raw delay buffers, or custom compressors from scratch, unless the user explicitly requests a specific algorithm unavailable in `juce::dsp`. Audit native APIs for real-time safety: JUCE Synthesiser uses locks.
+- Before finishing any plugin task, run CMake configure/build for all active targets and the applicable existing `tools/headless-test` suite, following its README. Report any unavailable dependencies or coverage gaps; the existing APVTS harness does not test the host wrapper.
+
 ## 3. Real-Time Audio & CPU Performance (Zero CPU Hogs)
 - Treat the audio processing thread (`processBlock()` / real-time audio thread) as strictly real-time safe.
 - Strictly forbid dynamic memory allocations (`new`, `malloc`, `std::vector::push_back`, `std::string`, etc.), locks/mutexes, file I/O, exceptions, or system calls (including `rand()`) inside the audio thread.
@@ -29,7 +34,7 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 - Return `"Default"` from `getProgramName()` (required by VST3 validation) and `1` from `getNumPrograms()`.
 - Assign a unique 4-character `PLUGIN_CODE` (at least one uppercase letter) and unique `PRODUCT_NAME` per plugin; never reuse codes across plugins.
 - Keep `AudioParameterFloat` string IDs, `JUCE_VST3_CAN_REPLACE_VST2=0`, and each plugin's XML root tag name stable once created so saved DAW projects remain compatible.
-- For DSP plugins: scale sample-rate-dependent math via `overallscale = getSampleRate() / 44100.0` (guarding `getSampleRate() > 0.0`), smooth parameters block-to-block (`A`/`B` interpolation) to prevent zipper noise, and use Airwindows-style `fpdL`/`fpdR` xorshift32 denormal/dither handling when processing non-transparent DSP.
+- Use sample-rate-aware JUCE DSP preparation and smooth audible parameter changes with `juce::SmoothedValue` or the relevant JUCE processor. Add dither only when appropriate to the requested algorithm.
 
 ## 5. Headless Sanitizer Harness (tools/headless-test)
 - After any DSP or `processBlock()` change, build and run the manual ASan+UBSan harness. It is deliberately not part of CMake or CI, and a green run does NOT cover the GUI or VST3 validation — pluginval in CI still owns those.

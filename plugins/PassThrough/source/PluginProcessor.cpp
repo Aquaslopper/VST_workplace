@@ -6,8 +6,21 @@
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties()
         .withInput("Input", juce::AudioChannelSet::stereo(), true)
-        .withOutput("Output", juce::AudioChannelSet::stereo(), true))
+        .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      parameters(*this, nullptr, "passthrough", createParameterLayout())
 {
+    gainParameter = parameters.getRawParameterValue("gain");
+    jassert(gainParameter != nullptr);
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParameterLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { "gain", 1 }, "Gain",
+        juce::NormalisableRange<float> { -24.0f, 24.0f, 0.01f }, 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("dB")));
+    return layout;
 }
 
 PluginProcessor::~PluginProcessor() = default;
@@ -78,7 +91,13 @@ void PluginProcessor::changeProgramName(int index, const juce::String& newName)
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    juce::ignoreUnused(sampleRate, samplesPerBlock);
+    smoothedGain.reset(sampleRate, 0.02);
+    smoothedGain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(gainParameter->load()));
+
+    const juce::dsp::ProcessSpec spec { sampleRate, static_cast<juce::uint32>(samplesPerBlock),
+                                        static_cast<juce::uint32>(getTotalNumOutputChannels()) };
+    // Prepare a ProcessorChain here: chain.prepare(spec);
+    juce::ignoreUnused(spec);
 }
 
 void PluginProcessor::releaseResources()
@@ -102,17 +121,13 @@ bool PluginProcessor::supportsDoublePrecisionProcessing() const
     return true;
 }
 
-void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+template <typename Sample>
+void PluginProcessor::processAudio(juce::AudioBuffer<Sample>& buffer)
 {
-    juce::ignoreUnused(midiMessages);
-    juce::ScopedNoDenormals noDenormals;
-
-    const auto totalNumInputChannels = getTotalNumInputChannels();
-    const auto totalNumOutputChannels = getTotalNumOutputChannels();
-    const auto numSamples = buffer.getNumSamples();
-
-    for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
-        buffer.clear(i, 0, numSamples);
+    const auto inputs = getTotalNumInputChannels();
+    const auto outputs = getTotalNumOutputChannels();
+    for (auto channel = inputs; channel < outputs; ++channel)
+        buffer.clear(channel, 0, buffer.getNumSamples());
 
     if (!(getBus(false, 0)->isEnabled() && getBus(true, 0)->isEnabled()))
         return;
@@ -120,42 +135,37 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     auto mainOutput = getBusBuffer(buffer, false, 0);
     auto mainInput = getBusBuffer(buffer, true, 0);
     const auto numChannels = juce::jmin(mainInput.getNumChannels(), mainOutput.getNumChannels());
-
     for (int channel = 0; channel < numChannels; ++channel)
     {
         auto* out = mainOutput.getWritePointer(channel);
         const auto* in = mainInput.getReadPointer(channel);
         if (out != in)
-            std::memcpy(out, in, static_cast<size_t>(numSamples) * sizeof(float));
+            std::memcpy(out, in, static_cast<size_t>(buffer.getNumSamples()) * sizeof(Sample));
     }
+
+    juce::dsp::AudioBlock<Sample> block(mainOutput);
+    // A prepared ProcessorChain can process juce::dsp::ProcessContextReplacing<Sample>(block).
+    smoothedGain.setTargetValue(juce::Decibels::decibelsToGain(gainParameter->load(std::memory_order_relaxed)));
+    for (size_t sample = 0; sample < block.getNumSamples(); ++sample)
+    {
+        const auto gain = static_cast<Sample>(smoothedGain.getNextValue());
+        for (size_t channel = 0; channel < block.getNumChannels(); ++channel)
+            block.getChannelPointer(channel)[sample] *= gain;
+    }
+}
+
+void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
+{
+    juce::ScopedNoDenormals noDenormals;
+    juce::ignoreUnused(midiMessages);
+    processAudio(buffer);
 }
 
 void PluginProcessor::processBlock(juce::AudioBuffer<double>& buffer, juce::MidiBuffer& midiMessages)
 {
-    juce::ignoreUnused(midiMessages);
     juce::ScopedNoDenormals noDenormals;
-
-    const auto totalNumInputChannels = getTotalNumInputChannels();
-    const auto totalNumOutputChannels = getTotalNumOutputChannels();
-    const auto numSamples = buffer.getNumSamples();
-
-    for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
-        buffer.clear(i, 0, numSamples);
-
-    if (!(getBus(false, 0)->isEnabled() && getBus(true, 0)->isEnabled()))
-        return;
-
-    auto mainOutput = getBusBuffer(buffer, false, 0);
-    auto mainInput = getBusBuffer(buffer, true, 0);
-    const auto numChannels = juce::jmin(mainInput.getNumChannels(), mainOutput.getNumChannels());
-
-    for (int channel = 0; channel < numChannels; ++channel)
-    {
-        auto* out = mainOutput.getWritePointer(channel);
-        const auto* in = mainInput.getReadPointer(channel);
-        if (out != in)
-            std::memcpy(out, in, static_cast<size_t>(numSamples) * sizeof(double));
-    }
+    juce::ignoreUnused(midiMessages);
+    processAudio(buffer);
 }
 
 bool PluginProcessor::hasEditor() const
@@ -170,8 +180,8 @@ juce::AudioProcessorEditor* PluginProcessor::createEditor()
 
 void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
-    auto xml = std::make_unique<juce::XmlElement>("passthrough");
-    copyXmlToBinary(*xml, destData);
+    if (auto xml = parameters.copyState().createXml())
+        copyXmlToBinary(*xml, destData);
 }
 
 void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
@@ -179,6 +189,7 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState != nullptr && xmlState->hasTagName("passthrough"))
     {
+        parameters.replaceState(juce::ValueTree::fromXml(*xmlState));
     }
 }
 
