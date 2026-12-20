@@ -106,8 +106,26 @@ public:
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
     const Keks::KeksEngine& getEngine() const noexcept { return engine; }
     juce::MidiKeyboardState& getKeyboardState() noexcept { return keyboardState; }
+    void queueKeyboardNoteOn(int note, float velocity) noexcept;
+    void queueKeyboardNoteOff(int note) noexcept;
 
 private:
+    struct KeyboardEvent
+    {
+        int note = 0;
+        float velocity = 0.0f;
+        bool isNoteOn = false;
+    };
+
+    bool popKeyboardEvent(KeyboardEvent& event) noexcept;
+
+    static constexpr uint32_t keyboardQueueSize = 256;
+    static constexpr uint32_t keyboardQueueMask = keyboardQueueSize - 1;
+    std::array<KeyboardEvent, keyboardQueueSize> keyboardEvents {};
+    std::atomic<uint32_t> keyboardWriteIndex { 0 };
+    std::atomic<uint32_t> keyboardReadIndex { 0 };
+    std::atomic<bool> keyboardQueueOverflow { false };
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     Keks::SynthParams readSynthParams() const noexcept;
 
@@ -125,6 +143,7 @@ private:
     juce::AudioProcessorValueTreeState apvts;
     Keks::KeksEngine engine;
     juce::MidiKeyboardState keyboardState;
+    std::atomic<bool> pendingDspReset { false };
     int currentProgramIndex = 0;
 
     uint32_t fpdL = 0x783AD71Bu;

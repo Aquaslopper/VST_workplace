@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <juce_dsp/juce_dsp.h>
 
 namespace Keks
 {
@@ -158,19 +159,6 @@ inline double midiNoteToHz(double note) noexcept
     return 440.0 * std::exp2((note - 69.0) / 12.0);
 }
 
-// Pade (7,6) tanh, error < 2e-5 on [-5, 5], exactly +/-1 outside. Monotonic, slope <= 1.
-inline double fastTanh(double x) noexcept
-{
-    if (x >= 5.0)
-        return 1.0;
-    if (x <= -5.0)
-        return -1.0;
-    const double x2 = x * x;
-    const double num = x * (135135.0 + x2 * (17325.0 + x2 * (378.0 + x2)));
-    const double den = 135135.0 + x2 * (62370.0 + x2 * (3150.0 + x2 * 28.0));
-    return std::clamp(num / den, -1.0, 1.0);
-}
-
 // 0 at phase 0, +1 at 0.25, 0 at 0.5, -1 at 0.75.
 inline double triangleFromPhase(double p) noexcept
 {
@@ -282,43 +270,40 @@ inline const HalfbandKernel& halfbandKernel() noexcept
 class HalfbandDecimator
 {
 public:
-    void reset() noexcept
+    void prepare(double sampleRate) noexcept
     {
-        history.fill(0.0);
-        writePos = 0;
-    }
-
-    // Push two samples, then read one output.
-    void push(double x) noexcept
-    {
-        history[static_cast<std::size_t>(writePos)] = x;
-        writePos = (writePos + 1) & kMask;
-    }
-
-    double output() const noexcept
-    {
-        const HalfbandKernel& k = halfbandKernel();
-        double acc = k.center * tap(kCenterDelay);
+        std::array<double, 4 * kHalfbandPairs - 1> coefficients {};
+        const auto& kernel = halfbandKernel();
+        constexpr int centre = 2 * kHalfbandPairs - 1;
+        coefficients[static_cast<std::size_t>(centre)] = kernel.center;
         for (int m = 0; m < kHalfbandPairs; ++m)
         {
-            const int j = 2 * m + 1;
-            acc += k.side[static_cast<std::size_t>(m)] * (tap(kCenterDelay - j) + tap(kCenterDelay + j));
+            const int offset = 2 * m + 1;
+            coefficients[static_cast<std::size_t>(centre - offset)] = kernel.side[static_cast<std::size_t>(m)];
+            coefficients[static_cast<std::size_t>(centre + offset)] = kernel.side[static_cast<std::size_t>(m)];
         }
-        return acc;
+
+        filter.coefficients = new juce::dsp::FIR::Coefficients<double>(coefficients.data(), coefficients.size());
+        filter.prepare({ sampleRate, 1u, 64u });
+        reset();
     }
+
+    void reset() noexcept
+    {
+        filter.reset();
+        latestOutput = 0.0;
+    }
+
+    void push(double sample) noexcept
+    {
+        latestOutput = filter.processSample(sample);
+    }
+
+    double output() const noexcept { return latestOutput; }
 
 private:
-    static constexpr int kLength = 64;
-    static constexpr int kMask = kLength - 1;
-    static constexpr int kCenterDelay = 2 * kHalfbandPairs - 1; // 31
-
-    double tap(int delay) const noexcept
-    {
-        return history[static_cast<std::size_t>((writePos + kLength - 1 - delay) & kMask)];
-    }
-
-    std::array<double, kLength> history {};
-    int writePos = 0;
+    juce::dsp::FIR::Filter<double> filter;
+    double latestOutput = 0.0;
 };
 
 // -----------------------------------------------------------------------------
@@ -460,143 +445,60 @@ private:
 };
 
 // -----------------------------------------------------------------------------
-//  2x oversampled 4-pole nonlinear resonant lowpass (SSM2040 / CEM3320 spirit).
-//    dy1/dt = wc * (tanh(x - k*y4) - tanh(y1))
-//    dy_i/dt = wc * (tanh(y_{i-1}) - tanh(y_i)),  i = 2..4,   k = 4 * resonance
-//  Trapezoidal (TPT / ZDF) discretisation, solved per sub-sample by a 4-D Newton
-//  iteration that exploits the bidiagonal Jacobian. The previous solution is the
-//  starting point, so it normally converges in 2-3 iterations.
+//  Oversampled low-pass using JUCE's modulation-friendly TPT state-variable
+//  filter. Cutoff stays below host Nyquist and filter resonance is capped below
+//  unity to avoid self-oscillation. The audio path deliberately has no
+//  saturation or input clipping.
 // -----------------------------------------------------------------------------
-class ProphetLadderFilter
+class TPTLowpassFilter
 {
 public:
     void prepare(double sr) noexcept
     {
         sampleRate = sanitizeSampleRate(sr);
-        oversampledRate = sampleRate * 2.0;
+        const juce::dsp::ProcessSpec spec { sampleRate * 2.0, 1u, 1u };
+        filter.setType(juce::dsp::StateVariableTPTFilter<double>::Type::lowpass);
+        filter.prepare(spec);
+        filter.setCutoffFrequency(std::min(1000.0, sampleRate * 0.4));
+        filter.setResonance(kMinResonance);
         reset();
     }
 
     void reset() noexcept
     {
-        s1 = s2 = s3 = s4 = 0.0;
-        o1 = o2 = o3 = o4 = 0.0;
+        filter.reset();
     }
 
     double processSubSample(double input, double cutoffHz, double resonance) noexcept
     {
-        if (!finiteValue(input) || !finiteValue(cutoffHz) || !finiteValue(resonance) ||
-            !finiteValue(s1) || !finiteValue(s2) || !finiteValue(s3) || !finiteValue(s4) ||
-            std::abs(s1) > 100.0 || std::abs(s2) > 100.0 || std::abs(s3) > 100.0 || std::abs(s4) > 100.0)
+        if (!finiteValue(input) || !finiteValue(cutoffHz) || !finiteValue(resonance)
+            || std::abs(input) > 100.0)
         {
             reset();
             return 0.0;
         }
 
-        input = std::clamp(input, -100.0, 100.0);
+        const double maxCutoff = sampleRate * 0.45;
+        const double cutoff = std::clamp(cutoffHz, 16.0, maxCutoff);
+        const double filterResonance = kMinResonance
+            + std::clamp(resonance, 0.0, 1.0) * (kMaxResonance - kMinResonance);
+        filter.setCutoffFrequency(cutoff);
+        filter.setResonance(filterResonance);
 
-        const double maxCutoff = std::min(oversampledRate * 0.23, sampleRate * 0.45);
-        const double fc = std::clamp(cutoffHz, 16.0, maxCutoff);
-        const double g = std::tan(kPi * fc / oversampledRate);
-        if (!finiteValue(g))
+        const double output = filter.processSample(0, input);
+        if (!finiteValue(output) || std::abs(output) > 100.0)
         {
             reset();
             return 0.0;
         }
-
-        const double k = 4.0 * std::clamp(resonance, 0.0, 1.0);
-
-        double y1 = o1;
-        double y2 = o2;
-        double y3 = o3;
-        double y4 = o4;
-
-        for (int it = 0; it < kMaxNewtonIterations; ++it)
-        {
-            const double t0 = fastTanh(input - k * y4);
-            const double t1 = fastTanh(y1);
-            const double t2 = fastTanh(y2);
-            const double t3 = fastTanh(y3);
-            const double t4 = fastTanh(y4);
-
-            const double f1 = y1 - s1 - g * (t0 - t1);
-            const double f2 = y2 - s2 - g * (t1 - t2);
-            const double f3 = y3 - s3 - g * (t2 - t3);
-            const double f4 = y4 - s4 - g * (t3 - t4);
-
-            const double maxF = std::max(std::max(std::abs(f1), std::abs(f2)),
-                                         std::max(std::abs(f3), std::abs(f4)));
-            if (maxF < kNewtonTolerance)
-                break;
-
-            const double d0 = std::max(0.0, 1.0 - t0 * t0);
-            const double d1 = std::max(0.0, 1.0 - t1 * t1);
-            const double d2 = std::max(0.0, 1.0 - t2 * t2);
-            const double d3 = std::max(0.0, 1.0 - t3 * t3);
-            const double d4 = std::max(0.0, 1.0 - t4 * t4);
-
-            const double a1 = 1.0 + g * d1;
-            const double a2 = 1.0 + g * d2;
-            const double a3 = 1.0 + g * d3;
-            const double a4 = 1.0 + g * d4;
-
-            const double p1 = -f1 / a1;
-            const double q1 = -(g * k * d0) / a1;
-            const double p2 = (-f2 + g * d1 * p1) / a2;
-            const double q2 = (g * d1 * q1) / a2;
-            const double p3 = (-f3 + g * d2 * p2) / a3;
-            const double q3 = (g * d2 * q2) / a3;
-
-            const double dy4 = (-f4 + g * d3 * p3) / (a4 - g * d3 * q3);
-
-            y1 += p1 + q1 * dy4;
-            y2 += p2 + q2 * dy4;
-            y3 += p3 + q3 * dy4;
-            y4 += dy4;
-        }
-
-        s1 = 2.0 * y1 - s1;
-        s2 = 2.0 * y2 - s2;
-        s3 = 2.0 * y3 - s3;
-        s4 = 2.0 * y4 - s4;
-        o1 = y1;
-        o2 = y2;
-        o3 = y3;
-        o4 = y4;
-
-        if (!finiteValue(y4) || std::abs(y4) > 100.0 ||
-            !finiteValue(s1) || !finiteValue(s2) || !finiteValue(s3) || !finiteValue(s4) ||
-            std::abs(s1) > 100.0 || std::abs(s2) > 100.0 || std::abs(s3) > 100.0 || std::abs(s4) > 100.0)
-        {
-            reset();
-            return 0.0;
-        }
-        return y4;
-    }
-
-    // Host-rate convenience wrapper (zero-order hold in, 2-tap average out).
-    // The voices call processSubSample() directly and use the half-band decimator.
-    double process(double input, double cutoffHz, double resonance) noexcept
-    {
-        const double y0 = processSubSample(input, cutoffHz, resonance);
-        const double y1 = processSubSample(input, cutoffHz, resonance);
-        const double averaged = 0.5 * (y0 + y1);
-        if (!finiteValue(averaged) || std::abs(averaged) > 100.0)
-        {
-            reset();
-            return 0.0;
-        }
-        return averaged;
+        return output;
     }
 
 private:
-    static constexpr int kMaxNewtonIterations = 6;
-    static constexpr double kNewtonTolerance = 1.0e-10;
-
+    static constexpr double kMinResonance = 0.7071067811865476;
+    static constexpr double kMaxResonance = 0.95;
     double sampleRate = 44100.0;
-    double oversampledRate = 88200.0;
-    double s1 = 0.0, s2 = 0.0, s3 = 0.0, s4 = 0.0; // TPT integrator states
-    double o1 = 0.0, o2 = 0.0, o3 = 0.0, o4 = 0.0; // last solution (Newton start)
+    juce::dsp::StateVariableTPTFilter<double> filter;
 };
 
 // Per-sample modulation handed from the engine to each voice.
@@ -623,7 +525,7 @@ public:
         filterEnv.prepare(sampleRate);
         ampEnv.prepare(sampleRate);
         filter.prepare(sampleRate);
-        (void) halfbandKernel(); // build the decimator table here, never on the audio thread
+        decimator.prepare(oversampledRate);
 
         // Per-voice component tolerances (scaled by the Vintage knob).
         static constexpr std::array<double, kNumVoices> kPitchOffsets  { -0.12,  0.10, -0.05,  0.13, -0.08 }; // semitones
@@ -967,7 +869,7 @@ public:
         const double velGain = (1.0 - static_cast<double>(p.velocitySens)) + static_cast<double>(p.velocitySens) * static_cast<double>(velocity);
         double voiceOut = filtered * aEnv * velGain * mod.gain;
 
-        if (!finiteValue(voiceOut) || std::abs(voiceOut) > 50.0)
+        if (!finiteValue(voiceOut))
         {
             filter.reset();
             decimator.reset();
@@ -1055,7 +957,7 @@ private:
 
     AnalogEnvelope filterEnv;
     AnalogEnvelope ampEnv;
-    ProphetLadderFilter filter;
+    TPTLowpassFilter filter;
     HalfbandDecimator decimator;
 };
 
@@ -1067,8 +969,7 @@ class KeksEngine
 public:
     KeksEngine()
     {
-        for (auto& s : scopeRing)
-            s.store(0.0f, std::memory_order_relaxed);
+        prepare(sampleRate);
     }
 
     void prepare(double sr) noexcept
@@ -1345,10 +1246,11 @@ public:
         if (!finiteValue(sumR))
             sumR = 0.0;
 
-        // No limiter on the bus: only the mandatory +/-2.0 (+6 dBFS) safety clamp.
+        // Preserve DAW headroom here; processBlock applies the mandatory final
+        // +/-2.0 safety guard immediately before writing to the host buffer.
         const double masterVolume = static_cast<double>(p.masterVolume);
-        outL = std::clamp(sumL * masterVolume, -2.0, 2.0);
-        outR = std::clamp(sumR * masterVolume, -2.0, 2.0);
+        outL = sumL * masterVolume;
+        outR = sumR * masterVolume;
         if (!finiteValue(outL))
             outL = 0.0;
         if (!finiteValue(outR))
