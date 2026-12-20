@@ -158,8 +158,49 @@ static int testRouting()
     return 0;
 }
 
+static int testWetOutput()
+{
+    for (float clock : { 0.0f, 0.5f, 1.0f })
+    {
+        PluginProcessor p;
+        p.setRateAndBufferSizeDetails(44100.0, 256);
+        p.prepareToPlay(44100.0, 256);
+        set(p, "dry_level", 0.0f);
+        set(p, "wet_level", 1.0f);
+        set(p, "rev_clock", clock);
+        juce::AudioBuffer<float> buffer(2, 256);
+        juce::MidiBuffer midi;
+        double peak = 0.0;
+        for (int b = 0; b < 400; ++b)
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                const auto input = b < 100 ? 0.4f * std::sin((b * 256 + i) * 0.071f) : 0.0f;
+                buffer.setSample(0, i, input);
+                buffer.setSample(1, i, input);
+            }
+            p.processBlock(buffer, midi);
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < 256; ++i)
+                {
+                    const auto sample = buffer.getSample(c, i);
+                    if (!std::isfinite(sample) || std::abs(sample) > 2.0f) return 6;
+                    peak = std::max(peak, std::abs(static_cast<double>(sample)));
+                }
+        }
+        if (peak < 1.0e-4)
+        {
+            std::printf("Wet output is silent at clock %f (peak %g)\n", clock, peak);
+            return 7;
+        }
+    }
+    std::puts("PSXVerb wet-only output is audible at all clock settings.");
+    return 0;
+}
+
 int main()
 {
     if (const int result = testRouting()) return result;
+    if (const int result = testWetOutput()) return result;
     return testAutomation();
 }
