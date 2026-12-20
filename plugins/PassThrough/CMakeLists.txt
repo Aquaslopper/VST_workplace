@@ -37,6 +37,7 @@ target_link_libraries(PassThrough
     PRIVATE
         PluginUI
         juce::juce_audio_processors
+        juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
