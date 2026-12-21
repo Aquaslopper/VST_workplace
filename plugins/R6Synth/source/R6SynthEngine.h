@@ -122,7 +122,7 @@ class Engine
         bool syncWrapped = false;
         std::array<Sample, maxUnison> layerRatio {};
         std::array<Sample, maxUnison> phaseOffset {};
-        juce::SmoothedValue<Sample> level, modulatedLevel, pan, waveformFade, mixerGain, drive, filterFade, cutoffFrequency, resonance, glideFrequency;
+        juce::SmoothedValue<Sample> level, modulatedLevel, modulatedPitch, pan, waveformFade, mixerGain, drive, filterFade, cutoffFrequency, resonance, glideFrequency;
         int appliedMode = 1, requestedMode = 1;
         float lastPitchMod = 0.0f, lastCutoffMod = 0.0f, lastDriveMod = 0.0f;
         int layerCount = 1;
@@ -141,10 +141,13 @@ class Engine
                 extraSources[static_cast<size_t>(layer)].initialise(
                     [this, layer](Sample phase) { return renderSource(phase, layer + 1); });
         }
-        static Sample initialUnisonPhaseOffset(int, int) noexcept
+        static Sample initialUnisonPhaseOffset(int layer, int) noexcept
         {
-            // Aligned starts avoid destructive cancellation when detune is zero.
-            return Sample(0);
+            constexpr double goldenAngle = 2.39996322972865332;
+            const auto phase = std::fmod(static_cast<double>(layer) * goldenAngle,
+                                         juce::MathConstants<double>::twoPi)
+                             - juce::MathConstants<double>::pi;
+            return static_cast<Sample>(phase);
         }
         Sample renderSource(Sample phase, int layer) noexcept
         {
@@ -210,7 +213,7 @@ class Engine
         std::array<Lfo, lfoCount> lfos;
         float pressure = 0.0f;
         int modulationCounter = 0;
-        juce::SmoothedValue<Sample> retirementFade, antiClickFade;
+        juce::SmoothedValue<Sample> retirementFade, antiClickFade, velocityGain;
         bool retiring = false;
         int note = -1, channel = 0;
         float velocity = 0.0f;
@@ -255,6 +258,8 @@ public:
             voice.retirementFade.setCurrentAndTargetValue(Sample(1));
             voice.antiClickFade.reset(rate, 0.005);
             voice.antiClickFade.setCurrentAndTargetValue(Sample(1));
+            voice.velocityGain.reset(rate, 0.005);
+            voice.velocityGain.setCurrentAndTargetValue(Sample(0));
             voice.envelope.setSampleRate(rate);
             voice.envelope.reset();
             voice.envelope.setParameters(settings.envelope);
@@ -291,6 +296,8 @@ public:
                 osc.noise.setSeed(juce::int64(0x7266 + voiceIndex * oscillatorCount + i));
                 osc.glideFrequency.reset(rate, 0.0);
                 osc.glideFrequency.setCurrentAndTargetValue(Sample(0));
+                osc.modulatedPitch.reset(rate, 0.002);
+                osc.modulatedPitch.setCurrentAndTargetValue(Sample(0));
                 osc.waveformFade.reset(rate, 0.02);
                 osc.waveformFade.setCurrentAndTargetValue(Sample(1));
                 osc.waveform = osc.previousWaveform = juce::jlimit(0, 5, s.waveform);
@@ -412,7 +419,7 @@ public:
                     || settings.transpose != previousSettings.transpose || settings.pitchBendRange != previousSettings.pitchBendRange
                     || settings.unison != previousSettings.unison || settings.detune != previousSettings.detune
                     || settings.voiceMode != previousSettings.voiceMode))
-                    setFrequency(osc, voice.note, voice.channel, s, settings, false, osc.lastPitchMod);
+                    setFrequency(osc, voice.note, voice.channel, s, settings, false, 0.0f);
             }
         }
         if (settingsKnown && settings.voiceMode != previousSettings.voiceMode && settings.voiceMode == 1)
@@ -479,7 +486,7 @@ public:
                     const auto& spec = settings.oscillators[static_cast<size_t>(i)];
                     const auto start = static_cast<double>(osc.glideFrequency.getCurrentValue());
                     setCutoff(osc, note, spec, osc.lastCutoffMod);
-                    setFrequency(osc, note, channel, spec, settings, true, osc.lastPitchMod);
+                    setFrequency(osc, note, channel, spec, settings, true, 0.0f);
                     if (glide) beginGlide(osc, start, settings.glide);
                 }
                 return;
@@ -519,6 +526,10 @@ public:
                 }
         selected->note = note;
         selected->channel = channel;
+        if (reusingActiveVoice)
+            selected->velocityGain.setTargetValue(static_cast<Sample>(velocity));
+        else
+            selected->velocityGain.setCurrentAndTargetValue(static_cast<Sample>(velocity));
         selected->velocity = velocity;
         selected->pressure = channelPressure[static_cast<size_t>(channel - 1)];
         selected->modulationCounter = 0;
@@ -541,28 +552,32 @@ public:
             {
                 osc.source.reset();
                 osc.modulatedLevel.setCurrentAndTargetValue(Sample(0));
+                osc.modulatedPitch.setCurrentAndTargetValue(Sample(0));
+                osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
             }
-            // Leave extra oscillator phases running across voice reuse; their
-            // deterministic per-layer offsets are assigned after frequency setup.
+            // Leave oscillator phases and active filter state intact on steals.
             osc.syncPhase.reset(); osc.syncWrapped = false;
             osc.requestedMode = juce::jlimit(0, 2, osc.requestedMode);
-            if (osc.requestedMode != 2)
-                osc.filter.setMode(osc.requestedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
-                                                          : juce::dsp::LadderFilterMode::LPF24);
-            else
-                osc.filter.reset();
-            osc.appliedMode = osc.requestedMode;
-            osc.changingMode = false;
-            osc.filterFade.setCurrentAndTargetValue(osc.appliedMode == 2 ? Sample(0) : Sample(1));
             const auto& oscillatorSettings = settings.oscillators[static_cast<size_t>(i)];
-            setCutoff(osc, note, oscillatorSettings);
-            const auto noteResonance = ladderResonance(oscillatorSettings.resonance);
-            osc.resonance.setCurrentAndTargetValue(noteResonance);
-            osc.filter.setResonance(noteResonance);
-            osc.filter.reset();
-            osc.filterSleeping = true;
-            osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
-            osc.drive.setTargetValue(driveGain(settings.oscillators[static_cast<size_t>(i)].driveDb));
+            if (!reusingActiveVoice)
+            {
+                if (osc.requestedMode != 2)
+                    osc.filter.setMode(osc.requestedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
+                                                              : juce::dsp::LadderFilterMode::LPF24);
+                else
+                    osc.filter.reset();
+                osc.appliedMode = osc.requestedMode;
+                osc.changingMode = false;
+                osc.filterFade.setCurrentAndTargetValue(osc.appliedMode == 2 ? Sample(0) : Sample(1));
+                osc.resonance.setCurrentAndTargetValue(ladderResonance(oscillatorSettings.resonance));
+                osc.filter.setResonance(osc.resonance.getCurrentValue());
+                osc.filter.reset();
+                osc.filterSleeping = true;
+            }
+            else
+                osc.resonance.setTargetValue(ladderResonance(oscillatorSettings.resonance));
+            setCutoff(osc, note, oscillatorSettings, reusingActiveVoice ? osc.lastCutoffMod : 0.0f);
+            osc.drive.setTargetValue(driveGain(oscillatorSettings.driveDb + 24.0f * osc.lastDriveMod));
             setFrequency(osc, note, channel, settings.oscillators[static_cast<size_t>(i)], settings, true, 0.0f);
             if (glide)
             {
@@ -602,7 +617,7 @@ public:
                         const auto& spec = previousSettings.oscillators[static_cast<size_t>(i)];
                         const auto start = static_cast<double>(osc.glideFrequency.getCurrentValue());
                         setCutoff(osc, fallback, spec, osc.lastCutoffMod);
-                        setFrequency(osc, fallback, channel, spec, previousSettings, true, osc.lastPitchMod);
+                        setFrequency(osc, fallback, channel, spec, previousSettings, true, 0.0f);
                         if (previousSettings.glide > 0.0f) beginGlide(osc, start, previousSettings.glide);
                     }
                 }
@@ -622,7 +637,7 @@ public:
                 for (int i = 0; i < oscillatorCount; ++i)
                 {
                     auto& osc = voice.oscillators[static_cast<size_t>(i)];
-                    setFrequency(osc, voice.note, channel, previousSettings.oscillators[static_cast<size_t>(i)], previousSettings, false, osc.lastPitchMod);
+                    setFrequency(osc, voice.note, channel, previousSettings.oscillators[static_cast<size_t>(i)], previousSettings, false, 0.0f);
                 }
     }
     void setModWheel(int channel, float value) noexcept
@@ -707,7 +722,7 @@ public:
                 }
                 const bool updateModulation = (++voice.modulationCounter >= 32);
                 if (updateModulation) voice.modulationCounter = 0;
-                const auto env = static_cast<Sample>(envelopes[0] * voice.velocity)
+                const auto env = static_cast<Sample>(envelopes[0]) * voice.velocityGain.getNextValue()
                                * voice.retirementFade.getNextValue()
                                * voice.antiClickFade.getNextValue();
                 for (int index = 0; index < oscillatorCount; ++index)
@@ -731,28 +746,39 @@ public:
                             osc.lastDriveMod = driveMod;
                             osc.drive.setTargetValue(driveGain(settings.driveDb + 24.0f * driveMod));
                         }
-                        const auto pitchMod = juce::jlimit(-1.0f, 1.0f, pitches[static_cast<size_t>(index)]);
-                        if (pitchMod != osc.lastPitchMod)
+                        const auto pitchMod = static_cast<Sample>(juce::jlimit(-1.0f, 1.0f, pitches[static_cast<size_t>(index)]));
+                        if (pitchMod != static_cast<Sample>(osc.lastPitchMod))
                         {
-                            osc.lastPitchMod = pitchMod;
-                            setFrequency(osc, voice.note, voice.channel, settings, previousSettings, false, pitchMod);
+                            osc.lastPitchMod = static_cast<float>(pitchMod);
+                            osc.modulatedPitch.setTargetValue(pitchMod);
                         }
                     }
-                    // Advance phase and smoothing even while the oscillator is silent.
+                    // Advance glide and pitch modulation at audio rate. The 2 ms
+                    // pitch ramp keeps abrupt LFO/envelope targets from stepping phase.
                     osc.advanceBand();
-                    if (osc.glideFrequency.isSmoothing())
-                        setLayerFrequencies(osc, osc.glideFrequency.getNextValue(), true);
+                    const auto previousCentre = osc.glideFrequency.getCurrentValue();
+                    const auto centre = osc.glideFrequency.isSmoothing()
+                        ? osc.glideFrequency.getNextValue() : previousCentre;
+                    const auto previousPitchMod = osc.modulatedPitch.getCurrentValue();
+                    const auto pitchMod = osc.modulatedPitch.isSmoothing()
+                        ? osc.modulatedPitch.getNextValue() : previousPitchMod;
+                    const auto pitchRatio = pitchMod == Sample(0) ? Sample(1)
+                        : static_cast<Sample>(std::exp2(static_cast<double>(pitchMod) * 2.0));
+                    const auto modulatedCentre = centre * pitchRatio;
+                    if (centre != previousCentre || pitchMod != previousPitchMod)
+                        setLayerFrequencies(osc, modulatedCentre, true);
+                    osc.audible = modulatedCentre < static_cast<Sample>(sampleRate * 0.45);
                     if (resetSync[static_cast<size_t>(index)])
                     {
                         osc.source.reset();
                         // The per-layer phase offsets remain in effect across sync resets.
                         for (auto& extra : osc.extraSources) extra.reset();
                         osc.syncPhase.reset();
-                        setLayerFrequencies(osc, osc.glideFrequency.getCurrentValue(), true);
+                        setLayerFrequencies(osc, modulatedCentre, true);
                     }
                     const auto previousPhase = osc.syncPhase.phase;
                     const auto increment = juce::MathConstants<Sample>::twoPi
-                                         * osc.glideFrequency.getCurrentValue() * osc.layerRatio[0]
+                                         * modulatedCentre * osc.layerRatio[0]
                                          / static_cast<Sample>(sampleRate);
                     osc.syncPhase.advance(increment);
                     osc.syncWrapped = osc.syncPhase.phase < previousPhase;
@@ -981,14 +1007,16 @@ private:
             osc.layerRatio[static_cast<size_t>(i)] = static_cast<Sample>(std::exp2(position * osc.detune / 1200.0));
         }
         osc.centreFrequency = static_cast<Sample>(juce::jmin(frequency, sampleRate * 0.45));
-        const auto maximumFrequency = frequency * std::exp2((osc.layerCount > 1 ? std::abs(global.detune) : 0.0) / 1200.0);
+        const auto currentPitchRatio = std::exp2(static_cast<double>(osc.modulatedPitch.getCurrentValue()) * 2.0);
+        const auto maximumFrequency = frequency * currentPitchRatio
+                                    * std::exp2((osc.layerCount > 1 ? std::abs(global.detune) : 0.0) / 1200.0);
         osc.pendingBand = BandlimitedWaveforms::bandFor(sampleRate, maximumFrequency);
         if (force || current <= Sample(0))
         {
             osc.glideFrequency.setCurrentAndTargetValue(osc.centreFrequency);
             osc.band = osc.pendingBand;
             osc.bandDelay = 0;
-            setLayerFrequencies(osc, osc.centreFrequency, true);
+            setLayerFrequencies(osc, osc.centreFrequency * static_cast<Sample>(currentPitchRatio), true);
         }
         else
         {
@@ -997,7 +1025,7 @@ private:
             osc.glideFrequency.setTargetValue(osc.centreFrequency);
             osc.band = BandlimitedWaveforms::bandFor(sampleRate, juce::jmax(maximumFrequency, static_cast<double>(current)));
             osc.bandDelay = static_cast<int>(sampleRate * 0.05) + 1;
-            setLayerFrequencies(osc, current, true);
+            setLayerFrequencies(osc, current * static_cast<Sample>(currentPitchRatio), true);
         }
     }
     void setLayerFrequencies(Oscillator& osc, Sample centre, bool force) noexcept
@@ -1017,7 +1045,8 @@ private:
         osc.glideFrequency.reset(sampleRate, seconds);
         osc.glideFrequency.setCurrentAndTargetValue(static_cast<Sample>(start));
         osc.glideFrequency.setTargetValue(static_cast<Sample>(end));
-        setLayerFrequencies(osc, static_cast<Sample>(start), true);
+        const auto pitchRatio = static_cast<Sample>(std::exp2(static_cast<double>(osc.modulatedPitch.getCurrentValue()) * 2.0));
+        setLayerFrequencies(osc, static_cast<Sample>(start) * pitchRatio, true);
         osc.band = BandlimitedWaveforms::bandFor(sampleRate, juce::jmax(start, end) * std::exp2(std::abs(osc.detune) / 1200.0));
         osc.pendingBand = BandlimitedWaveforms::bandFor(sampleRate, end * std::exp2(std::abs(osc.detune) / 1200.0));
         osc.bandDelay = static_cast<int>(sampleRate * seconds) + 1;

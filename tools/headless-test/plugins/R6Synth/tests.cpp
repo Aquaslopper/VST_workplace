@@ -846,6 +846,39 @@ void testEngine()
         }
     }
 
+    // Eight rapid notes with a four-voice limit steal voices without abrupt
+    // output steps or resetting active filter state.
+    settings = {};
+    settings.polyphony = 4;
+    settings.voiceMode = 0;
+    settings.envelope = { 0.001f, 0.005f, 1.0f, 0.05f };
+    settings.oscillators[0].waveform = 0;
+    settings.oscillators[0].level = 1;
+    settings.oscillators[0].cutoff = 1200;
+    settings.oscillators[0].resonance = 0.65f;
+    std::array<Sample, 256> stealAudio {};
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 60, 0.7f, settings);
+    engine->render(stealAudio.data(), nullptr, 0, static_cast<int>(stealAudio.size()));
+    auto previousSample = stealAudio.back();
+    Sample stealMaxStep = 0, stealPower = 0;
+    for (int note = 61; note < 68; ++note)
+    {
+        engine->noteOn(1, note, 0.45f + 0.05f * static_cast<float>(note % 4), settings);
+        engine->render(stealAudio.data(), nullptr, 0, static_cast<int>(stealAudio.size()));
+        stealMaxStep = std::max(stealMaxStep, std::abs(stealAudio[0] - previousSample));
+        for (size_t i = 1; i < stealAudio.size(); ++i)
+            stealMaxStep = std::max(stealMaxStep, std::abs(stealAudio[i] - stealAudio[i - 1]));
+        for (const auto sample : stealAudio)
+        {
+            assert(std::isfinite(sample));
+            stealPower += sample * sample;
+        }
+        previousSample = stealAudio.back();
+    }
+    assert(stealPower > Sample(1));
+    assert(stealMaxStep < Sample(0.2));
+
     // A Square LFO routed to oscillator level is smoothed across its steps.
     settings = {};
     settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
@@ -868,8 +901,34 @@ void testEngine()
     assert(squarePower > Sample(1));
     assert(maxStep < Sample(0.12));
 
+    // Square-LFO pitch modulation uses a short ramp and remains click-free.
+    settings.routes = {};
+    settings.lfos[0].shape = 3;
+    settings.lfos[0].rate = 5.0f;
+    settings.oscillators[0].level = 1.0f;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    std::array<Sample, 24000> pitchReference {};
+    engine->render(pitchReference.data(), nullptr, 0, static_cast<int>(pitchReference.size()));
+    settings.routes[0] = { 1, 19, 0.5f };
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    std::array<Sample, 24000> pitchOutput {};
+    engine->render(pitchOutput.data(), nullptr, 0, static_cast<int>(pitchOutput.size()));
+    Sample pitchMaxStep = 0, pitchDifference = 0, pitchPower = 0;
+    for (size_t i = 1; i < pitchOutput.size(); ++i)
+    {
+        pitchMaxStep = std::max(pitchMaxStep, std::abs(pitchOutput[i] - pitchOutput[i - 1]));
+        pitchDifference += std::abs(pitchOutput[i] - pitchReference[i]);
+        pitchPower += pitchOutput[i] * pitchOutput[i];
+    }
+    assert(pitchDifference > Sample(10));
+    assert(pitchPower > Sample(1));
+    assert(pitchMaxStep < Sample(0.18));
+
     // Out-of-band pitches must not be silently retuned to the Nyquist limit.
     settings.voiceMode = 0; settings.unison = 1; settings.detune = 0; settings.spread = 0;
+    settings.routes = {}; settings.lfos = {};
     settings.oscillators[0].waveform = 0;
     for (auto& osc : settings.oscillators) { osc.level = 1; osc.octave = 4; }
     engine->prepare(44100, settings);
