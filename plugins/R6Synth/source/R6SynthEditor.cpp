@@ -82,7 +82,7 @@ double parseAmount(const juce::String& text)
 }
 juce::String formatDetune(double value)
 {
-    return juce::String(juce::roundToInt(value)) + " ct";
+    return juce::String(value, 2); // plain number, as in the artwork's Fine box ("0.00")
 }
 double parseDetune(const juce::String& text)
 {
@@ -212,20 +212,27 @@ void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::St
 void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::String& text,
                   const juce::Font& font)
 {
-    const auto tabH = bounds.getHeight() * 0.62f;
-    const juce::Rectangle<float> tab(bounds.getX(), bounds.getY() + 2.0f, bounds.getWidth(), tabH);
-    const auto slant = 16.0f;
+    // Geometry measured in the artwork: tab 24 px tall starting 4 px below
+    // the panel top, with a steep (~50 degree) diagonal right edge; the
+    // checker-flag swoosh sits beneath it, ~18 px tall at the left,
+    // tapering to a point around 55 px in. Label is strongly italic.
+    const auto l = bounds.getX() + 2.0f;
+    const auto r = bounds.getRight();
+    const auto t = bounds.getY() + 2.0f;
+    const auto tabB = t + 24.0f;
+    const auto slantDx = 26.0f;
+    const juce::Rectangle<float> tab(l, t, r - l, tabB - t);
 
     juce::Path path;
-    path.startNewSubPath(tab.getX() + 6.0f, tab.getY());
-    path.lineTo(tab.getRight() - 3.0f, tab.getY());
-    path.quadraticTo(tab.getRight(), tab.getY(), tab.getRight() - slant * 0.55f, tab.getY() + 4.0f);
-    path.lineTo(tab.getRight() - slant, tab.getBottom() - 4.0f);
-    path.quadraticTo(tab.getRight() - slant, tab.getBottom(), tab.getRight() - slant - 4.0f, tab.getBottom());
-    path.lineTo(tab.getX() + 6.0f, tab.getBottom());
-    path.quadraticTo(tab.getX(), tab.getBottom(), tab.getX(), tab.getBottom() - 6.0f);
-    path.lineTo(tab.getX(), tab.getY() + 6.0f);
-    path.quadraticTo(tab.getX(), tab.getY(), tab.getX() + 6.0f, tab.getY());
+    path.startNewSubPath(l + 7.0f, t);
+    path.lineTo(r - 10.0f, t);
+    path.quadraticTo(r - 2.0f, t, r - 14.0f, t + 5.0f);
+    path.lineTo(r - 2.0f - slantDx, tabB - 5.0f);
+    path.quadraticTo(r - 2.0f - slantDx, tabB, r - 6.0f - slantDx, tabB);
+    path.lineTo(l + 7.0f, tabB);
+    path.quadraticTo(l, tabB, l, tabB - 6.0f);
+    path.lineTo(l, t + 6.0f);
+    path.quadraticTo(l, t, l + 7.0f, t);
     path.closeSubPath();
 
     auto gradient = juce::ColourGradient(crimsonTop, tab.getTopLeft(), juce::Colour(0xffc21807), tab.getBottomLeft(), false);
@@ -239,12 +246,12 @@ void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::
         juce::Graphics::ScopedSaveState saved(g);
         g.reduceClipRegion(path);
         juce::Path sheen;
-        sheen.startNewSubPath(tab.getX() + tab.getWidth() * 0.18f, tab.getY());
-        sheen.lineTo(tab.getX() + tab.getWidth() * 0.44f, tab.getY());
-        sheen.lineTo(tab.getX() + tab.getWidth() * 0.10f, tab.getBottom());
-        sheen.lineTo(tab.getX() - tab.getWidth() * 0.14f, tab.getBottom());
+        sheen.startNewSubPath(tab.getX() + tab.getWidth() * 0.16f, tab.getY());
+        sheen.lineTo(tab.getX() + tab.getWidth() * 0.42f, tab.getY());
+        sheen.lineTo(tab.getX() + tab.getWidth() * 0.08f, tab.getBottom());
+        sheen.lineTo(tab.getX() - tab.getWidth() * 0.16f, tab.getBottom());
         sheen.closeSubPath();
-        g.setColour(juce::Colours::white.withAlpha(0.18f));
+        g.setColour(juce::Colours::white.withAlpha(0.20f));
         g.fillPath(sheen);
         auto topGlow = juce::ColourGradient(juce::Colours::white.withAlpha(0.30f), tab.getX(), tab.getY(),
                                             juce::Colours::white.withAlpha(0.0f), tab.getX(), tab.getY() + 7.0f, false);
@@ -252,35 +259,45 @@ void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::
         g.fillRect(tab);
     }
 
-    const auto textArea = tab.withTrimmedRight(slant * 0.7f).reduced(4.0f, 0.0f);
-    drawSkewedText(g, text, textArea.translated(1.0f, 1.0f), font, juce::Colours::black.withAlpha(0.50f), juce::Justification::centred);
-    drawSkewedText(g, text, textArea, font, juce::Colours::white, juce::Justification::centred);
+    // Label: bold, strongly italic (0.30 shear, like the artwork), centred
+    // in the tab's usable width left of the diagonal edge.
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        const auto cy = (t + tabB) * 0.5f;
+        g.addTransform(juce::AffineTransform(1.0f, -0.30f, 0.30f * cy, 0.0f, 1.0f, 0.0f));
+        const auto area = juce::Rectangle<float>(l + 6.0f, t, (r - slantDx) - (l + 6.0f), tabB - t);
+        g.setFont(font);
+        g.setColour(juce::Colours::black.withAlpha(0.45f));
+        g.drawFittedText(text, area.translated(1.0f, 1.0f).toNearestInt(), juce::Justification::centred, 1);
+        g.setColour(juce::Colours::white);
+        g.drawFittedText(text, area.toNearestInt(), juce::Justification::centred, 1);
+    }
 
-    // Checker swoosh: orange-to-yellow slanted strip under the tab's left
-    // corner with white checker squares (dark squares stay transparent).
-    const auto swooshY = tab.getBottom() - 2.0f; // tucked under the tab's bottom edge, as in the reference
-    const auto swooshH = bounds.getBottom() - swooshY - 1.0f;
-    if (swooshH > 6.0f)
+    // Checker-flag swoosh: orange-to-yellow ribbon under the tab's left
+    // corner, sweeping right, tapering to a point, red at the tip, with
+    // white checker squares (the dark squares are the ribbon showing).
     {
         juce::Path swoosh;
-        swoosh.startNewSubPath(bounds.getX() + 1.0f, swooshY + swooshH * 0.55f);
-        swoosh.lineTo(bounds.getX() + 46.0f, swooshY);
-        swoosh.lineTo(bounds.getX() + 52.0f, swooshY + swooshH * 0.35f);
-        swoosh.lineTo(bounds.getX() + 8.0f, swooshY + swooshH);
-        swoosh.lineTo(bounds.getX() + 1.0f, swooshY + swooshH);
+        swoosh.startNewSubPath(l + 1.0f, tabB - 1.0f);
+        swoosh.lineTo(l + 55.0f, tabB + 8.0f);
+        swoosh.lineTo(l + 45.0f, bounds.getBottom() - 1.0f);
+        swoosh.lineTo(l + 1.0f, bounds.getBottom() - 1.0f);
         swoosh.closeSubPath();
-        auto swooshGradient = juce::ColourGradient(juce::Colour(0xffff7d1a), bounds.getX(), swooshY,
-                                                   juce::Colour(0xffffc21a), bounds.getX() + 52.0f, swooshY, false);
+        auto swooshGradient = juce::ColourGradient(juce::Colour(0xffff8a1e), l, tabB,
+                                                   juce::Colour(0xffd61236), l + 55.0f, tabB, false);
+        swooshGradient.addColour(0.45, juce::Colour(0xffffc21a));
         g.setGradientFill(swooshGradient);
         g.fillPath(swoosh);
+        g.setColour(juce::Colours::black.withAlpha(0.30f));
+        g.strokePath(swoosh, juce::PathStrokeType(1.0f));
         juce::Graphics::ScopedSaveState saved(g);
         g.reduceClipRegion(swoosh);
-        const auto cell = swooshH * 0.5f;
+        const auto cell = 5.0f;
         g.setColour(juce::Colours::white.withAlpha(0.95f));
-        for (int row = 0; row < 2; ++row)
-            for (int col = 0; col < 8; ++col)
+        for (int row = 0; row < 5; ++row)
+            for (int col = 0; col < 12; ++col)
                 if ((col + row) % 2 == 0)
-                    g.fillRect(bounds.getX() + 2.0f + col * cell, swooshY + row * cell, cell, cell);
+                    g.fillRect(l + 2.0f + col * cell, tabB - 1.0f + row * cell, cell, cell);
     }
 }
 
@@ -1416,9 +1433,19 @@ void R6SynthEditor::paint(juce::Graphics& g)
     }
     } // fallback plate
 
-    // Preset bar: the controls float over the artwork opening (no
-    // full-width panel through the car scene) — compact recessed name
-    // display (star inside its right end), tight clusters, open middle.
+    // Preset-bar chassis with the artwork opening: a full panel behind the
+    // controls, with the plate's road scene redrawn over the middle
+    // (between the SAVE and INIT clusters) so the car flows into the bar.
+    // The panel's bottom rim stays continuous across the opening.
+    drawRacingPanel(g, { 8.0f, 95.0f, 1154.0f, 33.0f });
+    if (backgroundPlate.isValid())
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(juce::Rectangle<int>(570, 95, 300, 29));
+        g.drawImage(backgroundPlate, 0, 0, width, height, 0, 0, backgroundPlate.getWidth(), backgroundPlate.getHeight());
+    }
+
+    // Compact recessed name display (star inside its right end).
     {
         g.setColour(lcdBackground);
         g.fillRoundedRectangle(160.0f, 100.0f, 252.0f, 22.0f, 4.0f);
@@ -1434,11 +1461,13 @@ void R6SynthEditor::paint(juce::Graphics& g)
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
         const auto y = static_cast<float>(rowTop + i * rowHeight);
-        drawRacingPanel(g, { 8.0f, y, 494.0f, static_cast<float>(rowPanelHeight) });
+        // Dark channel before the FILTER panel (measured: OSC steel ends
+        // ~497, gold edge ~499, channel 501-506, FILTER steel from ~510).
+        drawRacingPanel(g, { 8.0f, y, 492.0f, static_cast<float>(rowPanelHeight) }, true);
         drawOscBadge(g, { 10.0f, y + 2.0f, 102.0f, static_cast<float>(rowPanelHeight - 4) },
-                     "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(15.5f));
-        drawRacingPanel(g, { 505.0f, y, 437.0f, static_cast<float>(rowPanelHeight) }, true);
-        drawRibbon(g, { 507.0f, y + 2.0f, 150.0f, 17.0f },
+                     "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(16.5f));
+        drawRacingPanel(g, { 508.0f, y, 434.0f, static_cast<float>(rowPanelHeight) }, true);
+        drawRibbon(g, { 510.0f, y + 2.0f, 150.0f, 17.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
                    hardwareLookAndFeel.makeBoldFont(11.5f), false);
     }
@@ -1449,7 +1478,7 @@ void R6SynthEditor::paint(juce::Graphics& g)
     const auto mixerBottom = static_cast<float>(rowTop + 5 * rowHeight + rowPanelHeight);
     const juce::Rectangle<float> mixerPanel(static_cast<float>(mixerX), static_cast<float>(rowTop),
                                             static_cast<float>(mixerWidth), mixerBottom - static_cast<float>(rowTop));
-    drawRacingPanel(g, mixerPanel);
+    drawRacingPanel(g, mixerPanel, true);
     {
         const juce::Rectangle<float> band(static_cast<float>(mixerX + 2), static_cast<float>(rowTop + 2),
                                           static_cast<float>(mixerWidth - 4), 20.0f);
@@ -1514,11 +1543,11 @@ void R6SynthEditor::paint(juce::Graphics& g)
     drawMeterColumn(g, { 1133.0f, static_cast<float>(masterStripTop + 15), 8.0f, 53.0f }, displayedPeakRight);
 
     // Bottom command centre panels (Mod Matrix is always visible).
-    drawRacingPanel(g, { 8.0f, static_cast<float>(bottomY), 340.0f, static_cast<float>(bottomHeight) });
+    drawRacingPanel(g, { 8.0f, static_cast<float>(bottomY), 340.0f, static_cast<float>(bottomHeight) }, true);
     drawRibbon(g, { 10.0f, static_cast<float>(bottomY + 2), 118.0f, 20.0f },
                "MOD MATRIX", hardwareLookAndFeel.makeBoldFont(12.5f), false);
-    drawRacingPanel(g, { 356.0f, static_cast<float>(bottomY), 450.0f, static_cast<float>(bottomHeight) });
-    drawRacingPanel(g, { 814.0f, static_cast<float>(bottomY), 348.0f, static_cast<float>(bottomHeight) });
+    drawRacingPanel(g, { 356.0f, static_cast<float>(bottomY), 450.0f, static_cast<float>(bottomHeight) }, true);
+    drawRacingPanel(g, { 814.0f, static_cast<float>(bottomY), 348.0f, static_cast<float>(bottomHeight) }, true);
     drawRibbon(g, { 816.0f, static_cast<float>(bottomY + 2), 100.0f, 20.0f },
                "GLOBAL", hardwareLookAndFeel.makeBoldFont(12.5f), false);
 
