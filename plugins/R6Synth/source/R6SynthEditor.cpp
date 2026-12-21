@@ -1845,12 +1845,20 @@ void R6SynthEditor::paint(juce::Graphics& g)
     drawRibbon(g, { 10.0f, static_cast<float>(bottomY + 2), 118.0f, 20.0f },
                "MOD MATRIX", hardwareLookAndFeel.makeBoldFont(16.0f));
     drawRacingPanel(g, { 356.0f, static_cast<float>(bottomY), 450.0f, static_cast<float>(bottomHeight) });
-    // Recessed header band behind the section tabs (artwork moulding): a
-    // darker groove with a top catch-light, tabs sit inside it.
-    g.setColour(juce::Colours::black.withAlpha(0.16f));
-    g.fillRoundedRectangle(358.0f, static_cast<float>(bottomY + 2), 248.0f, 23.0f, 3.0f);
-    g.setColour(juce::Colours::white.withAlpha(0.20f));
-    g.drawHorizontalLine(static_cast<float>(bottomY + 2) + 0.5f, 360.0f, 604.0f);
+    // Engraved recessed groove behind the ENVELOPES / LFOs / MACROS tabs:
+    // dark inset well with inner top shadow and bottom catch-light so the
+    // banners sit carved into the panel instead of floating on top.
+    {
+        const juce::Rectangle<float> groove(358.0f, static_cast<float>(bottomY + 2), 252.0f, 23.0f);
+        g.setColour(juce::Colour(0xff0b1730).withAlpha(0.55f));
+        g.fillRoundedRectangle(groove, 3.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.drawHorizontalLine(groove.getY() + 0.5f, groove.getX() + 2.0f, groove.getRight() - 2.0f);
+        g.setColour(juce::Colour(0xff9ab8e0).withAlpha(0.28f));
+        g.drawHorizontalLine(groove.getBottom() - 0.5f, groove.getX() + 2.0f, groove.getRight() - 2.0f);
+        g.setColour(inkOutline.withAlpha(0.75f));
+        g.drawRoundedRectangle(groove.reduced(0.5f), 3.0f, 1.0f);
+    }
     drawRacingPanel(g, { 814.0f, static_cast<float>(bottomY), 348.0f, static_cast<float>(bottomHeight) });
     drawRibbon(g, { 816.0f, static_cast<float>(bottomY + 2), 100.0f, 20.0f },
                "GLOBAL", hardwareLookAndFeel.makeBoldFont(16.0f));
