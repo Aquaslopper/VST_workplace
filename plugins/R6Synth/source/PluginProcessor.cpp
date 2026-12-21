@@ -109,9 +109,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
         group->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { oscId(i, "waveform"), 1 }, "Waveform",
                         juce::StringArray { "Sine", "Saw", "Pulse", "Square", "Triangle", "Noise" },
                         waveformDefaults[juce::jlimit(0, 5, i)]));
-        // Every Level knob sits at ~3/4 in the reference artwork (pointer at
-        // roughly +75 degrees), so the preset ships all six levels there.
-        add("level", "Level", { 0, 100, 0.1f }, 78.0f, "%");
+        // Every Level knob's gold arc ends at roughly +50 degrees in the
+        // reference artwork (~70% of the sweep), so the preset ships there.
+        add("level", "Level", { 0, 100, 0.1f }, 70.0f, "%");
         add("pan", "Pan", { -100, 100, 0.1f }, 0, "");
         add("octave", "Octave", { -4, 4, 1 }, 0, "");
         add("semitone", "Semitone", { -12, 12, 1 }, 0, "");
@@ -122,7 +122,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
         add("keytrack", "Key Trk", { 0, 100, 0.1f }, 0, "%");
         group->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { oscId(i, "filtermode"), 1 }, "Slope",
                         juce::StringArray { "12 dB/oct", "24 dB/oct" }, 1));
-        add("mixer", "Mixer", { 0, 100, 0.1f }, 100, "%");
+        // Mixer arcs in the artwork end at east (~85% of sweep, pointer due
+        // east), not pinned at maximum.
+        add("mixer", "Mixer", { 0, 100, 0.1f }, 85, "%");
         group->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { oscId(i, "mute"), 1 }, "Mute", false));
         group->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { oscId(i, "solo"), 1 }, "Solo", false));
         layout.add(std::move(group));
@@ -133,10 +135,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
         envelope->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { id, 1 }, name, range, value,
                            juce::AudioParameterFloatAttributes().withLabel(unit)));
     };
-    addEnvelope("attack", "Attack", { 1, 10000, 0.1f, 0.3f }, 10, "ms");
-    addEnvelope("decay", "Decay", { 1, 10000, 0.1f, 0.3f }, 100, "ms");
-    addEnvelope("sustain", "Sustain", { 0, 100, 0.1f }, 100, "%");
-    addEnvelope("release", "Release", { 1, 10000, 0.1f, 0.3f }, 200, "ms");
+    // Env 1 defaults measured from the artwork's gold arcs (arc ends at
+    // roughly Attack 40%, Decay 50%, Sustain 75%, Release 40% of sweep):
+    // the previous 10/100/100/200 ms sat at 12/25/100/31% and matched none.
+    addEnvelope("attack", "Attack", { 1, 10000, 0.1f, 0.3f }, 300, "ms");
+    addEnvelope("decay", "Decay", { 1, 10000, 0.1f, 0.3f }, 1000, "ms");
+    addEnvelope("sustain", "Sustain", { 0, 100, 0.1f }, 75, "%");
+    addEnvelope("release", "Release", { 1, 10000, 0.1f, 0.3f }, 400, "ms");
     addEnvelope("hold", "Hold", { 0, 10000, 0.1f, 0.3f }, 0, "ms");
     envelope->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "envmode", 1 }, "Mode", juce::StringArray { "ADSR", "AD", "AHDSR" }, 0));
     layout.add(std::move(envelope));
@@ -199,23 +204,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
                       juce::NormalisableRange<float> { 0, 100, 0.1f }, 0, juce::AudioParameterFloatAttributes().withLabel("%")));
     layout.add(std::move(mod));
     auto global = std::make_unique<juce::AudioProcessorParameterGroup>("global", "GLOBAL", " | ");
+    // Master arc ends at roughly +50 degrees in the artwork (~68% of sweep).
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "master", 1 }, "Master",
-                     juce::NormalisableRange<float> { -60, 6, 0.1f }, -12,
+                     juce::NormalisableRange<float> { -60, 6, 0.1f }, -15,
                      juce::AudioParameterFloatAttributes().withLabel("dB")));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "polyphony", 1 }, "Polyphony", 1, 16, 16));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "transpose", 1 }, "Transpose", -24, 24, 0,
                   juce::AudioParameterIntAttributes().withLabel("st")));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "bendrange", 1 }, "Pitch Bend", 0, 24, 12));
     global->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "voicemode", 1 }, "Voice Mode", juce::StringArray { "Poly", "Mono", "Unison" }, 0));
+    // Glide/Detune/Spread gold arcs in the artwork end at roughly 35% /
+    // 26% / 44% of sweep (measured), not all parked at minimum.
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "glide", 1 }, "Glide",
-                     juce::NormalisableRange<float> { 0, 5000, 0.1f, 0.35f }, 0,
+                     juce::NormalisableRange<float> { 0, 5000, 0.1f, 0.35f }, 250,
                      juce::AudioParameterFloatAttributes().withLabel("ms")));
     global->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "glidemode", 1 }, "Glide Mode", juce::StringArray { "Portamento", "Always" }, 0));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "unison", 1 }, "Unison", 1, r6::maxUnison, 1));
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "detune", 1 }, "Detune",
-                     juce::NormalisableRange<float> { 0, 50, 0.1f }, 0, juce::AudioParameterFloatAttributes().withLabel("cent")));
+                     juce::NormalisableRange<float> { 0, 50, 0.1f }, 13, juce::AudioParameterFloatAttributes().withLabel("cent")));
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "spread", 1 }, "Spread",
-                     juce::NormalisableRange<float> { 0, 100, 0.1f }, 0, juce::AudioParameterFloatAttributes().withLabel("%")));
+                     juce::NormalisableRange<float> { 0, 100, 0.1f }, 44, juce::AudioParameterFloatAttributes().withLabel("%")));
     layout.add(std::move(global));
     return layout;
 }
