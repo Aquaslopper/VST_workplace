@@ -310,6 +310,19 @@ void testEngine()
     osc.filterMode = 1; const auto slope24 = measure(84);
     osc.filterMode = 0; const auto slope12 = measure(84);
     assert(slope12 > slope24 * 1.1);
+    osc.filterBypass = true; const auto bypass = measure(84);
+    assert(bypass > slope12 * 1.1);
+    // Switching an active voice into bypass ramps the filtered path down to dry.
+    osc.filterBypass = false; osc.filterMode = 1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 84, 1, settings);
+    engine->render(left.data(), nullptr, 0, 512);
+    osc.filterBypass = true;
+    engine->update(settings);
+    engine->render(left.data(), nullptr, 0, length);
+    engine->applyOutputSafetyGuard(left.data(), nullptr, length);
+    for (const auto sample : left) assert(std::isfinite(sample) && sample >= -2 && sample <= 2);
+    osc.filterBypass = false;
     osc.filterMode = 1; osc.keyTrack = 0; const auto noTracking = measure(84);
     osc.keyTrack = 1; const auto tracking = measure(84);
     assert(tracking > noTracking * 1.1);
@@ -602,6 +615,31 @@ void testEngine()
         stereoDifference += std::abs(left[static_cast<size_t>(i)] - right[static_cast<size_t>(i)]);
     }
     assert(unisonDifference > 0.1 && stereoDifference > 0.1);
+
+    // Mono Unison forces at least two layers even with the Unison control at 1.
+    settings.voiceMode = 2; settings.unison = 1; settings.spread = 1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), right.data(), 0, length);
+    double monoUnisonStereoDifference = 0;
+    for (int i = 1024; i < length; ++i)
+        monoUnisonStereoDifference += std::abs(left[static_cast<size_t>(i)] - right[static_cast<size_t>(i)]);
+    assert(monoUnisonStereoDifference > 0.1);
+
+    // Evenly staggered initial phases cancel the first-sample phase-locked transient.
+    settings.voiceMode = 0; settings.unison = 2; settings.spread = 0;
+    settings.oscillators[0].waveform = 0; settings.oscillators[0].filterBypass = true;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1);
+    const auto staggeredFirst = left[0];
+    settings.unison = 1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1);
+    const auto singleFirst = left[0];
+    assert(std::abs(staggeredFirst) < std::abs(singleFirst) * 0.1 + 1.0e-7);
+
     settings.voiceMode = 2; settings.unison = 1;
     engine->prepare(48000, settings);
     engine->noteOn(1, 69, 1, settings);

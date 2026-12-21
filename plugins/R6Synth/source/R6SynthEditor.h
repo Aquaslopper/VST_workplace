@@ -181,6 +181,8 @@ private:
     std::array<Control, r6::oscillatorCount> mixerControls;
     std::array<R6ParameterControl<juce::ComboBox>, r6::oscillatorCount> filterModes;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::oscillatorCount> filterModeAttachments;
+    std::array<R6ParameterControl<juce::TextButton>, r6::oscillatorCount> filterBypassButtons;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, r6::oscillatorCount> filterBypassAttachments;
     std::array<R6ParameterControl<juce::TextButton>, r6::oscillatorCount> muteButtons, soloButtons;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, r6::oscillatorCount> muteAttachments, soloAttachments;
     float displayedPeakLeft = 0.0f, displayedPeakRight = 0.0f;

@@ -20,6 +20,7 @@ R6SynthProcessor::R6SynthProcessor()
         p.drive = parameters.getRawParameterValue(oscId(i, "drive"));
         p.keyTrack = parameters.getRawParameterValue(oscId(i, "keytrack"));
         p.filterMode = parameters.getRawParameterValue(oscId(i, "filtermode"));
+        p.filterBypass = parameters.getRawParameterValue(oscId(i, "filterbypass"));
         p.mixer = parameters.getRawParameterValue(oscId(i, "mixer"));
         p.mute = parameters.getRawParameterValue(oscId(i, "mute"));
         p.solo = parameters.getRawParameterValue(oscId(i, "solo"));
@@ -116,12 +117,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
         add("octave", "Octave", { -4, 4, 1 }, 0, "");
         add("semitone", "Semitone", { -12, 12, 1 }, 0, "");
         add("fine", "Fine", { -100, 100, 0.01f }, 0, "cent");
-        add("cutoff", "Cutoff", { 20, 20000, 0.01f, 0.25f }, 10000, "Hz");
+        add("cutoff", "Cutoff", { 20, 20000, 0.01f, 0.25f }, 20000, "Hz");
         add("resonance", "Resonance", { 0, 80, 0.1f }, 0, "%");
         add("drive", "Drive", { 0, 24, 0.1f }, 0, "dB");
         add("keytrack", "Key Trk", { 0, 100, 0.1f }, 0, "%");
         group->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { oscId(i, "filtermode"), 1 }, "Slope",
                         juce::StringArray { "12 dB/oct", "24 dB/oct" }, 1));
+        group->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { oscId(i, "filterbypass"), 1 }, "Bypass", false));
         // Mixer arcs in the artwork end at east (~85% of sweep, pointer due
         // east), not pinned at maximum.
         add("mixer", "Mixer", { 0, 100, 0.1f }, 85, "%");
@@ -238,6 +240,7 @@ r6::Settings R6SynthProcessor::snapshot() const noexcept
         s.waveform = static_cast<int>(read(p.waveform));
         s.driveDb = read(p.drive); s.keyTrack = read(p.keyTrack) * 0.01f;
         s.filterMode = static_cast<int>(read(p.filterMode));
+        s.filterBypass = read(p.filterBypass) >= 0.5f;
         s.mixerLevel = read(p.mixer) * 0.01f;
         s.mute = read(p.mute) >= 0.5f; s.solo = read(p.solo) >= 0.5f;
         s.level = read(p.level) * 0.01f; s.pan = read(p.pan) * 0.01f;

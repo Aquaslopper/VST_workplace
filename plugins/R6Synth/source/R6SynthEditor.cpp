@@ -621,6 +621,8 @@ juce::Font RacingLookAndFeel::getTextButtonFont(juce::TextButton& button, int bu
     // Mod Matrix add button: a large glossy "+" glyph, as in the artwork.
     if (button.getButtonText() == "+")
         return hardware.makeBoldFont(16.0f);
+    if (button.getButtonText() == "BYPASS")
+        return hardware.makeBoldFont(8.5f);
     return hardware.makeBoldFont(juce::jmin(11.5f, static_cast<float>(buttonHeight) * 0.58f));
 }
 
@@ -1421,6 +1423,16 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         bindPopup(mode, prefix + "filtermode");
         filterModeAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, prefix + "filtermode", mode);
 
+        auto& bypass = filterBypassButtons[static_cast<size_t>(i)];
+        bypass.setButtonText("BYPASS");
+        bypass.setTooltip("Toggle filter bypass");
+        bypass.setClickingTogglesState(true);
+        bypass.getProperties().set("r6amber", true);
+        addAndMakeVisible(bypass);
+        bindPopup(bypass, prefix + "filterbypass");
+        filterBypassAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.parameters, prefix + "filterbypass", bypass);
+
         addControl(mixerControls[static_cast<size_t>(i)], prefix + "mixer", "", nullptr, 0, true, false);
         mixerControls[static_cast<size_t>(i)].slider.setNumDecimalPlacesToDisplay(0);
         mixerControls[static_cast<size_t>(i)].slider.setTextValueSuffix("%");
@@ -2067,6 +2079,7 @@ void R6SynthEditor::resized()
 
         filterModes[static_cast<size_t>(i)].setBounds(527, y + 25, 105, 20);
         filterGlyphs[static_cast<size_t>(i)]->setBounds(530, y + 28, 28, 15);
+        filterBypassButtons[static_cast<size_t>(i)].setBounds(634, y + 25, 40, 20);
         // Filter knob centres x 694 / 762 / 830 / 896 (comfortable margin
         // inside the 508..942 panel so Key Trk never touches the border).
         auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
