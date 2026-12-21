@@ -93,7 +93,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
                 attributes = attributes.withStringFromValueFunction([](float pan, int)
                 {
                     if (std::abs(pan) < 0.05f) return juce::String("C");
-                    return juce::String(std::abs(pan), 1) + (pan < 0 ? "L" : "R");
+                    return juce::String(juce::roundToInt(std::abs(pan))) + (pan < 0 ? "L" : "R");
                 }).withValueFromStringFunction([](const juce::String& text)
                 {
                     const auto value = text.trim().toUpperCase();
@@ -156,7 +156,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
         const auto prefix = "lfo" + juce::String(i + 1) + "_";
         auto lfo = std::make_unique<juce::AudioProcessorParameterGroup>(prefix, "LFO " + juce::String(i + 1), " | ");
         lfo->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { prefix + "rate", 1 }, "Rate",
-                      juce::NormalisableRange<float> { 0.01f, 20.0f, 0.01f, 0.35f }, 1.0f));
+                      juce::NormalisableRange<float> { 0.01f, 20.0f, 0.01f, 0.35f }, 1.0f,
+                      juce::AudioParameterFloatAttributes().withLabel("Hz")));
         lfo->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { prefix + "delay", 1 }, "Delay",
                       juce::NormalisableRange<float> { 0, 10000, 1, 0.35f }, 0,
                       juce::AudioParameterFloatAttributes().withLabel("ms")));
@@ -185,7 +186,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
                      juce::NormalisableRange<float> { -60, 6, 0.1f }, -12,
                      juce::AudioParameterFloatAttributes().withLabel("dB")));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "polyphony", 1 }, "Polyphony", 1, 16, 16));
-    global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "transpose", 1 }, "Transpose", -24, 24, 0));
+    global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "transpose", 1 }, "Transpose", -24, 24, 0,
+                  juce::AudioParameterIntAttributes().withLabel("st")));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "bendrange", 1 }, "Pitch Bend", 0, 24, 12));
     global->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "voicemode", 1 }, "Voice Mode", juce::StringArray { "Poly", "Mono", "Unison" }, 0));
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "glide", 1 }, "Glide",
@@ -305,16 +307,20 @@ void R6SynthProcessor::process(juce::AudioBuffer<Sample>& buffer, juce::MidiBuff
             engine.setAftertouch(channel, -1, metadata.data[1] / 127.0f);
     }
     engine.render(left, right, position, buffer.getNumSamples());
-    Sample blockPeak = 0;
+    Sample blockPeakLeft = 0, blockPeakRight = 0;
     for (int i = 0; i < buffer.getNumSamples(); ++i)
     {
-        blockPeak = juce::jmax(blockPeak, std::abs(left[i]));
-        if (right != nullptr) blockPeak = juce::jmax(blockPeak, std::abs(right[i]));
+        blockPeakLeft = juce::jmax(blockPeakLeft, std::abs(left[i]));
+        if (right != nullptr) blockPeakRight = juce::jmax(blockPeakRight, std::abs(right[i]));
     }
-    const auto measured = static_cast<float>(blockPeak);
-    auto previous = peak.load(std::memory_order_relaxed);
-    if (measured > previous)
-        peak.compare_exchange_strong(previous, measured, std::memory_order_relaxed);
+    const auto publishPeak = [](std::atomic<float>& peak, float measured) noexcept
+    {
+        auto previous = peak.load(std::memory_order_relaxed);
+        if (measured > previous)
+            peak.compare_exchange_strong(previous, measured, std::memory_order_relaxed);
+    };
+    publishPeak(peakLeft, static_cast<float>(blockPeakLeft));
+    publishPeak(peakRight, static_cast<float>(blockPeakRight));
 }
 void R6SynthProcessor::processBlock(juce::AudioBuffer<float>& b, juce::MidiBuffer& m)
 { juce::ScopedNoDenormals guard; process(b, m, *floatEngine); }

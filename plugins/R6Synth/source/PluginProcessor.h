@@ -33,7 +33,11 @@ public:
     int getComparisonSlot() const noexcept { return activeComparisonSlot; }
     void initialiseComparison();
     bool switchComparison(int);
-    float takePeak() noexcept { return peak.exchange(0.0f, std::memory_order_relaxed); }
+    void takePeaks(float& leftPeak, float& rightPeak) noexcept
+    {
+        leftPeak = peakLeft.exchange(0.0f, std::memory_order_relaxed);
+        rightPeak = peakRight.exchange(0.0f, std::memory_order_relaxed);
+    }
 private:
     struct OscParams { std::atomic<float>* level; std::atomic<float>* pan; std::atomic<float>* cutoff;
                        std::atomic<float>* resonance; std::atomic<float>* octave;
@@ -48,7 +52,7 @@ private:
     std::array<LfoParams, r6::lfoCount> lfoParams {};
     std::array<RouteParams, r6::routeCount> routeParams {};
     std::array<std::atomic<float>*, r6::macroCount> macroParams {};
-    std::atomic<float> peak { 0.0f };
+    std::atomic<float> peakLeft { 0.0f }, peakRight { 0.0f };
     std::array<juce::MemoryBlock, 2> comparisonSlots;
     int activeComparisonSlot = 0;
     std::atomic<float> *master = nullptr, *attack = nullptr, *decay = nullptr,
