@@ -8,18 +8,22 @@
 // (ribbons, separators, meter, footer) always lines up with the controls.
 namespace
 {
+// Native canvas of the reference concept (design/R6.png, 1170x659).
+// Layout coordinates below follow the measured reference grid scaled
+// from 1672x941 by 1170/1672 (= 0.6998).
 constexpr int width = 1170;
-constexpr int height = 697;
-constexpr int bannerHeight = 88;
-constexpr int rowTop = 131;
-constexpr int rowHeight = 54;
-constexpr int rowPanelHeight = 49;
+constexpr int height = 659;
+constexpr int bannerHeight = 90;
+constexpr int rowTop = 140;
+constexpr int rowHeight = 57;
+constexpr int rowPanelHeight = 48;
 constexpr int mixerX = 954;
 constexpr int mixerWidth = 208;
-constexpr int masterStripTop = 454;
-constexpr int bottomY = 523;
-constexpr int bottomHeight = 150;
-constexpr int footerY = 677;
+// Master zone divider inside the mixer panel (channels end above it).
+constexpr int masterStripTop = 387;
+constexpr int bottomY = 481;
+constexpr int bottomHeight = 140;
+constexpr int footerY = 625;
 
 const juce::Colour goldBright { 0xffffb400 };
 const juce::Colour goldPale { 0xffffdf7e };
@@ -114,9 +118,9 @@ void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds, bool gold
     g.setColour(juce::Colours::black.withAlpha(0.42f));
     g.fillRoundedRectangle(bounds.translated(0.0f, 2.5f), 6.0f);
 
-    auto gradient = juce::ColourGradient(juce::Colour(0xff40679c), bounds.getTopLeft(),
-                                         juce::Colour(0xff0a1a33), bounds.getBottomRight(), false);
-    gradient.addColour(0.45, juce::Colour(0xff1d3a63));
+    auto gradient = juce::ColourGradient(juce::Colour(0xff2c4a80), bounds.getTopLeft(),
+                                         juce::Colour(0xff0c1a38), bounds.getBottomRight(), false);
+    gradient.addColour(0.45, juce::Colour(0xff1d3464));
     g.setGradientFill(gradient);
     g.fillRoundedRectangle(bounds, 6.0f);
 
@@ -199,7 +203,7 @@ void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::St
     drawSkewedText(g, text, textArea,
                    font, juce::Colours::white, juce::Justification::centred);
     if (checkersAtBottom)
-        drawCheckers(g, { bounds.getX() + 3.0f, bounds.getBottom() - 11.0f, 28.0f, 10.0f });
+        drawCheckers(g, { bounds.getX() + 3.0f, bounds.getBottom() - 12.0f, 34.0f, 11.0f });
 }
 
 void drawMeterColumn(juce::Graphics& g, juce::Rectangle<float> bounds, float level)
@@ -215,16 +219,17 @@ void drawMeterColumn(juce::Graphics& g, juce::Rectangle<float> bounds, float lev
     {
         const auto y = bounds.getBottom() - segmentHeight - segment * (segmentHeight + 1.5f);
         g.setColour(segment < lit ? (segment >= 9 ? juce::Colour(0xffff2d4d)
-                                                  : segment >= 7 ? juce::Colour(0xffffd23e)
-                                                                 : juce::Colour(0xff2ee66b))
-                                  : juce::Colour(0xff22466e));
-        g.fillRoundedRectangle(bounds.getX() + 2.5f, y, bounds.getWidth() - 5.0f, segmentHeight, 1.0f);
+                                                  : segment >= 7 ? juce::Colour(0xffe08a1a)
+                                                                 : juce::Colour(0xff35d435))
+                                  : juce::Colour(0xff2e5a8c));
+        g.fillRoundedRectangle(bounds.getX() + 1.5f, y, bounds.getWidth() - 3.0f, segmentHeight, 1.0f);
     }
 }
 
 void drawFooter(juce::Graphics& g, HardwareLookAndFeel& hardware)
 {
-    const juce::Rectangle<float> bounds(0.0f, static_cast<float>(footerY), static_cast<float>(width), 20.0f);
+    const juce::Rectangle<float> bounds(0.0f, static_cast<float>(footerY), static_cast<float>(width),
+                                        static_cast<float>(height - footerY));
     auto gradient = juce::ColourGradient(juce::Colour(0xff12253f), bounds.getTopLeft(),
                                          juce::Colour(0xff040912), bounds.getBottomLeft(), false);
     g.setGradientFill(gradient);
@@ -232,36 +237,40 @@ void drawFooter(juce::Graphics& g, HardwareLookAndFeel& hardware)
     g.setColour(juce::Colour(0xffc7d6ea).withAlpha(0.65f));
     g.drawHorizontalLine(bounds.getY() + 0.5f, 0.0f, bounds.getWidth());
     g.setColour(crimsonTop);
-    g.drawHorizontalLine(bounds.getY() + 1.5f, 0.0f, bounds.getWidth() * 0.42f);
+    g.drawHorizontalLine(bounds.getY() + 1.5f, 0.0f, bounds.getWidth() * 0.55f);
 
-    drawCheckers(g, { 6.0f, bounds.getY() + 3.0f, 70.0f, 14.0f });
-    drawSkewedText(g, "RR", { 84.0f, bounds.getY() + 1.0f, 42.0f, 18.0f },
-                   hardware.makeBoldFont(18.0f), crimsonTop, juce::Justification::centredLeft);
+    // Checker flag hard against the left edge, red RR logo beside it.
+    drawCheckers(g, { 2.0f, bounds.getY() + 5.0f, 78.0f, 24.0f });
+    drawSkewedText(g, "RR", { 88.0f, bounds.getY() + 4.0f, 58.0f, 26.0f },
+                   hardware.makeBoldFont(25.0f), crimsonTop, juce::Justification::centredLeft);
 
-    // Diagonal speed stripes sweeping in from the left.
-    for (int i = 0; i < 3; ++i)
+    // Tapered speed stripes sweeping right from the logo, thinning out
+    // toward the signature (white / crimson / white layered bands).
+    const auto stripe = [&g, &bounds](float y0, float y1, float yTip, juce::Colour colour)
     {
-        const auto x = 138.0f + i * 26.0f;
-        juce::Path stripe;
-        stripe.startNewSubPath(x, bounds.getBottom() - 3.0f);
-        stripe.lineTo(x + 40.0f + i * 34.0f, bounds.getBottom() - 3.0f);
-        stripe.lineTo(x + 52.0f + i * 34.0f, bounds.getY() + 5.0f);
-        stripe.lineTo(x + 14.0f, bounds.getY() + 5.0f);
-        stripe.closeSubPath();
-        g.setColour(i == 1 ? crimsonTop : juce::Colours::white.withAlpha(0.88f));
-        g.fillPath(stripe);
-    }
+        juce::Path path;
+        path.startNewSubPath(158.0f, bounds.getY() + y0);
+        path.lineTo(965.0f, bounds.getY() + yTip);
+        path.lineTo(158.0f, bounds.getY() + y1);
+        path.closeSubPath();
+        g.setColour(colour);
+        g.fillPath(path);
+    };
+    stripe(4.0f, 8.0f, 15.5f, juce::Colours::white.withAlpha(0.92f));
+    stripe(10.0f, 21.0f, 17.0f, crimsonTop);
+    stripe(23.0f, 26.0f, 18.5f, juce::Colours::white.withAlpha(0.92f));
 
-    // One contiguous signature run: measured widths so "RIDGE SYNTH" and the
-    // red "R-6" sit 8 px apart with no stranded gap at the far corner.
-    const auto signatureFont = hardware.makeBoldFont(13.5f);
-    const auto titleWidth = juce::GlyphArrangement::getStringWidth(signatureFont, "RIDGE SYNTH");
-    const auto subWidth = juce::GlyphArrangement::getStringWidth(signatureFont, "R-6");
-    const auto signatureX = bounds.getRight() - 10.0f - titleWidth - 8.0f - subWidth;
-    drawSkewedText(g, "RIDGE SYNTH", { signatureX, bounds.getY() + 1.0f, titleWidth + 4.0f, 18.0f },
-                   signatureFont, juce::Colours::white, juce::Justification::centredLeft);
-    drawSkewedText(g, "R-6", { signatureX + titleWidth + 8.0f, bounds.getY() + 1.0f, subWidth + 4.0f, 18.0f },
-                   signatureFont, crimsonTop, juce::Justification::centredLeft);
+    // One contiguous signature run at the far right: measured widths so
+    // "RIDGE SYNTH" and the larger red "R-6" sit a few px apart.
+    const auto titleFont = hardware.makeBoldFont(19.0f);
+    const auto subFont = hardware.makeBoldFont(25.0f);
+    const auto titleWidth = juce::GlyphArrangement::getStringWidth(titleFont, "RIDGE SYNTH");
+    const auto subWidth = juce::GlyphArrangement::getStringWidth(subFont, "R-6");
+    const auto signatureX = bounds.getRight() - 8.0f - titleWidth - 6.0f - subWidth;
+    drawSkewedText(g, "RIDGE SYNTH", { signatureX, bounds.getY() + 6.0f, titleWidth + 4.0f, 22.0f },
+                   titleFont, juce::Colours::white, juce::Justification::centredLeft);
+    drawSkewedText(g, "R-6", { signatureX + titleWidth + 6.0f, bounds.getY() + 4.0f, subWidth + 4.0f, 26.0f },
+                   subFont, crimsonTop, juce::Justification::centredLeft);
 }
 } // namespace
 
@@ -277,9 +286,10 @@ RacingLookAndFeel::RacingLookAndFeel(HardwareLookAndFeel& hardwareToUse) : hardw
     setColour(juce::ComboBox::arrowColourId, juce::Colour(0xffc9d6ea));
     setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff0a1a30));
     setColour(juce::ComboBox::outlineColourId, inkOutline);
-    setColour(juce::Slider::textBoxTextColourId, lcdText);
-    // Borderless readouts: no boxed background or outline around slider
-    // values (pitch stack and Mod Matrix amounts print straight on the panel).
+    setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xffe8f0ff));
+    // Readout backgrounds are decided per slider in createSliderTextBox:
+    // pitch readouts sit in dark recessed boxes, Mod Matrix amounts print
+    // straight on the panel with no box at all.
     setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
     setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     setColour(juce::Slider::textBoxHighlightColourId, juce::Colour(0xff35486e));
@@ -381,6 +391,11 @@ void RacingLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
     {
         top = crimsonTop; bottom = crimsonBottom;
     }
+    else if (properties.contains("r6blue"))
+    {
+        // BROWSER stands apart in the reference's bright browser blue.
+        top = juce::Colour(0xff5b93ec); bottom = juce::Colour(0xff2f6fe0);
+    }
     else
     {
         top = juce::Colour(0xff3d639b); bottom = juce::Colour(0xff16294d);
@@ -477,9 +492,20 @@ void RacingLookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& l
 juce::Label* RacingLookAndFeel::createSliderTextBox(juce::Slider& slider)
 {
     auto* label = LookAndFeel_V4::createSliderTextBox(slider);
-    // Borderless readout: values print straight on the panel (no white box).
-    label->setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
-    label->setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
+    if (slider.getProperties().contains("r6pitchbox"))
+    {
+        // Recessed dark value box under each pitch dial (no white outline).
+        label->setColour(juce::Label::backgroundColourId, juce::Colour(0xff0a1230));
+        label->setColour(juce::Label::outlineColourId, juce::Colour(0xff31497f));
+    }
+    else
+    {
+        // Borderless readout: values print straight on the panel.
+        label->setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
+        label->setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
+    }
+    label->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff0a1230));
+    label->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff46619f));
     const auto fontSize = juce::jlimit(9.5f, 12.0f, static_cast<float>(slider.getTextBoxHeight()) * 0.9f);
     label->setFont(hardware.makeMediumFont(fontSize));
     return label;
@@ -614,6 +640,26 @@ void RacingLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int sl
     if (style != juce::Slider::LinearHorizontal)
     {
         LookAndFeel_V4::drawLinearSlider(g, x, y, sliderWidth, sliderHeight, sliderPos, 0.0f, 0.0f, style, slider);
+        return;
+    }
+
+    if (slider.getProperties().contains("r6amount"))
+    {
+        // Mod Matrix amount: a whisper-thin track beside the numeric field;
+        // the value text (not a chunky fader thumb) carries the control.
+        const auto midY = static_cast<float>(y) + static_cast<float>(sliderHeight) * 0.5f;
+        const auto trackLeft = static_cast<float>(x);
+        const auto trackRight = static_cast<float>(x + sliderWidth);
+        g.setColour(juce::Colour(0xff33507c));
+        g.drawLine(trackLeft, midY, trackRight, midY, 2.0f);
+        if (slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0)
+        {
+            g.setColour(juce::Colours::white.withAlpha(0.75f));
+            g.drawVerticalLine((trackLeft + trackRight) * 0.5f, midY - 3.0f, midY + 3.0f);
+        }
+        const auto thumbX = juce::jlimit(trackLeft, trackRight, sliderPos);
+        g.setColour(goldBright);
+        g.fillRoundedRectangle(thumbX - 3.5f, midY - 6.0f, 7.0f, 12.0f, 2.0f);
         return;
     }
 
@@ -844,6 +890,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     setLookAndFeel(&lookAndFeel);
     favoriteButton.getProperties().set("r6star", true);
     favoriteButton.getProperties().set("r6bare", true);
+    browseButton.getProperties().set("r6blue", true);
     compareButton.getProperties().set("r6seg", 1);
     slotA.getProperties().set("r6seg", 2);
     slotB.getProperties().set("r6seg", 3);
@@ -1084,11 +1131,13 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         auto& amount = routeAmounts[static_cast<size_t>(i)];
         addControl(amount, prefix + "amount", "", &matrixPage);
         amount.slider.setSliderStyle(juce::Slider::LinearHorizontal);
-        amount.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 42, 18);
+        amount.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 38, 18);
+        amount.slider.getProperties().set("r6amount", true);
         amount.slider.textFromValueFunction = &formatAmount;
         amount.slider.valueFromTextFunction = &parseAmount;
         refreshSliderText(amount.slider);
         auto& remove = routeRemove[static_cast<size_t>(i)];
+        remove.getProperties().set("r6bare", true); // borderless × glyph, no box
         remove.setButtonText(utf8("\xc3\x97")); // multiplication sign
         remove.onClick = [this, i] { removeRoute(i); };
         matrixPage.addAndMakeVisible(remove);
@@ -1178,15 +1227,25 @@ void R6SynthEditor::addControl(Control& control, const juce::String& id, const j
     // keep those a touch smaller so "Semitone" fits its column.
     control.label.setFont(hardwareLookAndFeel.makeMediumFont(labelAbove && showTextBox ? 10.0f : 10.5f));
     auto& owner = parent != nullptr ? *parent : static_cast<juce::Component&>(*this);
+    // Parent the slider BEFORE setting its text-box style: the textbox label
+    // is created at that moment and inherits its LookAndFeel from the parent
+    // chain. Created while unparented it falls back to JUCE's default grey
+    // scheme (the white-outlined pitch readouts).
+    owner.addAndMakeVisible(control.slider);
     control.slider.setSliderStyle(juce::Slider::RotaryVerticalDrag);
     if (showTextBox)
-        control.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, textBoxWidth, 11);
+    {
+        // Mark the slider BEFORE styling: setTextBoxStyle creates the label
+        // immediately, and createSliderTextBox reads "r6pitchbox" to decide
+        // between a dark recessed box and a borderless readout.
+        control.slider.getProperties().set("r6pitchbox", true);
+        control.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, textBoxWidth, 13);
+    }
     else
     {
         control.slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         control.slider.setPopupDisplayEnabled(true, true, this);
     }
-    owner.addAndMakeVisible(control.slider);
     control.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.parameters, id, control.slider);
 }
 
@@ -1220,7 +1279,7 @@ void R6SynthEditor::placeControl(Control& control, juce::Rectangle<int> area, bo
 
 void R6SynthEditor::paint(juce::Graphics& g)
 {
-    auto background = juce::ColourGradient(juce::Colour(0xff16294d), 0.0f, 0.0f,
+    auto background = juce::ColourGradient(juce::Colour(0xff0e1e42), 0.0f, 0.0f,
                                            juce::Colour(0xff050b18), 0.0f, static_cast<float>(height), false);
     g.setGradientFill(background);
     g.fillAll();
@@ -1252,65 +1311,109 @@ void R6SynthEditor::paint(juce::Graphics& g)
 
     // Preset bar: compact recessed name display (star inside its right end),
     // tight button clusters, and an empty middle (no duplicate brand text).
-    drawRacingPanel(g, { 8.0f, 96.0f, 1154.0f, 30.0f });
+    drawRacingPanel(g, { 8.0f, 95.0f, 1154.0f, 33.0f });
     {
         g.setColour(lcdBackground);
-        g.fillRoundedRectangle(160.0f, 101.0f, 252.0f, 20.0f, 4.0f);
+        g.fillRoundedRectangle(160.0f, 100.0f, 252.0f, 22.0f, 4.0f);
         g.setColour(juce::Colours::black.withAlpha(0.7f));
-        g.drawHorizontalLine(102.0f, 164.0f, 408.0f);
+        g.drawHorizontalLine(101.0f, 164.0f, 408.0f);
         g.setColour(juce::Colour(0xff2a4a76));
-        g.drawHorizontalLine(120.0f, 164.0f, 408.0f);
+        g.drawHorizontalLine(121.0f, 164.0f, 408.0f);
         g.setColour(inkOutline);
-        g.drawRoundedRectangle(160.0f, 101.0f, 252.0f, 20.0f, 4.0f, 1.0f);
+        g.drawRoundedRectangle(160.0f, 100.0f, 252.0f, 22.0f, 4.0f, 1.0f);
     }
 
-    // Oscillator / filter rows and the mixer share one row grid.
+    // Oscillator / filter rows share one row grid (measured reference grid).
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
         const auto y = static_cast<float>(rowTop + i * rowHeight);
-        drawRacingPanel(g, { 8.0f, y, 488.0f, static_cast<float>(rowPanelHeight) });
-        drawRibbon(g, { 10.0f, y + 2.0f, 84.0f, static_cast<float>(rowPanelHeight - 4) },
-                   "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(15.0f), true);
-        drawRacingPanel(g, { 504.0f, y, 442.0f, static_cast<float>(rowPanelHeight) }, true);
-        drawRibbon(g, { 506.0f, y + 2.0f, 140.0f, 15.0f },
+        drawRacingPanel(g, { 8.0f, y, 494.0f, static_cast<float>(rowPanelHeight) });
+        drawRibbon(g, { 10.0f, y + 2.0f, 102.0f, static_cast<float>(rowPanelHeight - 4) },
+                   "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(16.0f), true);
+        drawRacingPanel(g, { 505.0f, y, 437.0f, static_cast<float>(rowPanelHeight) }, true);
+        drawRibbon(g, { 507.0f, y + 2.0f, 150.0f, 17.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
-                   hardwareLookAndFeel.makeBoldFont(11.0f), false);
+                   hardwareLookAndFeel.makeBoldFont(11.5f), false);
     }
 
-    drawRacingPanel(g, { static_cast<float>(mixerX), static_cast<float>(rowTop), static_cast<float>(mixerWidth),
-                         static_cast<float>(masterStripTop + 63 - rowTop) });
-    // Short ribbon: it must end clear of the OSC 1 knob column below it.
-    drawRibbon(g, { static_cast<float>(mixerX + 2), static_cast<float>(rowTop + 2), 78.0f, 17.0f },
-               "MIXER", hardwareLookAndFeel.makeBoldFont(12.0f), false);
-    g.setFont(hardwareLookAndFeel.makeBoldFont(11.0f));
+    // Mixer: one tall panel aligned with the six rows. Full-width crimson
+    // header band, six channel rows on their own 36 px grid, then a lighter
+    // master zone below the divider with hero knob and stereo LED meter.
+    const auto mixerBottom = static_cast<float>(rowTop + 5 * rowHeight + rowPanelHeight);
+    const juce::Rectangle<float> mixerPanel(static_cast<float>(mixerX), static_cast<float>(rowTop),
+                                            static_cast<float>(mixerWidth), mixerBottom - static_cast<float>(rowTop));
+    drawRacingPanel(g, mixerPanel);
+    {
+        const juce::Rectangle<float> band(static_cast<float>(mixerX + 2), static_cast<float>(rowTop + 2),
+                                          static_cast<float>(mixerWidth - 4), 20.0f);
+        const auto slant = 14.0f;
+        juce::Path ribbon;
+        ribbon.startNewSubPath(band.getX(), band.getY());
+        ribbon.lineTo(band.getRight(), band.getY());
+        ribbon.lineTo(band.getRight() - slant, band.getBottom());
+        ribbon.lineTo(band.getX(), band.getBottom());
+        ribbon.closeSubPath();
+        auto bandGradient = juce::ColourGradient(crimsonTop, band.getTopLeft(),
+                                                 juce::Colour(0xff8f0a2c), band.getBottomRight(), false);
+        bandGradient.addColour(0.55, juce::Colour(0xffd60f35));
+        g.setGradientFill(bandGradient);
+        g.fillPath(ribbon);
+        g.setColour(juce::Colours::white.withAlpha(0.38f));
+        g.drawHorizontalLine(band.getY() + 1.0f, band.getX() + 2.0f, band.getRight() - slant - 1.0f);
+        drawSkewedText(g, "MIXER", { band.getX() + 10.0f, band.getY() + 1.0f, 90.0f, 18.0f },
+                       hardwareLookAndFeel.makeBoldFont(13.0f), juce::Colours::white, juce::Justification::centredLeft);
+    }
+    // Lighter master zone (clipped to the panel, borders redrawn after).
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        juce::Path clip;
+        clip.addRoundedRectangle(mixerPanel, 6.0f);
+        g.reduceClipRegion(clip);
+        auto zone = juce::ColourGradient(juce::Colour(0xff2a4fa0).withAlpha(0.55f),
+                                         static_cast<float>(mixerX), static_cast<float>(masterStripTop),
+                                         juce::Colour(0xff1b3568).withAlpha(0.18f),
+                                         static_cast<float>(mixerX), mixerBottom, false);
+        g.setGradientFill(zone);
+        g.fillRect(static_cast<float>(mixerX), static_cast<float>(masterStripTop),
+                   static_cast<float>(mixerWidth), mixerBottom - static_cast<float>(masterStripTop));
+    }
+    g.setColour(inkOutline);
+    g.drawRoundedRectangle(mixerPanel.reduced(0.5f), 6.0f, 1.0f);
+    g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.50f));
+    g.drawRoundedRectangle(mixerPanel.reduced(1.5f), 5.0f, 1.0f);
+
+    g.setFont(hardwareLookAndFeel.makeBoldFont(11.5f));
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
-        const auto y = rowTop + i * rowHeight;
+        const auto cy = 186 + i * 36;
         g.setColour(juce::Colours::white);
-        g.drawText("OSC " + juce::String(i + 1), mixerX + 10, y + 10, 56, 21, juce::Justification::centredLeft);
-        g.setColour(juce::Colours::white.withAlpha(0.14f));
-        g.drawHorizontalLine(static_cast<float>(y + rowPanelHeight + 2), static_cast<float>(mixerX + 10),
-                             static_cast<float>(mixerX + mixerWidth - 10));
+        g.drawText("OSC " + juce::String(i + 1), mixerX + 12, cy - 11, 76, 22, juce::Justification::centredLeft);
+        if (i + 1 < r6::oscillatorCount)
+        {
+            g.setColour(juce::Colours::white.withAlpha(0.14f));
+            g.drawHorizontalLine(static_cast<float>(cy + 18), static_cast<float>(mixerX + 10),
+                                 static_cast<float>(mixerX + mixerWidth - 10));
+        }
     }
 
-    // Master strip at the foot of the Mixer: hero knob (label under the knob)
-    // plus a tall stereo LED meter.
-    g.setColour(juce::Colour(0xff7fd4ff).withAlpha(0.45f));
+    // Master zone: divider, skewed label, hero knob (label under the knob,
+    // placed in resized()) and the stereo LED meter beside it.
+    g.setColour(juce::Colour(0xff7fd4ff).withAlpha(0.5f));
     g.drawHorizontalLine(static_cast<float>(masterStripTop), static_cast<float>(mixerX + 8),
                          static_cast<float>(mixerX + mixerWidth - 8));
-    drawSkewedText(g, "MASTER", { static_cast<float>(mixerX + 10), static_cast<float>(masterStripTop + 8), 84.0f, 16.0f },
-                   hardwareLookAndFeel.makeBoldFont(13.0f), juce::Colours::white, juce::Justification::centredLeft);
-    drawMeterColumn(g, { 1106.0f, static_cast<float>(masterStripTop + 9), 22.0f, 48.0f }, displayedPeakLeft);
-    drawMeterColumn(g, { 1131.0f, static_cast<float>(masterStripTop + 9), 22.0f, 48.0f }, displayedPeakRight);
+    drawSkewedText(g, "MASTER", { static_cast<float>(mixerX + 12), static_cast<float>(masterStripTop + 11), 96.0f, 20.0f },
+                   hardwareLookAndFeel.makeBoldFont(15.0f), juce::Colours::white, juce::Justification::centredLeft);
+    drawMeterColumn(g, { 1122.0f, static_cast<float>(masterStripTop + 15), 8.0f, 53.0f }, displayedPeakLeft);
+    drawMeterColumn(g, { 1133.0f, static_cast<float>(masterStripTop + 15), 8.0f, 53.0f }, displayedPeakRight);
 
     // Bottom command centre panels (Mod Matrix is always visible).
-    drawRacingPanel(g, { 8.0f, static_cast<float>(bottomY), 362.0f, static_cast<float>(bottomHeight) });
-    drawRibbon(g, { 10.0f, static_cast<float>(bottomY + 2), 128.0f, 18.0f },
-               "MOD MATRIX", hardwareLookAndFeel.makeBoldFont(12.0f), false);
-    drawRacingPanel(g, { 378.0f, static_cast<float>(bottomY), 448.0f, static_cast<float>(bottomHeight) });
-    drawRacingPanel(g, { 834.0f, static_cast<float>(bottomY), 328.0f, static_cast<float>(bottomHeight) });
-    drawRibbon(g, { 836.0f, static_cast<float>(bottomY + 2), 96.0f, 18.0f },
-               "GLOBAL", hardwareLookAndFeel.makeBoldFont(12.0f), false);
+    drawRacingPanel(g, { 8.0f, static_cast<float>(bottomY), 340.0f, static_cast<float>(bottomHeight) });
+    drawRibbon(g, { 10.0f, static_cast<float>(bottomY + 2), 118.0f, 20.0f },
+               "MOD MATRIX", hardwareLookAndFeel.makeBoldFont(12.5f), false);
+    drawRacingPanel(g, { 356.0f, static_cast<float>(bottomY), 450.0f, static_cast<float>(bottomHeight) });
+    drawRacingPanel(g, { 814.0f, static_cast<float>(bottomY), 348.0f, static_cast<float>(bottomHeight) });
+    drawRibbon(g, { 816.0f, static_cast<float>(bottomY + 2), 100.0f, 20.0f },
+               "GLOBAL", hardwareLookAndFeel.makeBoldFont(12.5f), false);
 
     drawFooter(g, hardwareLookAndFeel);
 }
@@ -1319,72 +1422,95 @@ void R6SynthEditor::resized()
 {
     // Preset bar: compact display with the star inside it, SAVE cluster tight
     // to its right, and one contiguous segmented A/B switch at the far right.
-    browseButton.setBounds(14, 101, 86, 20);
-    previousButton.setBounds(104, 101, 24, 20);
-    nextButton.setBounds(132, 101, 24, 20);
-    presetName.setBounds(168, 101, 200, 20);
-    favoriteButton.setBounds(376, 101, 28, 20);
-    saveButton.setBounds(418, 101, 54, 20);
-    saveAsButton.setBounds(476, 101, 70, 20);
-    initButton.setBounds(878, 101, 54, 20);
-    undoButton.setBounds(936, 101, 58, 20);
-    redoButton.setBounds(998, 101, 58, 20);
-    compareButton.setBounds(1060, 101, 42, 20);
-    slotA.setBounds(1103, 101, 26, 20);
-    slotB.setBounds(1130, 101, 26, 20);
+    browseButton.setBounds(14, 100, 86, 22);
+    previousButton.setBounds(104, 100, 24, 22);
+    nextButton.setBounds(132, 100, 24, 22);
+    presetName.setBounds(168, 100, 200, 22);
+    favoriteButton.setBounds(376, 100, 28, 22);
+    saveButton.setBounds(418, 100, 54, 22);
+    saveAsButton.setBounds(476, 100, 70, 22);
+    initButton.setBounds(878, 100, 54, 22);
+    undoButton.setBounds(936, 100, 58, 22);
+    redoButton.setBounds(998, 100, 58, 22);
+    compareButton.setBounds(1060, 100, 42, 22);
+    slotA.setBounds(1103, 100, 26, 22);
+    slotB.setBounds(1130, 100, 26, 22);
 
+    // Row geometry measured from the reference artwork (native 1170x659):
+    // waveform combo right of the badge, pitch dial+value stacks, then
+    // Level/Pan with knob centres on the panel midline and labels sharing
+    // one baseline. Filter knobs follow the same rule (Cutoff larger,
+    // centres aligned, labels on the same baseline).
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
         const int y = rowTop + i * rowHeight;
-        waveformLabels[static_cast<size_t>(i)].setBounds(100, y + 3, 110, 10);
-        waveforms[static_cast<size_t>(i)].setBounds(100, y + 14, 110, 18);
-        waveformGlyphs[static_cast<size_t>(i)]->setBounds(104, y + 16, 26, 13);
-        // Pitch stack: label over knob + borderless value (reference pattern).
-        placeControl(oscillatorControls[static_cast<size_t>(i)][0], { 216, y + 2, 38, 44 });
-        placeControl(oscillatorControls[static_cast<size_t>(i)][1], { 260, y + 2, 46, 44 });
-        placeControl(oscillatorControls[static_cast<size_t>(i)][2], { 312, y + 2, 44, 44 });
-        // Level/Pan and the filter knobs share one size and one label baseline.
-        placeControl(oscillatorControls[static_cast<size_t>(i)][3], { 362, y + 8, 56, 38 }, false);
-        placeControl(oscillatorControls[static_cast<size_t>(i)][4], { 424, y + 8, 56, 38 }, false);
-        filterModes[static_cast<size_t>(i)].setBounds(510, y + 19, 124, 18);
-        filterGlyphs[static_cast<size_t>(i)]->setBounds(514, y + 21, 26, 13);
-        for (int n = 0; n < 4; ++n)
-            placeControl(oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 5)],
-                         { 640 + n * 78, y + 8, 68, 38 }, false);
-        placeControl(mixerControls[static_cast<size_t>(i)], { 1035, y + 8, 25, 25 });
-        soloButtons[static_cast<size_t>(i)].setBounds(1092, y + 10, 24, 21);
-        muteButtons[static_cast<size_t>(i)].setBounds(1120, y + 10, 24, 21);
+        waveformLabels[static_cast<size_t>(i)].setBounds(108, y + 9, 120, 13);
+        waveforms[static_cast<size_t>(i)].setBounds(108, y + 25, 120, 20);
+        waveformGlyphs[static_cast<size_t>(i)]->setBounds(112, y + 29, 26, 13);
+        // Pitch stack: label over a small dial with its value box below.
+        placeControl(oscillatorControls[static_cast<size_t>(i)][0], { 240, y + 5, 44, 40 });
+        placeControl(oscillatorControls[static_cast<size_t>(i)][1], { 287, y + 5, 44, 40 });
+        placeControl(oscillatorControls[static_cast<size_t>(i)][2], { 334, y + 5, 44, 40 });
+        // Level (centre x 413) and Pan (centre x 464).
+        auto& level = oscillatorControls[static_cast<size_t>(i)][3];
+        level.slider.setBounds(398, y + 8, 30, 30);
+        level.label.setBounds(389, y + 38, 48, 10);
+        auto& pan = oscillatorControls[static_cast<size_t>(i)][4];
+        pan.slider.setBounds(449, y + 8, 30, 30);
+        pan.label.setBounds(440, y + 38, 48, 10);
+
+        filterModes[static_cast<size_t>(i)].setBounds(533, y + 25, 110, 20);
+        filterGlyphs[static_cast<size_t>(i)]->setBounds(537, y + 29, 26, 13);
+        // Filter knob centres x 694 / 770 / 843 / 905, centres aligned at
+        // panel +21, labels sharing the +38 baseline.
+        auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
+        cutoff.slider.setBounds(679, y + 6, 30, 30);
+        cutoff.label.setBounds(666, y + 38, 56, 10);
+        static constexpr int filterCentres[] = { 770, 843, 905 };
+        for (int n = 0; n < 3; ++n)
+        {
+            auto& knob = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 6)];
+            knob.slider.setBounds(filterCentres[n] - 13, y + 8, 26, 26);
+            knob.label.setBounds(filterCentres[n] - 28, y + 38, 56, 10);
+        }
+
+        // Mixer channel row on its own 36 px grid (centres y 186 + i*36).
+        const int cy = 186 + i * 36;
+        placeControl(mixerControls[static_cast<size_t>(i)], { 1053, cy - 14, 28, 28 });
+        soloButtons[static_cast<size_t>(i)].setBounds(1100, cy - 9, 20, 18);
+        muteButtons[static_cast<size_t>(i)].setBounds(1124, cy - 9, 20, 18);
     }
-    placeControl(master, { 1023, masterStripTop + 12, 54, 48 }, false);
+    // Master hero knob: centre (1067, 425), label centred underneath.
+    placeControl(master, { 1041, 403, 52, 57 }, false);
 
     // Mod Matrix header pager + add button, clear of the ribbon.
-    previousRoutePage.setBounds(224, bottomY + 2, 24, 19);
-    routePageLabel.setBounds(250, bottomY + 2, 54, 19);
-    nextRoutePage.setBounds(306, bottomY + 2, 24, 19);
-    addRoute.setBounds(332, bottomY + 2, 24, 19);
-    matrixPage.setBounds(16, bottomY + 28, 346, 114);
-    routeSourceLabel.setBounds(0, 0, 84, 12);
-    routeAmountLabel.setBounds(90, 0, 88, 12);
-    routeDestinationLabel.setBounds(184, 0, 122, 12);
+    previousRoutePage.setBounds(232, bottomY + 2, 20, 18);
+    routePageLabel.setBounds(254, bottomY + 2, 48, 18);
+    nextRoutePage.setBounds(304, bottomY + 2, 20, 18);
+    addRoute.setBounds(326, bottomY + 2, 20, 18);
+    matrixPage.setBounds(16, bottomY + 27, 324, 106);
+    routeSourceLabel.setBounds(2, 2, 104, 12);
+    routeAmountLabel.setBounds(112, 2, 56, 12);
+    routeDestinationLabel.setBounds(174, 2, 124, 12);
 
-    sectionTabs[0].setBounds(386, bottomY + 3, 120, 19);
-    sectionTabs[1].setBounds(510, bottomY + 3, 68, 19);
-    sectionTabs[2].setBounds(582, bottomY + 3, 76, 19);
-    envelopePage.setBounds(386, bottomY + 27, 432, 115);
-    lfoPage.setBounds(386, bottomY + 27, 432, 115);
-    macroPage.setBounds(386, bottomY + 27, 432, 115);
-    envelopeGraph.setBounds(2, 26, 174, 85);
+    sectionTabs[0].setBounds(358, bottomY + 2, 108, 21);
+    sectionTabs[1].setBounds(470, bottomY + 2, 60, 21);
+    sectionTabs[2].setBounds(534, bottomY + 2, 72, 21);
+    envelopePage.setBounds(364, bottomY + 27, 434, 106);
+    lfoPage.setBounds(364, bottomY + 27, 434, 106);
+    macroPage.setBounds(364, bottomY + 27, 434, 106);
+    envelopeGraph.setBounds(2, 30, 168, 68);
     for (int e = 0; e < 4; ++e)
     {
-        envelopeTabs[static_cast<size_t>(e)].setBounds(2 + e * 52, 2, 48, 18);
-        envelopeModes[static_cast<size_t>(e)].setBounds(280, 2, 140, 20);
+        envelopeTabs[static_cast<size_t>(e)].setBounds(2 + e * 53, 2, 49, 19);
+        envelopeModes[static_cast<size_t>(e)].setBounds(310, 2, 100, 20);
     }
-    envelopeModeLabel.setBounds(236, 4, 40, 16);
+    envelopeModeLabel.setBounds(268, 4, 38, 16);
     layoutEnvelopeControls();
 
     for (int l = 0; l < r6::lfoCount; ++l)
     {
-        const int y = 6 + l * 56;
+        const int y = 2 + l * 50;
         lfoTitleLabels[static_cast<size_t>(l)].setBounds(2, y + 16, 42, 14);
         placeControl(lfoControls[static_cast<size_t>(l)][0], { 50, y + 8, 64, 42 }, false);
         placeControl(lfoControls[static_cast<size_t>(l)][1], { 120, y + 8, 64, 42 }, false);
@@ -1394,26 +1520,33 @@ void R6SynthEditor::resized()
         lfoSyncs[static_cast<size_t>(l)].setBounds(348, y + 14, 72, 20);
     }
     for (int i = 0; i < r6::macroCount; ++i)
-        placeControl(macroControls[static_cast<size_t>(i)], { 16 + i * 104, 32, 88, 51 }, false);
+        placeControl(macroControls[static_cast<size_t>(i)], { 16 + i * 104, 36, 88, 51 }, false);
 
     // GLOBAL: two aligned rows. Labels share one baseline per row, combos
     // share one height and width rhythm, knobs sit on the combo centreline.
-    polyphonyLabel.setBounds(842, bottomY + 25, 58, 11);
-    polyphony.setBounds(842, bottomY + 38, 58, 20);
-    voiceModeLabel.setBounds(906, bottomY + 25, 70, 11);
-    voiceMode.setBounds(906, bottomY + 38, 70, 20);
-    bendLabel.setBounds(982, bottomY + 25, 66, 11);
-    bendBox.setBounds(982, bottomY + 38, 66, 20);
-    transposeLabel.setBounds(1054, bottomY + 25, 58, 11);
-    transposeBox.setBounds(1054, bottomY + 38, 58, 20);
-    placeControl(glideControl, { 1118, bottomY + 25, 36, 39 });
+    // GLOBAL rows measured from the artwork: row 1 labels share the +28
+    // baseline, combos sit at +46 with centres on the Glide knob centre;
+    // row 2 labels at +86, combos at +104, Detune/Spread knob centres at
+    // x 1038 / 1102 on the combo centreline.
+    polyphonyLabel.setBounds(827, bottomY + 28, 58, 13);
+    polyphony.setBounds(827, bottomY + 46, 58, 21);
+    voiceModeLabel.setBounds(900, bottomY + 28, 70, 13);
+    voiceMode.setBounds(900, bottomY + 46, 70, 21);
+    bendLabel.setBounds(982, bottomY + 28, 58, 13);
+    bendBox.setBounds(982, bottomY + 46, 58, 21);
+    transposeLabel.setBounds(1052, bottomY + 28, 49, 13);
+    transposeBox.setBounds(1052, bottomY + 46, 49, 21);
+    glideControl.label.setBounds(1113, bottomY + 28, 34, 13);
+    glideControl.slider.setBounds(1119, bottomY + 45, 22, 22);
 
-    glideModeLabel.setBounds(842, bottomY + 88, 112, 11);
-    glideMode.setBounds(842, bottomY + 101, 112, 20);
-    unisonLabel.setBounds(960, bottomY + 88, 60, 11);
-    unisonBox.setBounds(960, bottomY + 101, 60, 20);
-    placeControl(detuneControl, { 1026, bottomY + 88, 60, 42 });
-    placeControl(spreadControl, { 1092, bottomY + 88, 60, 42 });
+    glideModeLabel.setBounds(827, bottomY + 86, 93, 13);
+    glideMode.setBounds(827, bottomY + 104, 93, 21);
+    unisonLabel.setBounds(940, bottomY + 86, 62, 13);
+    unisonBox.setBounds(940, bottomY + 104, 62, 21);
+    detuneControl.label.setBounds(1018, bottomY + 84, 40, 13);
+    detuneControl.slider.setBounds(1024, bottomY + 93, 28, 28);
+    spreadControl.label.setBounds(1082, bottomY + 84, 40, 13);
+    spreadControl.slider.setBounds(1088, bottomY + 93, 28, 28);
 
     refreshRoutes();
 }
@@ -1489,7 +1622,7 @@ void R6SynthEditor::layoutEnvelopeControls()
     const int cellWidth = count >= 5 ? 44 : count == 4 ? 56 : 68;
     const int gap = count >= 5 ? 6 : count == 4 ? 8 : 14;
     const int totalWidth = count * cellWidth + (count - 1) * gap;
-    int x = 182 + (248 - totalWidth) / 2;
+    int x = 179 + (248 - totalWidth) / 2;
     for (int index : order)
     {
         auto& control = envelopeControls[static_cast<size_t>(selectedEnvelope)][static_cast<size_t>(index)];
@@ -1499,9 +1632,10 @@ void R6SynthEditor::layoutEnvelopeControls()
             control.slider.setVisible(false);
             continue;
         }
-        // Fixed 36 px knobs (placeControl caps the diameter at area-13):
-        // same family as the synth-row knobs, centred against the graph.
-        placeControl(control, { x, 46, cellWidth, 49 }, false);
+        // Fixed 36 px knobs (placeControl caps the diameter at area-13),
+        // centred on the graph midline (first centre x 207 in ADSR mode,
+        // matching the reference knob centres).
+        placeControl(control, { x, 43, cellWidth, 49 }, false);
         control.label.setVisible(true);
         control.slider.setVisible(true);
         x += cellWidth + gap;
@@ -1527,12 +1661,12 @@ void R6SynthEditor::refreshRoutes()
     for (int i = 0; i < r6::routeCount; ++i)
     {
         const auto visible = i >= routePageOffset && i < routePageOffset + 4 && i < lastRouteCount;
-        const int y = 16 + (i - routePageOffset) * 24;
-        routeSources[static_cast<size_t>(i)].setBounds(0, y, 84, 20);
-        routeAmounts[static_cast<size_t>(i)].slider.setBounds(90, y, 88, 20);
+        const int y = 19 + (i - routePageOffset) * 22;
+        routeSources[static_cast<size_t>(i)].setBounds(2, y, 104, 18);
+        routeAmounts[static_cast<size_t>(i)].slider.setBounds(112, y, 56, 18);
         routeAmounts[static_cast<size_t>(i)].label.setVisible(false);
-        routeDestinations[static_cast<size_t>(i)].setBounds(184, y, 122, 20);
-        routeRemove[static_cast<size_t>(i)].setBounds(310, y, 22, 20);
+        routeDestinations[static_cast<size_t>(i)].setBounds(174, y, 124, 18);
+        routeRemove[static_cast<size_t>(i)].setBounds(302, y, 20, 18);
         routeSources[static_cast<size_t>(i)].setVisible(visible);
         routeDestinations[static_cast<size_t>(i)].setVisible(visible);
         routeAmounts[static_cast<size_t>(i)].slider.setVisible(visible);
