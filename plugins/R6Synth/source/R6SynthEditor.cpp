@@ -582,7 +582,7 @@ void RacingLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
         g.setColour(colour);
         auto area = button.getLocalBounds();
         if (button.getToggleState())
-            area.removeFromRight(juce::jmin(12, area.getWidth() * 18 / 100));
+            area.removeFromRight(8); // measured text centre after the slanted tab end
         g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1);
         return;
     }
@@ -602,13 +602,16 @@ void RacingLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
     {
         if (toggled)
         {
-            const auto slant = juce::jmin(12.0f, bounds.getWidth() * 0.18f);
+            const bool sectionTab = properties.contains("r6sectab");
+            const auto slant = sectionTab ? 16.0f : juce::jmin(12.0f, bounds.getWidth() * 0.18f);
             juce::Path ribbon;
             ribbon.startNewSubPath(bounds.getX(), bounds.getY());
             ribbon.lineTo(bounds.getRight(), bounds.getY());
             ribbon.lineTo(bounds.getRight() - slant, bounds.getBottom());
             ribbon.lineTo(bounds.getX(), bounds.getBottom());
             ribbon.closeSubPath();
+            if (sectionTab)
+                ribbon = ribbon.createPathWithRoundedCorners(4.0f);
             { juce::Graphics::ScopedSaveState saved(g); if (!enabled) g.setOpacity(0.45f); paintGlossRibbon(g, ribbon, bounds); }
         }
         else
@@ -1885,18 +1888,30 @@ void R6SynthEditor::paint(juce::Graphics& g)
     drawRibbon(g, { 10.0f, static_cast<float>(bottomY + 2), 118.0f, 20.0f },
                "MOD MATRIX", hardwareLookAndFeel.makeBoldFont(16.0f));
     drawRacingPanel(g, { 356.0f, static_cast<float>(bottomY), 450.0f, static_cast<float>(bottomHeight) });
-    // Engraved recessed groove behind the ENVELOPES / LFOs / MACROS tabs,
-    // aligned directly behind sectionTabs (x=358..606, y=bottomY+3..bottomY+24).
+    // Continuous angular tab rail measured from design/R6.png: top edge
+    // x=356..655 at y=482, bottom edge x=356..638 at y=504. The earlier
+    // rounded capsule stopped at the MACROS button and does not match the art.
     {
-        const juce::Rectangle<float> groove(358.0f, static_cast<float>(bottomY + 3), 248.0f, 21.0f);
-        g.setColour(juce::Colour(0xff0b1730).withAlpha(0.55f));
-        g.fillRoundedRectangle(groove, 3.0f);
-        g.setColour(juce::Colours::black.withAlpha(0.55f));
-        g.drawHorizontalLine(groove.getY() + 0.5f, groove.getX() + 2.0f, groove.getRight() - 2.0f);
-        g.setColour(juce::Colour(0xff9ab8e0).withAlpha(0.28f));
-        g.drawHorizontalLine(groove.getBottom() - 0.5f, groove.getX() + 2.0f, groove.getRight() - 2.0f);
+        const float railTop = static_cast<float>(bottomY + 6);
+        const float railBottom = railTop + 22.0f;
+        juce::Path rail;
+        rail.startNewSubPath(356.0f, railTop);
+        rail.lineTo(655.0f, railTop);
+        rail.lineTo(638.0f, railBottom);
+        rail.lineTo(356.0f, railBottom);
+        rail.closeSubPath();
+        auto railFill = juce::ColourGradient(juce::Colour(0xff1b315c), 356.0f, railTop,
+                                             juce::Colour(0xff17294d), 356.0f, railBottom, false);
+        g.setGradientFill(railFill);
+        g.fillPath(rail);
         g.setColour(inkOutline.withAlpha(0.75f));
-        g.drawRoundedRectangle(groove.reduced(0.5f), 3.0f, 1.0f);
+        g.strokePath(rail, juce::PathStrokeType(1.0f));
+        g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.62f));
+        g.strokePath(rail, juce::PathStrokeType(1.0f));
+        // Slanted separator from the LFO field into MACROS, measured at
+        // x=580 top / x=558 bottom in the reference.
+        g.setColour(juce::Colour(0xff9ab8e0).withAlpha(0.30f));
+        g.drawLine(580.0f, railTop + 1.0f, 558.0f, railBottom - 1.0f, 1.0f);
     }
     drawRacingPanel(g, { 814.0f, static_cast<float>(bottomY), 348.0f, static_cast<float>(bottomHeight) });
     drawRibbon(g, { 816.0f, static_cast<float>(bottomY + 2), 100.0f, 20.0f },
@@ -1994,11 +2009,12 @@ void R6SynthEditor::resized()
     // Master hero knob: centre (1070, 417), label centred underneath.
     placeControl(master, { 1043, 392, 56, 62 }, false);
 
-    // Mod Matrix header pager + add button, clear of the ribbon and right border.
-    previousRoutePage.setBounds(270, bottomY + 3, 20, 18);
-    routePageLabel.setBounds(220, bottomY + 3, 46, 18);
-    nextRoutePage.setBounds(292, bottomY + 3, 20, 18);
-    addRoute.setBounds(316, bottomY + 3, 20, 18);
+    // Header widgets follow the artwork: 30x20 add button at (308, 484),
+    // with the page counter and arrows laid out to its left.
+    routePageLabel.setBounds(212, bottomY + 3, 46, 18);
+    previousRoutePage.setBounds(262, bottomY + 3, 20, 18);
+    nextRoutePage.setBounds(284, bottomY + 3, 20, 18);
+    addRoute.setBounds(308, bottomY + 8, 30, 20);
     matrixPage.setBounds(16, bottomY + 27, 324, 106);
     routeSourceLabel.setBounds(2, 2, 92, 12);
     routeAmountLabel.setBounds(100, 2, 60, 12);
@@ -2006,9 +2022,11 @@ void R6SynthEditor::resized()
 
     // Section tabs sit INSIDE the panel top (a few px below the rim, like
     // every other banner in the artwork) — they must not break the border.
-    sectionTabs[0].setBounds(358, bottomY + 3, 108, 21);
-    sectionTabs[1].setBounds(470, bottomY + 3, 60, 21);
-    sectionTabs[2].setBounds(534, bottomY + 3, 72, 21);
+    // Match the reference title positions: ENVELOPES text centre x=414,
+    // LFOs centre x=519, MACROS centre x=611; the final strip tapers at x=638.
+    sectionTabs[0].setBounds(356, bottomY + 6, 124, 22);
+    sectionTabs[1].setBounds(480, bottomY + 6, 78, 22);
+    sectionTabs[2].setBounds(580, bottomY + 6, 62, 22);
     envelopePage.setBounds(364, bottomY + 27, 434, 106);
     lfoPage.setBounds(364, bottomY + 27, 434, 106);
     macroPage.setBounds(364, bottomY + 27, 434, 106);
