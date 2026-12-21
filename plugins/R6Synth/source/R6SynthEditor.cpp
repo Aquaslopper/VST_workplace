@@ -1543,9 +1543,9 @@ void R6SynthEditor::resized()
     glideMode.setBounds(827, bottomY + 104, 93, 21);
     unisonLabel.setBounds(940, bottomY + 86, 62, 13);
     unisonBox.setBounds(940, bottomY + 104, 62, 21);
-    detuneControl.label.setBounds(1018, bottomY + 86, 40, 13);
+    detuneControl.label.setBounds(1018, bottomY + 84, 40, 13);
     detuneControl.slider.setBounds(1024, bottomY + 93, 28, 28);
-    spreadControl.label.setBounds(1082, bottomY + 86, 40, 13);
+    spreadControl.label.setBounds(1082, bottomY + 84, 40, 13);
     spreadControl.slider.setBounds(1088, bottomY + 93, 28, 28);
 
     refreshRoutes();
