@@ -221,7 +221,7 @@ void drawMeterColumn(juce::Graphics& g, juce::Rectangle<float> bounds, float lev
         g.setColour(segment < lit ? (segment >= 9 ? juce::Colour(0xffff2d4d)
                                                   : segment >= 7 ? juce::Colour(0xffe08a1a)
                                                                  : juce::Colour(0xff35d435))
-                                  : juce::Colour(0xff22466e));
+                                  : juce::Colour(0xff2e5a8c));
         g.fillRoundedRectangle(bounds.getX() + 1.5f, y, bounds.getWidth() - 3.0f, segmentHeight, 1.0f);
     }
 }
@@ -390,6 +390,11 @@ void RacingLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
     else if (toggled)
     {
         top = crimsonTop; bottom = crimsonBottom;
+    }
+    else if (properties.contains("r6blue"))
+    {
+        // BROWSER stands apart in the reference's bright browser blue.
+        top = juce::Colour(0xff5b93ec); bottom = juce::Colour(0xff2f6fe0);
     }
     else
     {
@@ -885,6 +890,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     setLookAndFeel(&lookAndFeel);
     favoriteButton.getProperties().set("r6star", true);
     favoriteButton.getProperties().set("r6bare", true);
+    browseButton.getProperties().set("r6blue", true);
     compareButton.getProperties().set("r6seg", 1);
     slotA.getProperties().set("r6seg", 2);
     slotB.getProperties().set("r6seg", 3);
@@ -1131,6 +1137,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         amount.slider.valueFromTextFunction = &parseAmount;
         refreshSliderText(amount.slider);
         auto& remove = routeRemove[static_cast<size_t>(i)];
+        remove.getProperties().set("r6bare", true); // borderless × glyph, no box
         remove.setButtonText(utf8("\xc3\x97")); // multiplication sign
         remove.onClick = [this, i] { removeRoute(i); };
         matrixPage.addAndMakeVisible(remove);
