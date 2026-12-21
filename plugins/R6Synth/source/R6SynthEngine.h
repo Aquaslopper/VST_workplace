@@ -22,9 +22,9 @@ struct LfoSettings { float rate = 1.0f, delay = 0.0f; int shape = 0; bool sync =
 
 struct OscillatorSettings
 {
-    float level = 0.0f, pan = 0.0f, cutoff = 8000.0f, resonance = 0.0f;
+    float level = 1.0f, pan = 0.0f, cutoff = 8000.0f, resonance = 0.0f;
     float octave = 0.0f, semitone = 0.0f, fine = 0.0f;
-    float driveDb = 0.0f, keyTrack = 0.0f, mixerLevel = 1.0f;
+    float driveDb = 0.0f, keyTrack = 0.8f, mixerLevel = 0.8f;
     int waveform = 0; // sine, saw, pulse, square, triangle, noise
     int filterMode = 1; // 0 = 12 dB/oct, 1 = 24 dB/oct
     bool filterBypass = false, mute = false, solo = false;
@@ -49,6 +49,16 @@ struct Settings
     std::array<ModRoute, routeCount> routes {};
     int activeRoutes = 4;
     double bpm = 120.0;
+
+    Settings() noexcept
+    {
+        static constexpr int waveformDefaults[] { 1, 2, 4, 1, 5, 0 };
+        for (int i = 0; i < oscillatorCount; ++i)
+        {
+            oscillators[static_cast<size_t>(i)].waveform = waveformDefaults[i];
+            oscillators[static_cast<size_t>(i)].mute = i != 0;
+        }
+    }
 };
 
 // JUCE ADSR supplies the envelope curve; the wrapper adds AD and a hold stage.
@@ -111,8 +121,6 @@ class Engine
         std::array<Sample, maxUnison> layerRatio {};
         std::array<Sample, maxUnison> phaseOffset {};
         juce::SmoothedValue<Sample> level, pan, waveformFade, mixerGain, drive, filterFade, cutoffFrequency, glideFrequency;
-        Sample appliedDrive = Sample(1);
-        int driveUpdateCounter = 0;
         int appliedMode = 1, requestedMode = 1;
         float lastPitchMod = 0.0f, lastCutoffMod = 0.0f, lastDriveMod = 0.0f;
         int layerCount = 1;
@@ -304,10 +312,8 @@ public:
                 const auto filterWet = osc.appliedMode == 2 ? Sample(0) : Sample(1);
                 osc.filterFade.setCurrentAndTargetValue(filterWet);
                 osc.drive.reset(rate, 0.02);
-                osc.appliedDrive = juce::Decibels::decibelsToGain(static_cast<Sample>(s.driveDb));
-                osc.drive.setCurrentAndTargetValue(osc.appliedDrive);
-                osc.filter.setDrive(osc.appliedDrive);
-                osc.driveUpdateCounter = 0;
+                osc.drive.setCurrentAndTargetValue(driveGain(s.driveDb));
+                osc.filter.setDrive(Sample(1));
                 osc.mixerGain.reset(rate, 0.02);
                 osc.mixerGain.setCurrentAndTargetValue(mixGain(s, soloed));
                 osc.level.reset(rate, 0.02);
@@ -358,7 +364,7 @@ public:
                     osc.level.setTargetValue(static_cast<Sample>(s.level));
                 osc.mixerGain.setTargetValue(mixGain(s, soloed));
                 if (!settingsKnown || s.driveDb != old.driveDb)
-                    osc.drive.setTargetValue(juce::Decibels::decibelsToGain(static_cast<Sample>(juce::jlimit(0.0f, 24.0f, s.driveDb + 24.0f * osc.lastDriveMod))));
+                    osc.drive.setTargetValue(driveGain(s.driveDb + 24.0f * osc.lastDriveMod));
                 if (!settingsKnown || s.filterMode != old.filterMode || s.filterBypass != old.filterBypass)
                 {
                     osc.requestedMode = effectiveFilterMode(s);
@@ -529,7 +535,7 @@ public:
             osc.filter.reset();
             osc.filterSleeping = true;
             osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
-            osc.drive.setTargetValue(juce::Decibels::decibelsToGain(static_cast<Sample>(settings.oscillators[static_cast<size_t>(i)].driveDb)));
+            osc.drive.setTargetValue(driveGain(settings.oscillators[static_cast<size_t>(i)].driveDb));
             setFrequency(osc, note, channel, settings.oscillators[static_cast<size_t>(i)], settings, true, 0.0f);
             if (glide)
             {
@@ -693,8 +699,7 @@ public:
                         if (driveMod != osc.lastDriveMod)
                         {
                             osc.lastDriveMod = driveMod;
-                            const auto driveDb = juce::jlimit(0.0f, 24.0f, settings.driveDb + 24.0f * driveMod);
-                            osc.drive.setTargetValue(juce::Decibels::decibelsToGain(static_cast<Sample>(driveDb)));
+                            osc.drive.setTargetValue(driveGain(settings.driveDb + 24.0f * driveMod));
                         }
                         const auto pitchMod = juce::jlimit(-1.0f, 1.0f, pitches[static_cast<size_t>(index)]);
                         if (pitchMod != osc.lastPitchMod)
@@ -749,12 +754,6 @@ public:
                         osc.changingMode = false;
                         osc.filterFade.setTargetValue(osc.appliedMode == 2 ? Sample(0) : Sample(1));
                     }
-                    if (drive != osc.appliedDrive && (++osc.driveUpdateCounter >= 32 || !osc.drive.isSmoothing()))
-                    {
-                        osc.filter.setDrive(drive);
-                        osc.appliedDrive = drive;
-                        osc.driveUpdateCounter = 0;
-                    }
                     if (osc.cutoffFrequency.isSmoothing())
                         osc.filter.setCutoffFrequencyHz(osc.cutoffFrequency.getNextValue());
                     if ((level == Sample(0) && !osc.level.isSmoothing())
@@ -767,8 +766,24 @@ public:
                     osc.filterSleeping = false;
                     const bool enabled = osc.audible || osc.waveform == 5
                         || (osc.previousWaveform == 5 && osc.waveformFade.isSmoothing());
-                    const std::array<Sample, 2> dry { enabled ? source[0] * level : Sample(0),
-                                                       enabled ? source[1] * level : Sample(0) };
+                    std::array<Sample, 2> dry { enabled ? source[0] * level : Sample(0),
+                                                enabled ? source[1] * level : Sample(0) };
+                    if (drive > Sample(1))
+                    {
+                        const auto driveBlend = juce::jlimit(Sample(0), Sample(1), (drive - Sample(1)) * Sample(2));
+                        const auto compensation = Sample(1) / std::tanh(drive);
+                        for (auto& channel : dry)
+                        {
+                            const auto amplified = channel * drive;
+                            const auto saturated = std::tanh(amplified) * compensation;
+                            channel = amplified + (saturated - amplified) * driveBlend;
+                        }
+                    }
+                    else
+                    {
+                        dry[0] *= drive;
+                        dry[1] *= drive;
+                    }
                     auto filtered = dry;
                     if (osc.appliedMode != 2)
                     {
@@ -869,6 +884,10 @@ private:
     static Sample mixGain(const OscillatorSettings& osc, bool soloed) noexcept
     {
         return osc.mute || (soloed && !osc.solo) ? Sample(0) : static_cast<Sample>(osc.mixerLevel);
+    }
+    static Sample driveGain(float driveDb) noexcept
+    {
+        return juce::Decibels::decibelsToGain(static_cast<Sample>(juce::jlimit(0.0f, 24.0f, driveDb)));
     }
     void setCutoff(Oscillator& osc, int note, const OscillatorSettings& settings, float modulation = 0.0f) noexcept
     {

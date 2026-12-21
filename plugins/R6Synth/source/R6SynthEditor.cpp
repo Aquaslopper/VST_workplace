@@ -2347,7 +2347,7 @@ void R6SynthEditor::removeRoute(int index)
 
 void R6SynthEditor::updatePresetDisplay()
 {
-    const auto name = processor.parameters.state.getProperty("presetName", "Ridge Lead 01").toString();
+    const auto name = processor.parameters.state.getProperty("presetName", "Init").toString();
     if (presetName.getText() != name) presetName.setText(name, juce::dontSendNotification);
     favoriteButton.setToggleState(static_cast<bool>(processor.parameters.state.getProperty("favorite", true)), juce::dontSendNotification);
     slotA.setToggleState(processor.getComparisonSlot() == 0, juce::dontSendNotification);

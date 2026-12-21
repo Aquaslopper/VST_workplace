@@ -8,6 +8,49 @@
 #include <memory>
 #include <vector>
 
+struct DriveMetrics
+{
+    double rms = 0.0;
+    double thirdHarmonic = 0.0;
+};
+
+template <typename Sample>
+DriveMetrics measureDrive(float driveDb)
+{
+    constexpr int sampleRate = 48000;
+    constexpr int windowStart = 512;
+    constexpr int windowLength = 9600; // exactly 88 cycles of A4
+    constexpr int blockLength = windowStart + windowLength;
+    r6::Settings settings;
+    settings.masterDb = 0.0f;
+    settings.envelope = { 0.001f, 0.01f, 1.0f, 0.01f };
+    auto& oscillator = settings.oscillators[0];
+    oscillator.waveform = 0; // sine, so saturation-generated harmonics are measurable
+    oscillator.level = 1.0f;
+    oscillator.mixerLevel = 1.0f;
+    oscillator.driveDb = driveDb;
+    oscillator.filterBypass = true;
+
+    r6::Engine<Sample> engine;
+    engine.prepare(sampleRate, settings);
+    engine.noteOn(1, 69, 1.0f, settings);
+    std::vector<Sample> left(static_cast<size_t>(blockLength));
+    engine.render(left.data(), nullptr, 0, blockLength);
+
+    double sumSquares = 0.0, harmonicReal = 0.0, harmonicImag = 0.0;
+    for (int i = windowStart; i < blockLength; ++i)
+    {
+        const auto sample = static_cast<double>(left[static_cast<size_t>(i)]);
+        assert(std::isfinite(sample));
+        sumSquares += sample * sample;
+        const auto phase = 2.0 * juce::MathConstants<double>::pi * 3.0 * 440.0 * i / sampleRate;
+        harmonicReal += sample * std::cos(phase);
+        harmonicImag -= sample * std::sin(phase);
+    }
+    return { std::sqrt(sumSquares / windowLength),
+             2.0 * std::hypot(harmonicReal, harmonicImag) / windowLength };
+}
+
 template <typename Sample>
 void testEngine()
 {
@@ -44,6 +87,11 @@ void testEngine()
     }
     assert(onsetAudible);
 
+    const auto cleanDrive = measureDrive<Sample>(0.0f);
+    const auto saturatedDrive = measureDrive<Sample>(18.0f);
+    assert(saturatedDrive.rms >= cleanDrive.rms);
+    assert(saturatedDrive.thirdHarmonic > cleanDrive.thirdHarmonic + 0.01);
+
     auto engine = std::make_unique<r6::Engine<Sample>>();
     r6::Settings settings;
     settings.oscillators[0].level = 1.0f;
@@ -61,6 +109,20 @@ void testEngine()
     assert(factorySettings.voiceMode == 0);
     assert(factorySettings.unison == 1);
     assert(factorySettings.masterDb == 0.0f);
+    assert(factorySettings.glide == 0.0f);
+    assert(factorySettings.detune == 0.0f);
+    assert(factorySettings.spread == 0.0f);
+    assert(factorySettings.activeRoutes == 4);
+    for (const auto& route : factorySettings.routes)
+        assert(route.source == 0 && route.destination == 0 && route.amount == 0.0f);
+    static constexpr int expectedDefaultWaveforms[] { 1, 2, 4, 1, 5, 0 };
+    for (int i = 0; i < r6::oscillatorCount; ++i)
+    {
+        const auto& osc = factorySettings.oscillators[static_cast<size_t>(i)];
+        assert(osc.level == 1.0f && osc.mixerLevel == 0.8f && osc.keyTrack == 0.8f);
+        assert(osc.mute == (i != 0));
+        assert(osc.waveform == expectedDefaultWaveforms[i]);
+    }
     factorySettings.envelope = { 0.3f, 1.0f, 0.75f, 0.4f };
     static constexpr int factoryWaveforms[] { 1, 2, 4, 1, 5, 0 };
     for (int i = 0; i < r6::oscillatorCount; ++i)
@@ -181,12 +243,14 @@ void testEngine()
 
     // A sleeping filter must become audible when its oscillator is brought up.
     settings = {};
+    settings.oscillators[0].level = 0.0f;
     settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
     engine->prepare(48000, settings);
     engine->noteOn(1, 69, 1, settings);
     engine->render(left.data(), nullptr, 0, 1024);
     for (int i = 0; i < 1024; ++i) assert(left[static_cast<size_t>(i)] == 0);
     settings.oscillators[1].level = 1;
+    settings.oscillators[1].mute = false;
     engine->update(settings);
     engine->render(left.data(), nullptr, 0, length);
     double awakened = 0;
@@ -276,7 +340,7 @@ void testEngine()
         settings = {};
         settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
         auto& s = settings.oscillators[static_cast<size_t>(channel)];
-        s.level = 1; s.waveform = 1; s.cutoff = 800; s.resonance = 0.2f;
+        s.level = 1; s.waveform = 1; s.cutoff = 800; s.resonance = 0.2f; s.mute = false;
         engine->prepare(48000, settings);
         engine->noteOn(1, 72, 1, settings);
         engine->render(left.data(), nullptr, 0, length);
@@ -316,6 +380,7 @@ void testEngine()
     for (int channel = 0; channel < r6::oscillatorCount; ++channel)
     {
         settings.oscillators[static_cast<size_t>(channel)].level = 1;
+        settings.oscillators[static_cast<size_t>(channel)].mute = false;
         engine->prepare(48000, settings);
         engine->noteOn(1, 69, 1, settings);
         engine->render(left.data(), right.data(), 0, length);
@@ -337,6 +402,7 @@ void testEngine()
         auto& isolated = settings.oscillators[static_cast<size_t>(channel)];
         auto& other = settings.oscillators[static_cast<size_t>((channel + 1) % r6::oscillatorCount)];
         isolated.level = other.level = 1;
+        isolated.mute = other.mute = false;
         isolated.pan = -1; isolated.solo = true; other.pan = 1;
         engine->prepare(48000, settings);
         engine->noteOn(1, 69, 1, settings);
@@ -348,6 +414,7 @@ void testEngine()
     settings = {};
     settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
     settings.oscillators[0].level = settings.oscillators[1].level = 1;
+    settings.oscillators[1].mute = false;
     settings.oscillators[0].solo = true;
     settings.oscillators[1].pan = 1;
     settings.oscillators[0].pan = -1;
@@ -445,6 +512,7 @@ void testEngine()
     // All eight routing slots accept a source, amount, and destination.
     settings = {};
     settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[0].level = 0.0f;
     settings.activeRoutes = r6::routeCount;
     settings.macros[0] = 1.0f;
     for (int slot = 0; slot < r6::routeCount; ++slot)
@@ -480,6 +548,7 @@ void testEngine()
         const int target = destination <= 24 ? (destination - 1) % 6 : 0;
         auto& targetOsc = settings.oscillators[static_cast<size_t>(target)];
         targetOsc.level = 0.3f; targetOsc.waveform = 1; targetOsc.cutoff = 900; targetOsc.driveDb = 6;
+        targetOsc.mute = false;
         engine->prepare(48000, settings);
         engine->noteOn(1, 72, 1, settings);
         engine->render(left.data(), nullptr, 0, length);
@@ -561,6 +630,7 @@ void testEngine()
     settings = {};
     settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
     settings.oscillators[1].level = 1;
+    settings.oscillators[1].mute = false;
     settings.oscillators[1].waveform = 1;
     settings.oscillators[1].semitone = 7;
     engine->prepare(48000, settings);
