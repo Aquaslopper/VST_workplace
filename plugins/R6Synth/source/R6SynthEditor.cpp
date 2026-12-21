@@ -857,8 +857,10 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
         g.drawEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f, 1.0f);
     }
 
-    // Top-left specular highlight removed: the radial dome gradient on the cap
-    // already provides clean metallic shading without a bright white spot.
+    // Subtle inner metallic bevel on the cap (replaces the old specular spot).
+    g.setColour(juce::Colour(0xff6b7c9c).withAlpha(0.32f));
+    g.drawEllipse(centre.x - faceRadius + 1.0f, centre.y - faceRadius + 1.0f,
+                  (faceRadius - 1.0f) * 2.0f, (faceRadius - 1.0f) * 2.0f, 0.9f);
 
     // Thin gold value arc in the bezel track, from the minimum position to
     // the exact value. Drawn as a filled annulus sector (flat radial ends,
@@ -1692,8 +1694,9 @@ void R6SynthEditor::paint(juce::Graphics& g)
                    hardwareLookAndFeel.makeBoldFont(13.5f));
 
         // Pitch value boxes: recessed dark wells (shadowed top edge, lit
-        // bottom edge) with micro stepper arrows at the right edge. The
-        // slider textboxes sit transparent over these wells.
+        // Pitch value boxes: clean recessed dark wells (shadowed top edge, lit
+        // bottom edge), no micro stepper arrows inside. The slider textboxes
+        // sit transparent over these wells.
         for (int n = 0; n < 3; ++n)
         {
             const juce::Rectangle<float> box(static_cast<float>(pitchBoxX[n]),
@@ -1710,21 +1713,6 @@ void R6SynthEditor::paint(juce::Graphics& g)
             g.drawHorizontalLine(box.getBottom() - 1.0f, box.getX() + 3.0f, box.getRight() - 3.0f);
             g.setColour(inkOutline);
             g.drawRoundedRectangle(box.reduced(0.5f), 3.0f, 1.0f);
-
-            const auto arrowX = box.getRight() - 6.5f;
-            g.setColour(juce::Colour(0xffd7e5f5).withAlpha(0.95f));
-            juce::Path upArrow;
-            upArrow.startNewSubPath(arrowX - 3.0f, box.getY() + 5.0f);
-            upArrow.lineTo(arrowX + 3.0f, box.getY() + 5.0f);
-            upArrow.lineTo(arrowX, box.getY() + 2.0f);
-            upArrow.closeSubPath();
-            g.fillPath(upArrow);
-            juce::Path downArrow;
-            downArrow.startNewSubPath(arrowX - 3.0f, box.getY() + 8.0f);
-            downArrow.lineTo(arrowX + 3.0f, box.getY() + 8.0f);
-            downArrow.lineTo(arrowX, box.getY() + 11.0f);
-            downArrow.closeSubPath();
-            g.fillPath(downArrow);
         }
     }
 
@@ -1870,10 +1858,8 @@ void R6SynthEditor::resized()
             control.label.setBounds(pitchBoxX[n], y + 8, pitchBoxWidth, 11);
             control.slider.setBounds(pitchBoxX[n], y + 20, pitchBoxWidth, 26);
             const int boxY = y + pitchBoxTopOffset;
-            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][0].setBounds(
-                pitchBoxX[n] + pitchBoxWidth - 10, boxY + 1, 10, 6);
-            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(
-                pitchBoxX[n] + pitchBoxWidth - 10, boxY + 7, 10, 6);
+            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][0].setBounds(0, 0, 0, 0);
+            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(0, 0, 0, 0);
         }
         // Level (centre x 409) and Pan (centre x 464), knob centres on the
         // panel midline (measured in the artwork: rim centre y 159 on row 1).
@@ -2121,11 +2107,11 @@ void R6SynthEditor::refreshRoutes()
     routePageLabel.setText(juce::String(routePageOffset + 1) + "-" + juce::String(juce::jmin(lastRouteCount, routePageOffset + 4))
                                + " / " + juce::String(lastRouteCount), juce::dontSendNotification);
     const bool showPager = lastRouteCount > 4; // artwork header carries only the + button
-    previousRoutePage.setVisible(showPager);
-    nextRoutePage.setVisible(showPager);
-    routePageLabel.setVisible(showPager);
-    previousRoutePage.setEnabled(routePageOffset > 0);
-    nextRoutePage.setEnabled(routePageOffset + 4 < lastRouteCount);
+    previousRoutePage.setVisible(false);
+    nextRoutePage.setVisible(false);
+    routePageLabel.setVisible(false);
+    previousRoutePage.setEnabled(false);
+    nextRoutePage.setEnabled(false);
     addRoute.setEnabled(lastRouteCount < r6::routeCount);
 }
 void R6SynthEditor::removeRoute(int index)
