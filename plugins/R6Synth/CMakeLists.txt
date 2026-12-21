@@ -2,6 +2,7 @@ juce_add_binary_data(R6SynthArtwork
     NAMESPACE R6SynthArtwork
     HEADER_NAME R6SynthArtwork.h
     SOURCES "${CMAKE_CURRENT_LIST_DIR}/../../design/R6.png"
+            "${CMAKE_CURRENT_LIST_DIR}/../../design/background.png"
 )
 
 juce_add_plugin(R6Synth

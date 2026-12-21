@@ -977,7 +977,8 @@ void R6SynthEditor::GlyphOverlay::paint(juce::Graphics& g)
 
 R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     : AudioProcessorEditor(p), processor(p),
-      header(juce::ImageCache::getFromMemory(R6SynthArtwork::R6_png, R6SynthArtwork::R6_pngSize))
+      header(juce::ImageCache::getFromMemory(R6SynthArtwork::R6_png, R6SynthArtwork::R6_pngSize)),
+      backgroundPlate(juce::ImageCache::getFromMemory(R6SynthArtwork::background_png, R6SynthArtwork::background_pngSize))
 {
     setLookAndFeel(&lookAndFeel);
     favoriteButton.getProperties().set("r6star", true);
@@ -1374,6 +1375,16 @@ void R6SynthEditor::placeControl(Control& control, juce::Rectangle<int> area, bo
 
 void R6SynthEditor::paint(juce::Graphics& g)
 {
+    // Base plate: the supplied background artwork. Its banner scene flows
+    // down into the toolbar opening (the road stays visible between the
+    // button clusters) and the footer is baked into the plate. Fallback:
+    // procedural navy field + banner crop if the plate is absent.
+    if (backgroundPlate.isValid())
+    {
+        g.drawImage(backgroundPlate, 0, 0, width, height, 0, 0, backgroundPlate.getWidth(), backgroundPlate.getHeight());
+    }
+    else
+    {
     auto background = juce::ColourGradient(juce::Colour(0xff0e1e42), 0.0f, 0.0f,
                                            juce::Colour(0xff050b18), 0.0f, static_cast<float>(height), false);
     g.setGradientFill(background);
@@ -1403,10 +1414,11 @@ void R6SynthEditor::paint(juce::Graphics& g)
         g.setColour(juce::Colours::black.withAlpha(0.6f));
         g.drawHorizontalLine(static_cast<float>(bannerHeight + 5), 0.0f, static_cast<float>(width));
     }
+    } // fallback plate
 
-    // Preset bar: compact recessed name display (star inside its right end),
-    // tight button clusters, and an empty middle (no duplicate brand text).
-    drawRacingPanel(g, { 8.0f, 95.0f, 1154.0f, 33.0f });
+    // Preset bar: the controls float over the artwork opening (no
+    // full-width panel through the car scene) — compact recessed name
+    // display (star inside its right end), tight clusters, open middle.
     {
         g.setColour(lcdBackground);
         g.fillRoundedRectangle(160.0f, 100.0f, 252.0f, 22.0f, 4.0f);
@@ -1510,7 +1522,8 @@ void R6SynthEditor::paint(juce::Graphics& g)
     drawRibbon(g, { 816.0f, static_cast<float>(bottomY + 2), 100.0f, 20.0f },
                "GLOBAL", hardwareLookAndFeel.makeBoldFont(12.5f), false);
 
-    drawFooter(g, hardwareLookAndFeel);
+    if (!backgroundPlate.isValid())
+        drawFooter(g, hardwareLookAndFeel); // baked into the plate otherwise
 }
 
 void R6SynthEditor::resized()
