@@ -109,7 +109,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
         group->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { oscId(i, "waveform"), 1 }, "Waveform",
                         juce::StringArray { "Sine", "Saw", "Pulse", "Square", "Triangle", "Noise" },
                         waveformDefaults[juce::jlimit(0, 5, i)]));
-        add("level", "Level", { 0, 100, 0.1f }, i == 0 ? 100.0f : 0.0f, "%");
+        // Every Level knob sits at ~3/4 in the reference artwork (pointer at
+        // roughly +75 degrees), so the preset ships all six levels there.
+        add("level", "Level", { 0, 100, 0.1f }, 78.0f, "%");
         add("pan", "Pan", { -100, 100, 0.1f }, 0, "");
         add("octave", "Octave", { -4, 4, 1 }, 0, "");
         add("semitone", "Semitone", { -12, 12, 1 }, 0, "");

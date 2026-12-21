@@ -636,103 +636,106 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
     if (outerRadius < 3.0f) return;
 
     const auto angle = startAngle + position * (endAngle - startAngle);
-    const auto arcRadius = outerRadius * 0.90f;
-    const auto arcWidth = juce::jlimit(1.6f, outerRadius * 0.24f, 4.5f);
+    const auto arcRadius = outerRadius * 0.80f;
+    const auto arcWidth = juce::jlimit(1.8f, outerRadius * 0.19f, 4.2f);
 
-    // JUCE Path::addArc angles use the same convention as slider rotary
-    // angles (0 = top-centre, clockwise), so pass them through unchanged.
-    // startAsNewSubPath=true is essential: without it the first lineTo inside
-    // addArc starts the path at (0, 0), drawing a stray spike from the
-    // component origin to the arc (the yellow corner-spike on every knob).
-    {
-        juce::Path track;
-        track.addArc(centre.x - arcRadius, centre.y - arcRadius, arcRadius * 2.0f, arcRadius * 2.0f,
-                     startAngle, endAngle, true);
-        g.setColour(juce::Colour(0xff0a1526).withAlpha(0.85f));
-        g.strokePath(track, juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
-
-    // Blazing amber value arc (from centre for bipolar controls such as Pan).
+    // Value-arc span (from centre for bipolar controls such as Pan). The arc
+    // itself is stroked after the face: in the artwork it sits on the rim,
+    // hugging the face edge — lemon yellow (sampled ~#FCDE1C), not amber,
+    // with a soft bloom bleeding onto the panel. There is no separate track
+    // arc and no endpoint ticks in the artwork; the rim gradient is the track.
+    // Path::addArc needs startAsNewSubPath=true, or its first implicit lineTo
+    // starts at (0, 0) and spikes across the knob.
     const bool bipolar = slider.getProperties().contains("r6bipolar");
     const auto arcStart = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
     const auto from = bipolar ? juce::jmin(arcStart, angle) : arcStart;
     const auto to = bipolar ? juce::jmax(arcStart, angle) : angle;
-    if (std::abs(to - from) > 0.001f)
-    {
-        juce::Path arc;
-        arc.addArc(centre.x - arcRadius, centre.y - arcRadius, arcRadius * 2.0f, arcRadius * 2.0f,
-                   from, to, true);
-        g.setColour(juce::Colour(0xffff8f00).withAlpha(0.22f));
-        g.strokePath(arc, juce::PathStrokeType(arcWidth * 1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(goldBright);
-        g.strokePath(arc, juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(goldPale);
-        g.strokePath(arc, juce::PathStrokeType(arcWidth * 0.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
+    const juce::Colour lemon { 0xfffcde1c };
 
-    // Silver endpoint ticks.
-    for (float tickAngle : { startAngle, endAngle })
-    {
-        const auto sinA = std::sin(tickAngle);
-        const auto cosA = -std::cos(tickAngle);
-        g.setColour(juce::Colour(0xffc7d2e4).withAlpha(0.8f));
-        g.drawLine(centre.x + (arcRadius - arcWidth * 0.9f) * sinA, centre.y + (arcRadius - arcWidth * 0.9f) * cosA,
-                   centre.x + (arcRadius + arcWidth * 0.9f) * sinA, centre.y + (arcRadius + arcWidth * 0.9f) * cosA, 1.2f);
-    }
-
-    const auto bodyRadius = outerRadius * 0.80f;
+    const auto bodyRadius = outerRadius * 0.84f;
     for (int layer = 3; layer >= 1; --layer)
     {
-        g.setColour(juce::Colours::black.withAlpha(0.16f / static_cast<float>(layer)));
-        g.fillEllipse(centre.x - bodyRadius - layer * 0.8f, centre.y - bodyRadius + layer * 0.7f,
-                      (bodyRadius + layer * 0.8f) * 2.0f, (bodyRadius + layer * 0.8f) * 2.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.13f / static_cast<float>(layer)));
+        g.fillEllipse(centre.x - bodyRadius - layer * 0.7f, centre.y - bodyRadius + layer * 0.8f,
+                      (bodyRadius + layer * 0.7f) * 2.0f, (bodyRadius + layer * 0.7f) * 2.0f);
     }
 
-    // Metallic outer ring.
+    // Thin metallic rim: bright at the top-left, falling away to dark at the
+    // bottom-right — the artwork's rim lighting (thick bright on Pan's left).
     {
-        auto ring = juce::ColourGradient(juce::Colour(0xffeef2f8), centre.x - bodyRadius, centre.y - bodyRadius,
-                                         juce::Colour(0xff596476), centre.x + bodyRadius, centre.y + bodyRadius, false);
-        ring.addColour(0.45, juce::Colour(0xff8b96a9));
-        ring.addColour(0.75, juce::Colour(0xffd7dee8));
+        auto ring = juce::ColourGradient(juce::Colour(0xffe0e7f3), centre.x - bodyRadius, centre.y - bodyRadius,
+                                         juce::Colour(0xff303a4c), centre.x + bodyRadius, centre.y + bodyRadius, false);
+        ring.addColour(0.45, juce::Colour(0xff7a879e));
         g.setGradientFill(ring);
         g.fillEllipse(centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.drawEllipse(centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f, 1.0f);
     }
 
-    // Glossy jet-black face.
-    const auto faceRadius = bodyRadius * 0.82f;
+    // Face: deep navy, lighter at the top-left, near-black at the bottom-right
+    // (sampled centre ~#262E42 in the artwork).
+    const auto faceRadius = outerRadius * 0.75f;
     {
-        auto face = juce::ColourGradient(juce::Colour(0xff565f73), centre.x - faceRadius, centre.y - faceRadius,
-                                         juce::Colour(0xff05070c), centre.x + faceRadius, centre.y + faceRadius, false);
+        auto face = juce::ColourGradient(juce::Colour(0xff3e4a64), centre.x - faceRadius, centre.y - faceRadius,
+                                         juce::Colour(0xff111927), centre.x + faceRadius, centre.y + faceRadius, false);
+        face.addColour(0.5, juce::Colour(0xff262e42));
         g.setGradientFill(face);
         g.fillEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f);
-        g.setColour(juce::Colours::black.withAlpha(0.65f));
+        g.setColour(juce::Colours::black.withAlpha(0.60f));
         g.drawEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f, 1.0f);
     }
 
-    // Domed glass highlight.
+    // Soft domed-glass sheen high on the face.
     {
         juce::Graphics::ScopedSaveState saved(g);
         juce::Path clip;
         clip.addEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f);
         g.reduceClipRegion(clip);
-        auto glass = juce::ColourGradient(juce::Colours::white.withAlpha(0.22f), centre.x, centre.y - faceRadius,
-                                          juce::Colours::white.withAlpha(0.0f), centre.x, centre.y + faceRadius * 0.25f, false);
+        auto glass = juce::ColourGradient(juce::Colours::white.withAlpha(0.14f), centre.x, centre.y - faceRadius,
+                                          juce::Colours::white.withAlpha(0.0f), centre.x, centre.y + faceRadius * 0.30f, false);
         g.setGradientFill(glass);
-        g.fillEllipse(centre.x - faceRadius * 0.92f, centre.y - faceRadius * 1.05f, faceRadius * 1.7f, faceRadius * 1.25f);
+        g.fillEllipse(centre.x - faceRadius * 0.85f, centre.y - faceRadius * 1.02f, faceRadius * 1.55f, faceRadius * 1.10f);
     }
 
-    // Pointer line and centre cap.
-    const auto sinP = std::sin(angle);
-    const auto cosP = -std::cos(angle);
-    const auto pointerWidth = juce::jmax(1.3f, outerRadius * 0.07f);
-    g.setColour(juce::Colours::black.withAlpha(0.55f));
-    g.drawLine(centre.x + faceRadius * 0.18f * sinP, centre.y + faceRadius * 0.18f * cosP + 0.8f,
-               centre.x + faceRadius * 0.78f * sinP, centre.y + faceRadius * 0.78f * cosP + 0.8f, pointerWidth + 0.5f);
-    g.setColour(juce::Colour(0xfffff3d6));
-    g.drawLine(centre.x + faceRadius * 0.18f * sinP, centre.y + faceRadius * 0.18f * cosP,
-               centre.x + faceRadius * 0.78f * sinP, centre.y + faceRadius * 0.78f * cosP, pointerWidth);
-    g.setColour(juce::Colour(0xff9aa7ba));
-    g.fillEllipse(centre.x - faceRadius * 0.12f, centre.y - faceRadius * 0.12f, faceRadius * 0.24f, faceRadius * 0.24f);
+    // Lemon value arc on the rim with bloom: two wide faint passes under a
+    // saturated core and a pale luminous centre line.
+    if (std::abs(to - from) > 0.001f)
+    {
+        juce::Path arc;
+        arc.addArc(centre.x - arcRadius, centre.y - arcRadius, arcRadius * 2.0f, arcRadius * 2.0f,
+                   from, to, true);
+        g.setColour(lemon.withAlpha(0.10f));
+        g.strokePath(arc, juce::PathStrokeType(arcWidth * 2.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(lemon.withAlpha(0.17f));
+        g.strokePath(arc, juce::PathStrokeType(arcWidth * 1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(lemon);
+        g.strokePath(arc, juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(juce::Colour(0xfffff0aa).withAlpha(0.90f));
+        g.strokePath(arc, juce::PathStrokeType(arcWidth * 0.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    // Short pointer tick at the rim (lemon; silver for a centred bipolar
+    // control such as Pan, whose arc is then empty). No centre cap.
+    {
+        const auto sinP = std::sin(angle);
+        const auto cosP = -std::cos(angle);
+        const auto tickWidth = juce::jlimit(1.6f, outerRadius * 0.15f, 3.2f);
+        const auto r1 = outerRadius * 0.58f;
+        const auto r2 = outerRadius * 0.75f;
+        const bool centredBipolar = bipolar && std::abs(position - 0.5f) < 0.001f;
+        const auto tickColour = centredBipolar ? juce::Colour(0xffebf0fa) : juce::Colour(0xfffee640);
+        const auto drawTick = [&g, centre, sinP, cosP, r1, r2, tickWidth, tickColour] (float dx, float dy, juce::Colour colour)
+        {
+            const juce::Point<float> a(centre.x + r1 * sinP + dx, centre.y + r1 * cosP + dy);
+            const juce::Point<float> b(centre.x + r2 * sinP + dx, centre.y + r2 * cosP + dy);
+            g.setColour(colour);
+            g.drawLine(a.x, a.y, b.x, b.y, tickWidth);
+            g.fillEllipse(a.x - tickWidth * 0.5f, a.y - tickWidth * 0.5f, tickWidth, tickWidth);
+            g.fillEllipse(b.x - tickWidth * 0.5f, b.y - tickWidth * 0.5f, tickWidth, tickWidth);
+        };
+        drawTick(0.8f, 0.8f, juce::Colours::black.withAlpha(0.45f));
+        drawTick(0.0f, 0.0f, tickColour);
+    }
 }
 
 void RacingLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int sliderWidth, int sliderHeight,
@@ -1543,27 +1546,30 @@ void R6SynthEditor::resized()
         placeControl(oscillatorControls[static_cast<size_t>(i)][0], { 240, y + 5, 44, 40 });
         placeControl(oscillatorControls[static_cast<size_t>(i)][1], { 287, y + 5, 44, 40 });
         placeControl(oscillatorControls[static_cast<size_t>(i)][2], { 334, y + 5, 44, 40 });
-        // Level (centre x 413) and Pan (centre x 464).
+        // Level (centre x 409) and Pan (centre x 464), knob centres at
+        // panel +19 (measured in the artwork: rim centre y 159 on row 1).
+        // Labels sit at +36 so the glyphs clear the panel's bottom line.
         auto& level = oscillatorControls[static_cast<size_t>(i)][3];
-        level.slider.setBounds(398, y + 8, 30, 30);
-        level.label.setBounds(389, y + 38, 48, 10);
+        level.slider.setBounds(394, y + 4, 30, 30);
+        level.label.setBounds(385, y + 36, 48, 11);
         auto& pan = oscillatorControls[static_cast<size_t>(i)][4];
-        pan.slider.setBounds(449, y + 8, 30, 30);
-        pan.label.setBounds(440, y + 38, 48, 10);
+        pan.slider.setBounds(449, y + 4, 30, 30);
+        pan.label.setBounds(440, y + 36, 48, 11);
 
         filterModes[static_cast<size_t>(i)].setBounds(533, y + 25, 110, 20);
         filterGlyphs[static_cast<size_t>(i)]->setBounds(537, y + 29, 26, 13);
-        // Filter knob centres x 694 / 770 / 843 / 905, centres aligned at
-        // panel +21, labels sharing the +38 baseline.
+        // Filter knob centres x 694 / 770 / 843 / 905. Cutoff is the larger
+        // hero knob (36 px bounds, centre panel +20, matching the artwork's
+        // ~34 px rim); the three small knobs share the +20 centre line.
         auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
-        cutoff.slider.setBounds(679, y + 6, 30, 30);
-        cutoff.label.setBounds(666, y + 38, 56, 10);
+        cutoff.slider.setBounds(676, y + 2, 36, 36);
+        cutoff.label.setBounds(666, y + 36, 56, 11);
         static constexpr int filterCentres[] = { 770, 843, 905 };
         for (int n = 0; n < 3; ++n)
         {
             auto& knob = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 6)];
-            knob.slider.setBounds(filterCentres[n] - 13, y + 8, 26, 26);
-            knob.label.setBounds(filterCentres[n] - 28, y + 38, 56, 10);
+            knob.slider.setBounds(filterCentres[n] - 13, y + 7, 26, 26);
+            knob.label.setBounds(filterCentres[n] - 28, y + 36, 56, 11);
         }
 
         // Mixer channel row on its own 36 px grid (centres y 186 + i*36).
