@@ -516,10 +516,12 @@ void PluginProcessor::prepareToPlay(double sr, int samplesPerBlock)
     smoothDrive.setCurrentAndTargetValue(1.0 + std::pow(f(m_driveamt) * 0.01, 2.0) * 4.0);
 
     reset();
+    prepared.store(true, std::memory_order_relaxed);
 }
 
 void PluginProcessor::releaseResources()
 {
+    prepared.store(false, std::memory_order_relaxed);
     reset();
 }
 
@@ -907,6 +909,15 @@ template <typename Sample>
 void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer& midi)
 {
     const int numSamples = buffer.getNumSamples();
+
+    // Defensive: some scanners/hosts probe processBlock before prepareToPlay
+    // (or after releaseResources). Delay lines/filters are not valid yet, so
+    // emit silence instead of touching unprepared DSP state.
+    if (! prepared.load(std::memory_order_relaxed))
+    {
+        buffer.clear();
+        return;
+    }
 
     if (auto* outBus = getBus(false, 0); outBus == nullptr || !outBus->isEnabled())
     {

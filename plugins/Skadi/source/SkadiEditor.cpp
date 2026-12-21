@@ -921,6 +921,11 @@ void SkadiEditor::placeStepper(const juce::String& id, juce::Rectangle<int> boun
 //-------------------------------------------------------------------------
 void SkadiEditor::layoutAll()
 {
+    // waves[]/wheels[] are indexed directly below (waves[0] = ...): they must
+    // be sized before any assignment, or editor creation is UB (FL crash).
+    waves.resize(2);
+    wheels.resize(2);
+
     // ---- Header ---------------------------------------------------------
     medallion = juce::ImageCache::getFromMemory(SkadiAssets::medallion_png,
                                                 SkadiAssets::medallion_pngSize);

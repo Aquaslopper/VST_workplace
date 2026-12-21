@@ -569,6 +569,62 @@ void testLayouts()
     pass("layouts");
 }
 
+void testHostileLifecycle()
+{
+    std::printf("[test] hostile lifecycle: reset/process before prepare, nullptr state, odd block sizes\n");
+
+    // Fresh processor, never prepared: reset/release/state must be safe, and
+    // processBlock must emit silence rather than touch unprepared DSP state
+    // (some hosts/scanners probe the plugin this way; FL included).
+    PluginProcessor p;
+    p.reset();
+    p.releaseResources();
+    p.setStateInformation(nullptr, 0);
+
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 0.8f), 0);
+    juce::AudioBuffer<float> buf(2, 512);
+    buf.setSample(0, 0, 1.0f); // poison: guard must clear, not pass through
+    p.processBlock(buf, midi);
+    float peak = 0.0f;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+        for (int n = 0; n < buf.getNumSamples(); ++n)
+            peak = std::max(peak, std::abs(buf.getSample(ch, n)));
+    if (peak != 0.0f) fail("unprepared processBlock did not emit silence");
+
+    juce::AudioBuffer<double> dbuf(2, 512);
+    p.processBlock(dbuf, midi);
+    if (dbuf.getSample(0, 0) != 0.0) fail("unprepared double processBlock did not emit silence");
+
+    // prepare with a zero expected block size, then run a normal block
+    p.prepareToPlay(44100.0, 0);
+    juce::AudioBuffer<float> buf2(2, 512);
+    p.processBlock(buf2, midi);
+    bool finite = true;
+    for (int ch = 0; ch < buf2.getNumChannels(); ++ch)
+        for (int n = 0; n < buf2.getNumSamples(); ++n)
+            finite = finite && std::isfinite(buf2.getSample(ch, n));
+    if (! finite) fail("zero-maxBlock prepare: non-finite output");
+
+    // block far larger than the prepared maximum (per-sample engine: must cope)
+    p.prepareToPlay(44100.0, 64);
+    juce::AudioBuffer<float> big(2, 8192);
+    p.processBlock(big, midi);
+    finite = true;
+    for (int ch = 0; ch < big.getNumChannels(); ++ch)
+        for (int n = 0; n < big.getNumSamples(); ++n)
+            finite = finite && std::isfinite(big.getSample(ch, n));
+    if (! finite) fail("oversized block: non-finite output");
+
+    // release, then process again: silence, no crash
+    p.releaseResources();
+    juce::AudioBuffer<float> after(2, 256);
+    p.processBlock(after, midi);
+    if (after.getSample(0, 100) != 0.0f) fail("post-release processBlock did not emit silence");
+
+    pass("hostile lifecycle");
+}
+
 void testHeadroomAndClamp()
 {
     std::printf("[test] headroom: output stays inside [-2, 2] at extreme settings\n");
@@ -821,6 +877,7 @@ int main(int argc, char** argv)
     testSmoke();
     testParamSweep();
     testLifecycle();
+    testHostileLifecycle();
     testLayouts();
     testHeadroomAndClamp();
     testHostWeirdness();

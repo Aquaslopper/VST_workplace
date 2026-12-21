@@ -220,6 +220,8 @@ private:
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smoothVolume { 1.0 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smoothDrive { 1.0 };
 
+    std::atomic<bool> prepared { false }; // set in prepareToPlay, cleared on release
+
     // Lock-free UI transport & telemetry
     std::atomic<float> uiPitch { 0.0f }, uiMod { 0.0f };
     std::atomic<float> shaperLevel { 0.0f }, modAPhase { 0.0f }, modCPhase { 0.0f };
