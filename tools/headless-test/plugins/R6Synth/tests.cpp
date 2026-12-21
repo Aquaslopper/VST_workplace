@@ -1,0 +1,618 @@
+// Standalone engine test with real JUCE DSP. Does not exercise the host wrapper or editor.
+#include "R6SynthEngine.h"
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <vector>
+
+template <typename Sample>
+void testEngine()
+{
+    auto engine = std::make_unique<r6::Engine<Sample>>();
+    r6::Settings settings;
+    settings.oscillators[0].level = 1.0f;
+    settings.envelope = { 0.001f, 0.01f, 1.0f, 0.01f };
+    engine->prepare(48000, settings);
+    constexpr int length = 8192;
+    std::vector<Sample> left(length), right(length);
+    engine->render(left.data(), right.data(), 0, length);
+    for (auto x : left) assert(x == 0);
+    engine->noteOn(1, 69, 1.0f, settings);
+    engine->render(left.data(), right.data(), 0, length);
+    double energy = 0;
+    for (auto x : left) { assert(std::isfinite(x) && x >= -2 && x <= 2); energy += x * x; }
+    assert(energy > 1.0);
+    // A4 should produce approximately 440 cycles per second.
+    int crossings = 0;
+    for (int i = 2049; i < length; ++i)
+        if (left[static_cast<size_t>(i - 1)] <= 0 && left[static_cast<size_t>(i)] > 0) ++crossings;
+    assert(crossings >= 54 && crossings <= 58);
+    engine->noteOff(1, 69);
+    engine->render(left.data(), right.data(), 0, length);
+    assert(std::abs(left.back()) < 1.0e-6);
+    for (auto& osc : settings.oscillators) { osc.level = 1.0f; osc.resonance = 0.8f; osc.cutoff = 20000; }
+    settings.masterDb = 6;
+    engine->update(settings);
+    for (int i = 0; i < 20; ++i) engine->noteOn(1, 48 + i, 1.0f, settings);
+    engine->render(left.data(), right.data(), 0, length);
+    for (auto x : left) assert(std::isfinite(x) && x >= -2 && x <= 2);
+    engine->allNotesOff(1, true);
+    engine->render(left.data(), nullptr, 0, length);
+    for (auto x : left) assert(x == 0);
+    // Release from the attack stage must survive repeated block parameter updates,
+    // even when sustain is zero.
+    settings.envelope = { 0.1f, 0.1f, 0.0f, 0.2f };
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1.0f, settings);
+    engine->render(left.data(), nullptr, 0, 2400);
+    engine->noteOff(1, 69);
+    double releaseEnergy = 0;
+    for (int i = 0; i < 16; ++i)
+    {
+        engine->update(settings);
+        engine->render(left.data(), nullptr, 0, 256);
+        for (int n = 0; n < 256; ++n) releaseEnergy += left[static_cast<size_t>(n)] * left[static_cast<size_t>(n)];
+    }
+    assert(releaseEnergy > 0.01);
+    engine->prepare(44100, settings);
+    engine->render(left.data(), nullptr, 0, length);
+    for (auto x : left) assert(x == 0);
+    // A one-voice limit steals the first note when the second is played.
+    settings = {};
+    settings.oscillators[0].level = 1;
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.polyphony = 1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 60, 1, settings);
+    engine->noteOn(1, 61, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1024);
+    engine->noteOff(1, 61);
+    engine->render(left.data(), nullptr, 0, length);
+    assert(std::abs(left.back()) < 1.0e-6);
+    // Eight-voice mode steals the oldest note on the ninth note.
+    settings = {};
+    settings.oscillators[0].level = 1;
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.polyphony = 8;
+    engine->prepare(48000, settings);
+    for (int n = 60; n < 69; ++n) engine->noteOn(1, n, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1024);
+    for (int n = 61; n < 69; ++n) engine->noteOff(1, n);
+    engine->render(left.data(), nullptr, 0, length);
+    assert(std::abs(left.back()) < 1.0e-6);
+
+    // Sixteen-voice mode keeps nine notes; reducing to eight retires the oldest.
+    settings.polyphony = 16;
+    engine->prepare(48000, settings);
+    for (int n = 60; n < 69; ++n) engine->noteOn(1, n, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1024);
+    for (int n = 61; n < 69; ++n) engine->noteOff(1, n);
+    engine->render(left.data(), nullptr, 0, length);
+    double remaining = 0;
+    for (int i = length - 1024; i < length; ++i) remaining += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)];
+    assert(remaining > 0.01);
+    engine->allNotesOff(1, true);
+    for (int n = 60; n < 76; ++n) engine->noteOn(1, n, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1024);
+    settings.polyphony = 8;
+    engine->update(settings);
+    for (int n = 68; n < 76; ++n) engine->noteOff(1, n);
+    engine->render(left.data(), nullptr, 0, length);
+    assert(std::abs(left.back()) < 1.0e-6);
+
+    // A sleeping filter must become audible when its oscillator is brought up.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1024);
+    for (int i = 0; i < 1024; ++i) assert(left[static_cast<size_t>(i)] == 0);
+    settings.oscillators[1].level = 1;
+    engine->update(settings);
+    engine->render(left.data(), nullptr, 0, length);
+    double awakened = 0;
+    for (auto x : left) awakened += x * x;
+    assert(awakened > 0.01);
+
+    // Churn voices, automate levels, and alternate output layouts and block sizes.
+    for (int i = 0; i < 300; ++i)
+    {
+        const int note = 36 + (i % 60);
+        if ((i % 4) == 0) engine->noteOff(1, note);
+        else engine->noteOn(1, note, 0.7f, settings);
+        settings.oscillators[1].level = (i % 11) < 5 ? 0.0f : 1.0f;
+        settings.polyphony = (i % 17) < 8 ? 8 : 16;
+        engine->update(settings);
+        const int count = i % 65; // includes zero samples
+        engine->render(left.data(), (i % 2) ? right.data() : nullptr, 0, count);
+        for (int n = 0; n < count; ++n)
+        {
+            const auto x = left[static_cast<size_t>(n)];
+            assert(std::isfinite(x) && x >= -2 && x <= 2);
+        }
+    }
+
+    // Every waveform produces a finite, non-silent output, including noise.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[0].level = 1;
+    for (int wave = 0; wave < 6; ++wave)
+    {
+        settings.oscillators[0].waveform = wave;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 69, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        double power = 0;
+        for (auto x : left) { assert(std::isfinite(x) && std::abs(x) <= 2); power += x * x; }
+        assert(power > 0.01);
+    }
+    // Band 1 is limited to two harmonics; the third must not be present.
+    r6::BandlimitedWaveforms tables;
+    assert(r6::BandlimitedWaveforms::bandFor(48000, 7000) == 1);
+    for (int shape = 0; shape < 4; ++shape)
+    {
+        double thirdSin = 0, thirdCos = 0;
+        for (int i = 0; i < 2048; ++i)
+        {
+            const double angle = 2.0 * std::numbers::pi_v<double> * i / 2048.0;
+            const double value = tables.sample(shape, 1, angle - std::numbers::pi_v<double>);
+            thirdSin += value * std::sin(3 * angle);
+            thirdCos += value * std::cos(3 * angle);
+        }
+        assert(std::hypot(thirdSin, thirdCos) / 2048 < 1.0e-6);
+    }
+
+    // ADSR, AD and AHDSR use the requested stage times and hold behavior.
+    {
+        r6::Envelope env;
+        env.setSampleRate(1000);
+        env.setParameters({ 0.01f, 0.01f, 0.3f, 0.02f });
+        env.setModeAndHold(2, 0.05f);
+        env.noteOn();
+        for (int i = 0; i < 10; ++i) env.getNextSample();
+        for (int i = 0; i < 40; ++i) assert(env.getNextSample() > 0.99f);
+        for (int i = 0; i < 40; ++i) env.getNextSample();
+        assert(std::abs(env.getNextSample() - 0.3f) < 0.01f);
+        env.noteOff();
+        for (int i = 0; i < 30; ++i) env.getNextSample();
+        assert(!env.isActive());
+        env.reset(); env.setModeAndHold(1, 0); env.noteOn(); env.noteOff();
+        float peak = 0;
+        for (int i = 0; i < 40; ++i) peak = std::max(peak, env.getNextSample());
+        assert(peak > 0.99f && !env.isActive());
+        env.reset(); env.setModeAndHold(0, 0); env.noteOn();
+        for (int i = 0; i < 30; ++i) env.getNextSample();
+        assert(env.isActive());
+        env.noteOff();
+        for (int i = 0; i < 30; ++i) env.getNextSample();
+        assert(!env.isActive());
+    }
+
+    // Exercise every oscillator's parameters independently.
+    for (int channel = 0; channel < r6::oscillatorCount; ++channel)
+    {
+        settings = {};
+        settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+        auto& s = settings.oscillators[static_cast<size_t>(channel)];
+        s.level = 1; s.waveform = 1; s.cutoff = 800; s.resonance = 0.2f;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 72, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        const auto reference = left;
+        const auto original = s;
+        for (int parameter = 0; parameter < 13; ++parameter)
+        {
+            s = original;
+            switch (parameter)
+            {
+                case 0: s.waveform = 4; break;
+                case 1: s.octave = -1; break;
+                case 2: s.semitone = 7; break;
+                case 3: s.fine = 35; break;
+                case 4: s.level = 0.4f; break;
+                case 5: s.pan = 1; break;
+                case 6: s.cutoff = 3000; break;
+                case 7: s.resonance = 0.6f; break;
+                case 8: s.driveDb = 18; break;
+                case 9: s.keyTrack = 1; break;
+                case 10: s.filterMode = 0; break;
+                case 11: s.mixerLevel = 0.4f; break;
+                case 12: s.mute = true; break;
+            }
+            engine->prepare(48000, settings);
+            engine->noteOn(1, 72, 1, settings);
+            engine->render(left.data(), nullptr, 0, length);
+            double difference = 0;
+            for (int i = 4096; i < length; ++i) difference += std::abs(left[static_cast<size_t>(i)] - reference[static_cast<size_t>(i)]);
+            assert(difference > 0.001);
+        }
+    }
+
+    // Each oscillator and every mixer switch must affect the output.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    for (int channel = 0; channel < r6::oscillatorCount; ++channel)
+    {
+        settings.oscillators[static_cast<size_t>(channel)].level = 1;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 69, 1, settings);
+        engine->render(left.data(), right.data(), 0, length);
+        double power = 0;
+        for (auto x : left) power += x * x;
+        assert(power > 0.01);
+        settings.oscillators[static_cast<size_t>(channel)].mute = true;
+        engine->update(settings);
+        engine->render(left.data(), right.data(), 0, length);
+        assert(std::abs(left.back()) < 1.0e-6);
+        settings.oscillators[static_cast<size_t>(channel)].mute = false;
+        settings.oscillators[static_cast<size_t>(channel)].level = 0;
+    }
+    // Solo each channel in turn against a second, oppositely panned channel.
+    for (int channel = 0; channel < r6::oscillatorCount; ++channel)
+    {
+        settings = {};
+        settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+        auto& isolated = settings.oscillators[static_cast<size_t>(channel)];
+        auto& other = settings.oscillators[static_cast<size_t>((channel + 1) % r6::oscillatorCount)];
+        isolated.level = other.level = 1;
+        isolated.pan = -1; isolated.solo = true; other.pan = 1;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 69, 1, settings);
+        engine->render(left.data(), right.data(), 0, length);
+        double lp = 0, rp = 0;
+        for (int i = 4096; i < length; ++i) { lp += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)]; rp += right[static_cast<size_t>(i)] * right[static_cast<size_t>(i)]; }
+        assert(lp > 0.01 && rp < 1.0e-8);
+    }
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[0].level = settings.oscillators[1].level = 1;
+    settings.oscillators[0].solo = true;
+    settings.oscillators[1].pan = 1;
+    settings.oscillators[0].pan = -1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), right.data(), 0, length);
+    double leftPower = 0, rightPower = 0;
+    for (int i = 4096; i < length; ++i) { leftPower += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)]; rightPower += right[static_cast<size_t>(i)] * right[static_cast<size_t>(i)]; }
+    assert(leftPower > 0.01 && rightPower < 1.0e-8);
+    settings.oscillators[0].solo = false;
+    settings.oscillators[0].mixerLevel = 0;
+    engine->update(settings);
+    engine->render(left.data(), right.data(), 0, length);
+    leftPower = rightPower = 0;
+    for (int i = 4096; i < length; ++i) { leftPower += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)]; rightPower += right[static_cast<size_t>(i)] * right[static_cast<size_t>(i)]; }
+    assert(leftPower < 1.0e-8 && rightPower > 0.01);
+
+    // The ladder slope, drive and key tracking alter the signal.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    auto& osc = settings.oscillators[0];
+    osc.level = 1; osc.waveform = 1; osc.cutoff = 700;
+    const auto measure = [&](int note)
+    {
+        engine->prepare(48000, settings);
+        engine->noteOn(1, note, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        double power = 0;
+        for (int i = 4096; i < length; ++i) power += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)];
+        return power;
+    };
+    osc.filterMode = 1; const auto slope24 = measure(84);
+    osc.filterMode = 0; const auto slope12 = measure(84);
+    assert(slope12 > slope24 * 1.1);
+    osc.filterMode = 1; osc.keyTrack = 0; const auto noTracking = measure(84);
+    osc.keyTrack = 1; const auto tracking = measure(84);
+    assert(tracking > noTracking * 1.1);
+    osc.keyTrack = 0; osc.cutoff = 10000; osc.driveDb = 0; const auto clean = measure(69);
+    osc.driveDb = 24; const auto driven = measure(69);
+    assert(std::abs(clean - driven) > 1.0e-4);
+
+    // Each envelope's attack, hold, decay, sustain, release and mode affects audio.
+    for (int envelope = 0; envelope < 4; ++envelope)
+    {
+        settings = {};
+        settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+        if (envelope == 0) settings.oscillators[0].level = 1;
+        else settings.routes[0] = { envelope + 3, 1, 1.0f };
+        auto& target = envelope == 0 ? settings.envelope : settings.auxiliaryEnvelopes[static_cast<size_t>(envelope - 1)];
+        target = { 0.01f, 0.04f, 0.6f, 0.03f };
+        settings.envelopeModes[static_cast<size_t>(envelope)] = 2;
+        settings.envelopeHold[static_cast<size_t>(envelope)] = 0.03f;
+        const auto renderEnvelope = [&]
+        {
+            engine->prepare(48000, settings);
+            engine->noteOn(1, 69, 1, settings);
+            engine->render(left.data(), nullptr, 0, 4096);
+            engine->noteOff(1, 69);
+            engine->render(left.data(), nullptr, 4096, length);
+        };
+        renderEnvelope();
+        const auto reference = left;
+        const auto original = target;
+        for (int field = 0; field < 6; ++field)
+        {
+            target = original;
+            settings.envelopeModes[static_cast<size_t>(envelope)] = 2;
+            settings.envelopeHold[static_cast<size_t>(envelope)] = 0.03f;
+            if (field == 0) target.attack = 0.08f;
+            if (field == 1) settings.envelopeHold[static_cast<size_t>(envelope)] = 0.08f;
+            if (field == 2) target.decay = 0.12f;
+            if (field == 3) target.sustain = 0.1f;
+            if (field == 4) target.release = 0.15f;
+            if (field == 5) settings.envelopeModes[static_cast<size_t>(envelope)] = 0;
+            renderEnvelope();
+            double difference = 0;
+            for (int i = 0; i < length; ++i) difference += std::abs(left[static_cast<size_t>(i)] - reference[static_cast<size_t>(i)]);
+            assert(difference > 0.001);
+        }
+    }
+
+    // All eight routing slots accept a source, amount, and destination.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.activeRoutes = r6::routeCount;
+    settings.macros[0] = 1.0f;
+    for (int slot = 0; slot < r6::routeCount; ++slot)
+    {
+        settings.routes = {};
+        settings.routes[static_cast<size_t>(slot)] = { 10, 1, 1.0f }; // macro 1 -> osc 1 level
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 69, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        double power = 0;
+        for (auto x : left) power += x * x;
+        assert(power > 0.01);
+    }
+    settings.routes = {};
+    settings.activeRoutes = 1;
+    settings.routes[1] = { 10, 1, 1.0f };
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, length);
+    for (auto x : left) assert(x == 0);
+    settings.activeRoutes = 2;
+    engine->update(settings);
+    engine->render(left.data(), nullptr, 0, length);
+    double activated = 0;
+    for (auto x : left) activated += x * x;
+    assert(activated > 0.01);
+    // Each destination responds to modulation, including the all-oscillator routes.
+    for (int destination = 1; destination <= 27; ++destination)
+    {
+        settings = {};
+        settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+        const int target = destination <= 24 ? (destination - 1) % 6 : 0;
+        auto& targetOsc = settings.oscillators[static_cast<size_t>(target)];
+        targetOsc.level = 0.3f; targetOsc.waveform = 1; targetOsc.cutoff = 900; targetOsc.driveDb = 6;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 72, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        const auto baseline = left;
+        settings.macros[0] = 1;
+        settings.routes[0] = { 10, destination, 0.5f };
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 72, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        double difference = 0;
+        for (int i = 4096; i < length; ++i) difference += std::abs(left[static_cast<size_t>(i)] - baseline[static_cast<size_t>(i)]);
+        assert(difference > 0.01);
+    }
+    // Mod wheel, channel/poly aftertouch, velocity, all envelopes and macros act as sources.
+    for (int source = 3; source <= 13; ++source)
+    {
+        settings = {};
+        settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+        for (auto& env : settings.auxiliaryEnvelopes) env = { 0.001f, 0.001f, 1.0f, 0.01f };
+        for (auto& macro : settings.macros) macro = 1;
+        settings.routes[0] = { source, 1, 1.0f };
+        engine->prepare(48000, settings);
+        engine->setModWheel(1, 1);
+        engine->setAftertouch(1, -1, 1);
+        engine->noteOn(1, 69, 1, settings);
+        engine->setAftertouch(1, 69, 1);
+        engine->render(left.data(), nullptr, 0, length);
+        double power = 0;
+        for (auto x : left) power += x * x;
+        assert(power > 0.01);
+    }
+    // LFO shape, delay, rate and tempo sync all alter the routed modulation.
+    for (int lfo = 0; lfo < r6::lfoCount; ++lfo)
+    {
+        settings = {};
+        settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+        settings.oscillators[0].level = 0.5f;
+        settings.routes[0] = { lfo + 1, 1, 0.5f };
+        settings.lfos[static_cast<size_t>(lfo)].rate = 5;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 69, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        const auto sineLfo = left;
+        for (int shape = 1; shape < 4; ++shape)
+        {
+            settings.lfos[static_cast<size_t>(lfo)].shape = shape;
+            engine->prepare(48000, settings);
+            engine->noteOn(1, 69, 1, settings);
+            engine->render(left.data(), nullptr, 0, length);
+            double difference = 0;
+            for (int i = 0; i < length; ++i) difference += std::abs(left[static_cast<size_t>(i)] - sineLfo[static_cast<size_t>(i)]);
+            assert(difference > 0.01);
+        }
+        settings.lfos[static_cast<size_t>(lfo)].shape = 0;
+        settings.lfos[static_cast<size_t>(lfo)].delay = 1.0f;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 69, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        double difference = 0;
+        for (int i = 0; i < length; ++i) difference += std::abs(left[static_cast<size_t>(i)] - sineLfo[static_cast<size_t>(i)]);
+        assert(difference > 0.01);
+        settings.lfos[static_cast<size_t>(lfo)].delay = 0;
+        settings.lfos[static_cast<size_t>(lfo)].sync = true;
+        settings.bpm = 60;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 69, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        const auto at60 = left;
+        settings.bpm = 120;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 69, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        difference = 0;
+        for (int i = 0; i < length; ++i) difference += std::abs(left[static_cast<size_t>(i)] - at60[static_cast<size_t>(i)]);
+        assert(difference > 0.01);
+    }
+
+    // Oscillator-to-oscillator hard sync changes the target waveform.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[1].level = 1;
+    settings.oscillators[1].waveform = 1;
+    settings.oscillators[1].semitone = 7;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, length);
+    const auto unsynced = left;
+    settings.routes[0] = { 14, 29, 1.0f }; // osc 1 syncs osc 2
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, length);
+    double syncDifference = 0;
+    for (int i = 1024; i < length; ++i) syncDifference += std::abs(left[static_cast<size_t>(i)] - unsynced[static_cast<size_t>(i)]);
+    assert(syncDifference > 1.0);
+
+    // Transpose and pitch bend change pitch, including channel-specific bend.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[0].level = 1;
+    settings.transpose = 12;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, length);
+    int highCrossings = 0;
+    for (int i = 2049; i < length; ++i)
+        if (left[static_cast<size_t>(i - 1)] <= 0 && left[static_cast<size_t>(i)] > 0) ++highCrossings;
+    assert(highCrossings >= 110 && highCrossings <= 116);
+    settings.transpose = 0;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->setPitchWheel(2, 16383); // another channel must not affect this voice
+    engine->render(left.data(), nullptr, 0, length);
+    int normalCrossings = 0;
+    for (int i = 2049; i < length; ++i)
+        if (left[static_cast<size_t>(i - 1)] <= 0 && left[static_cast<size_t>(i)] > 0) ++normalCrossings;
+    assert(normalCrossings >= 54 && normalCrossings <= 58);
+    engine->setPitchWheel(1, 16383);
+    engine->render(left.data(), nullptr, 0, length);
+    highCrossings = 0;
+    for (int i = 4097; i < length; ++i)
+        if (left[static_cast<size_t>(i - 1)] <= 0 && left[static_cast<size_t>(i)] > 0) ++highCrossings;
+    assert(highCrossings >= 73 && highCrossings <= 77);
+
+    // Bend range independently changes the extent of wheel pitch modulation.
+    settings.pitchBendRange = 2;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->setPitchWheel(1, 16383);
+    engine->render(left.data(), nullptr, 0, length);
+    int narrowCrossings = 0;
+    for (int i = 4097; i < length; ++i)
+        if (left[static_cast<size_t>(i - 1)] <= 0 && left[static_cast<size_t>(i)] > 0) ++narrowCrossings;
+    assert(narrowCrossings > 40 && narrowCrossings < highCrossings - 15);
+
+    // Master gain is post-mixer and can be changed while sounding.
+    settings.pitchBendRange = 12;
+    settings.masterDb = 0;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, length);
+    double loud = 0, quiet = 0;
+    for (int i = 4096; i < length; ++i) loud += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)];
+    settings.masterDb = -20;
+    engine->update(settings);
+    engine->render(left.data(), nullptr, 0, length);
+    for (int i = 4096; i < length; ++i) quiet += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)];
+    assert(quiet < loud * 0.02 && quiet > loud * 0.005);
+
+    // Mono legato returns to the most recently held note on release.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[0].level = 1;
+    settings.voiceMode = 1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1024);
+    engine->noteOn(1, 72, 1, settings);
+    engine->render(left.data(), nullptr, 0, 1024);
+    engine->noteOff(1, 72);
+    engine->render(left.data(), nullptr, 0, length);
+    normalCrossings = 0;
+    for (int i = 2049; i < length; ++i)
+        if (left[static_cast<size_t>(i - 1)] <= 0 && left[static_cast<size_t>(i)] > 0) ++normalCrossings;
+    assert(normalCrossings >= 54 && normalCrossings <= 58);
+    engine->noteOff(1, 69);
+    engine->render(left.data(), nullptr, 0, length);
+    assert(std::abs(left.back()) < 1.0e-6);
+
+    // Portamento glides overlapping notes; Always also glides separated notes.
+    for (int glideMode = 0; glideMode < 2; ++glideMode)
+    {
+        settings.glide = 0.1f; settings.glideMode = glideMode;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 60, 1, settings);
+        engine->render(left.data(), nullptr, 0, 1024);
+        if (glideMode == 1)
+        {
+            engine->noteOff(1, 60);
+            engine->render(left.data(), nullptr, 0, length);
+        }
+        engine->noteOn(1, 72, 1, settings);
+        engine->render(left.data(), nullptr, 0, length);
+        int early = 0, late = 0;
+        for (int i = 1; i < 1500; ++i) if (left[static_cast<size_t>(i - 1)] <= 0 && left[static_cast<size_t>(i)] > 0) ++early;
+        for (int i = 5001; i < 6500; ++i) if (left[static_cast<size_t>(i - 1)] <= 0 && left[static_cast<size_t>(i)] > 0) ++late;
+        assert(late > early + 3);
+    }
+    // Unison detune changes the sound and spread separates the channels.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[0].level = 1;
+    settings.unison = 1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), right.data(), 0, length);
+    const auto single = left;
+    settings.unison = 4; settings.detune = 30; settings.spread = 1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->render(left.data(), right.data(), 0, length);
+    double unisonDifference = 0, stereoDifference = 0;
+    for (int i = 1024; i < length; ++i)
+    {
+        unisonDifference += std::abs(left[static_cast<size_t>(i)] - single[static_cast<size_t>(i)]);
+        stereoDifference += std::abs(left[static_cast<size_t>(i)] - right[static_cast<size_t>(i)]);
+    }
+    assert(unisonDifference > 0.1 && stereoDifference > 0.1);
+    settings.voiceMode = 2; settings.unison = 1;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    engine->noteOn(1, 72, 1, settings);
+    engine->noteOff(1, 72);
+    engine->noteOff(1, 69);
+    engine->render(left.data(), right.data(), 0, length);
+    assert(std::abs(left.back()) < 1.0e-6);
+
+    // Out-of-band pitches must not be silently retuned to the Nyquist limit.
+    settings.voiceMode = 0; settings.unison = 1; settings.detune = 0; settings.spread = 0;
+    settings.oscillators[0].waveform = 0;
+    for (auto& osc : settings.oscillators) { osc.level = 1; osc.octave = 4; }
+    engine->prepare(44100, settings);
+    engine->noteOn(1, 127, 1.0f, settings);
+    engine->render(left.data(), nullptr, 0, length);
+    for (auto x : left) assert(x == 0);
+}
+int main()
+{
+    testEngine<float>();
+    testEngine<double>();
+    std::cout << "R6 engine tests passed (float and double)\n";
+}
