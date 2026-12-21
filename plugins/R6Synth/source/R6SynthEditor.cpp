@@ -811,34 +811,39 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
 
     // Cap: radial gradient focussed top-left (the moulded dome highlight),
     // falling to near-black at the rim — a solid cap, not a flat disc.
+    // Colours sampled on the artwork's caps: dark navy at the light side
+    // (centre about RGB 41,49,70), near-black at the bottom-right rim.
     {
         const auto focus = juce::Point<float>(centre.x - faceRadius * 0.38f, centre.y - faceRadius * 0.42f);
-        auto face = juce::ColourGradient(juce::Colour(0xff55647f), focus,
+        auto face = juce::ColourGradient(juce::Colour(0xff39465e), focus,
                                          juce::Colour(0xff0c1320),
                                          juce::Point<float>(centre.x + faceRadius, centre.y + faceRadius), false);
-        face.addColour(0.45, juce::Colour(0xff2a3549));
-        face.addColour(0.75, juce::Colour(0xff171f30));
+        face.addColour(0.45, juce::Colour(0xff232f45));
+        face.addColour(0.75, juce::Colour(0xff141c2c));
         g.setGradientFill(face);
         g.fillEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f);
         g.setColour(juce::Colours::black.withAlpha(0.70f));
         g.drawEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f, 1.0f);
     }
 
-    // Top-left specular highlight on the cap: a soft hotspot where the key
-    // light catches the dome, brightest at its core and gone by mid-cap.
+    // Top-left specular highlight on the cap: in the artwork it is only a
+    // small, faint hotspot tucked at the top-left rim where the key light
+    // catches the dome — the cap stays dark elsewhere. Keep it small and
+    // faint (a large bright ellipse here washes the whole quadrant pale
+    // grey and swallows the pointer line).
     {
         juce::Graphics::ScopedSaveState saved(g);
         juce::Path clip;
         clip.addEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f);
         g.reduceClipRegion(clip);
-        const auto spotX = centre.x - faceRadius * 0.42f;
-        const auto spotY = centre.y - faceRadius * 0.50f;
-        auto glass = juce::ColourGradient(juce::Colours::white.withAlpha(0.34f), spotX, spotY,
-                                          juce::Colours::white.withAlpha(0.0f), spotX, spotY + faceRadius * 0.95f, false);
+        const auto spotX = centre.x - faceRadius * 0.52f;
+        const auto spotY = centre.y - faceRadius * 0.60f;
+        auto glass = juce::ColourGradient(juce::Colours::white.withAlpha(0.16f), spotX, spotY,
+                                          juce::Colours::white.withAlpha(0.0f), spotX, spotY + faceRadius * 0.55f, false);
         g.setGradientFill(glass);
-        g.fillEllipse(spotX - faceRadius * 0.62f, spotY - faceRadius * 0.42f, faceRadius * 1.24f, faceRadius * 0.85f);
-        g.setColour(juce::Colours::white.withAlpha(0.20f));
-        g.fillEllipse(spotX - faceRadius * 0.30f, spotY - faceRadius * 0.22f, faceRadius * 0.60f, faceRadius * 0.42f);
+        g.fillEllipse(spotX - faceRadius * 0.31f, spotY - faceRadius * 0.17f, faceRadius * 0.62f, faceRadius * 0.34f);
+        g.setColour(juce::Colours::white.withAlpha(0.10f));
+        g.fillEllipse(spotX - faceRadius * 0.16f, spotY - faceRadius * 0.09f, faceRadius * 0.32f, faceRadius * 0.18f);
     }
 
     // Thin gold value arc in the bezel track, from the minimum position to
@@ -864,16 +869,18 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
         g.fillPath(sector(arcWidth * 0.38f));
     }
 
-    // Pointer line on the cap marking the exact value: a single crisp
-    // radial stroke from mid-cap toward the rim (gold; bright silver for a
-    // centred bipolar control such as Pan, whose arc is then empty). No
-    // end dots and no centre cap — the line alone, as drawn in the artwork.
+    // Pointer line on the cap marking the exact value: a single crisp,
+    // short radial tick near the rim (gold; bright silver for a centred
+    // bipolar control such as Pan, whose arc is then empty). No end dots
+    // and no centre cap — in the artwork the tick is a short mark near the
+    // rim, thin enough to stay distinct from the specular hotspot beside
+    // it rather than merging into a thick bar.
     {
         const auto sinP = std::sin(angle);
         const auto cosP = -std::cos(angle);
-        const auto tickWidth = juce::jlimit(1.4f, faceRadius * 0.17f, 2.6f);
-        const auto r1 = faceRadius * 0.40f;
-        const auto r2 = faceRadius * 0.86f;
+        const auto tickWidth = juce::jlimit(1.2f, faceRadius * 0.13f, 1.9f);
+        const auto r1 = faceRadius * 0.55f;
+        const auto r2 = faceRadius * 0.88f;
         const bool centredBipolar = bipolar && std::abs(position - 0.5f) < 0.001f;
         const auto tickColour = centredBipolar ? juce::Colour(0xfff4f7ff) : juce::Colour(0xffffd23e);
         const auto drawTick = [&g, centre, sinP, cosP, r1, r2, tickWidth] (float dx, float dy, juce::Colour colour)
