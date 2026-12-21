@@ -43,6 +43,7 @@ constexpr int pitchBoxX[3] = { 240, 287, 334 };
 constexpr int pitchBoxWidth = 44;
 constexpr int pitchBoxTopOffset = 25; // below the row panel top
 constexpr int pitchBoxHeight = 20;
+constexpr int pitchDragHeight = 15; // JUCE's TextBoxBelow minimum rotary space
 
 const juce::Colour goldBright { 0xffffb400 };
 const juce::Colour goldPale { 0xffffdf7e };
@@ -1903,20 +1904,10 @@ void R6SynthEditor::paint(juce::Graphics& g)
 
 void R6SynthEditor::resized()
 {
-    // Undo any scaling from a previous layout pass so every setBounds below
-    // works in native-grid coordinates (see the end of this function).
-    if (appliedUiScale != 1.0f)
-    {
-        for (auto* child : getChildren())
-        {
-            auto b = child->getBounds();
-            b.setPosition(juce::roundToInt(static_cast<float>(b.getX()) / appliedUiScale),
-                          juce::roundToInt(static_cast<float>(b.getY()) / appliedUiScale));
-            child->setBounds(b);
-            child->setTransform(juce::AffineTransform{});
-        }
-        appliedUiScale = 1.0f;
-    }
+    // All bounds below use the native grid. Clear earlier transforms before
+    // laying out again; the single scale transform is applied at the end.
+    for (auto* child : getChildren())
+        child->setTransform(juce::AffineTransform{});
 
     // Preset bar: compact display with the star inside it, SAVE cluster tight
     // to its right, and one contiguous segmented A/B switch at the far right.
@@ -1946,14 +1937,16 @@ void R6SynthEditor::resized()
         waveforms[static_cast<size_t>(i)].setBounds(108, y + 25, 120, 20);
         waveformGlyphs[static_cast<size_t>(i)]->setBounds(111, y + 28, 28, 15);
         // Pitch stack: label over the recessed value box (the artwork draws
-        // no dial here). The slider's textbox fills the painted well; its
-        // invisible drag strip sits above the box, steppers at the right.
+        // no dial here). JUCE reserves 15 px above a TextBoxBelow. Including
+        // that invisible drag strip in the slider bounds leaves the full
+        // 20 px text box exactly inside the painted well, with dragging and
+        // inline editing both preserved.
         for (int n = 0; n < 3; ++n)
         {
             auto& control = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n)];
             control.label.setBounds(pitchBoxX[n], y + 8, pitchBoxWidth, 12);
-            control.slider.setBounds(pitchBoxX[n], y + pitchBoxTopOffset, pitchBoxWidth, pitchBoxHeight);
-            const int boxY = y + pitchBoxTopOffset;
+            control.slider.setBounds(pitchBoxX[n], y + pitchBoxTopOffset - pitchDragHeight,
+                                     pitchBoxWidth, pitchBoxHeight + pitchDragHeight);
             pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][0].setBounds(0, 0, 0, 0);
             pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(0, 0, 0, 0);
         }
@@ -2061,20 +2054,11 @@ void R6SynthEditor::resized()
     spreadControl.label.setBounds(1082, bottomY + 82, 40, 11);
     spreadControl.slider.setBounds(1089, bottomY + 92, 32, 32);
 
-    // Scale the direct children into the larger window: positions are
-    // multiplied by uiScale and each child carries a matching transform,
-    // so nested children (slider textboxes, page contents) scale along
-    // and hit-testing follows the transform. Sizes stay in native-grid
-    // units; the transform does the enlarging.
+    // Component transforms scale both bounds and position relative to the
+    // parent's origin. Keep the native bounds untouched and apply the scale
+    // exactly once, matching paint() as well as JUCE's inverse hit-testing.
     for (auto* child : getChildren())
-    {
-        auto b = child->getBounds();
-        b.setPosition(juce::roundToInt(static_cast<float>(b.getX()) * uiScale),
-                      juce::roundToInt(static_cast<float>(b.getY()) * uiScale));
-        child->setBounds(b);
         child->setTransform(juce::AffineTransform::scale(uiScale, uiScale));
-    }
-    appliedUiScale = uiScale;
 
     refreshRoutes();
 }
@@ -2102,7 +2086,12 @@ void R6SynthEditor::timerCallback()
 
     envelopeGraph.repaint();
     updatePresetDisplay();
-    repaint(1102, masterStripTop + 5, 56, 54);
+    // The meter is painted in the native grid, so its repaint rectangle must
+    // use the same single scale as paint() and the child components.
+    repaint(juce::roundToInt(1120.0f * uiScale),
+            juce::roundToInt(static_cast<float>(masterStripTop + 13) * uiScale),
+            juce::roundToInt(25.0f * uiScale),
+            juce::roundToInt(59.0f * uiScale));
 }
 
 void R6SynthEditor::setSection(int index)
@@ -2201,7 +2190,6 @@ void R6SynthEditor::refreshRoutes()
     }
     routePageLabel.setText(juce::String(routePageOffset + 1) + "-" + juce::String(juce::jmin(lastRouteCount, routePageOffset + 4))
                                + " / " + juce::String(lastRouteCount), juce::dontSendNotification);
-    const bool showPager = lastRouteCount > 4; // artwork header carries only the + button
     previousRoutePage.setVisible(false);
     nextRoutePage.setVisible(false);
     routePageLabel.setVisible(false);
