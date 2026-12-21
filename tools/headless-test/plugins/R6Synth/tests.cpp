@@ -469,6 +469,31 @@ void testEngine()
     osc.driveDb = 24; const auto driven = measure(69);
     assert(std::abs(clean - driven) > 1.0e-4);
 
+    // Rapid cutoff motion and 0–100% resonance automation remain finite and bounded.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    auto& sweepOsc = settings.oscillators[0];
+    sweepOsc.level = 1.0f;
+    sweepOsc.waveform = 1;
+    sweepOsc.filterBypass = false;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1.0f, settings);
+    constexpr int sweepBlock = 128;
+    for (int block = 0; block < 96; ++block)
+    {
+        const int cutoffPhase = block % 32;
+        const auto cutoffPosition = cutoffPhase < 16 ? cutoffPhase / 15.0f : (31 - cutoffPhase) / 15.0f;
+        sweepOsc.cutoff = 20.0f + cutoffPosition * 19980.0f;
+        sweepOsc.resonance = (block / 16) % 2 == 0 ? 0.0f : 1.0f;
+        engine->update(settings);
+        engine->render(left.data(), nullptr, 0, sweepBlock);
+        engine->applyOutputSafetyGuard(left.data(), nullptr, sweepBlock);
+        for (int i = 0; i < sweepBlock; ++i)
+            assert(std::isfinite(left[static_cast<size_t>(i)])
+                && left[static_cast<size_t>(i)] >= Sample(-2)
+                && left[static_cast<size_t>(i)] <= Sample(2));
+    }
+
     // Each envelope's attack, hold, decay, sustain, release and mode affects audio.
     for (int envelope = 0; envelope < 4; ++envelope)
     {

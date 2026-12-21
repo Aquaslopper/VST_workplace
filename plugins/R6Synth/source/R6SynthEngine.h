@@ -120,7 +120,7 @@ class Engine
         bool syncWrapped = false;
         std::array<Sample, maxUnison> layerRatio {};
         std::array<Sample, maxUnison> phaseOffset {};
-        juce::SmoothedValue<Sample> level, pan, waveformFade, mixerGain, drive, filterFade, cutoffFrequency, glideFrequency;
+        juce::SmoothedValue<Sample> level, pan, waveformFade, mixerGain, drive, filterFade, cutoffFrequency, resonance, glideFrequency;
         int appliedMode = 1, requestedMode = 1;
         float lastPitchMod = 0.0f, lastCutoffMod = 0.0f, lastDriveMod = 0.0f;
         int layerCount = 1;
@@ -296,11 +296,15 @@ public:
                 osc.waveform = osc.previousWaveform = juce::jlimit(0, 5, s.waveform);
                 osc.band = osc.pendingBand = osc.bandDelay = 0;
                 osc.filter.prepare(filterSpec);
-                osc.filter.reset();
                 osc.cutoffFrequency.reset(rate, 0.01);
                 const auto initialCutoff = juce::jlimit(1.0, rate * 0.45, static_cast<double>(s.cutoff));
                 osc.cutoffFrequency.setCurrentAndTargetValue(static_cast<Sample>(initialCutoff));
                 osc.filter.setCutoffFrequencyHz(static_cast<Sample>(initialCutoff));
+                osc.resonance.reset(rate, 0.01);
+                const auto initialResonance = ladderResonance(s.resonance);
+                osc.resonance.setCurrentAndTargetValue(initialResonance);
+                osc.filter.setResonance(initialResonance);
+                osc.filter.reset();
                 osc.filterSleeping = true;
                 osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
                 osc.appliedMode = osc.requestedMode = effectiveFilterMode(s);
@@ -400,7 +404,7 @@ public:
                 if (!settingsKnown || s.cutoff != old.cutoff || s.keyTrack != old.keyTrack)
                     setCutoff(osc, voice.note >= 0 ? voice.note : 60, s, osc.lastCutoffMod);
                 if (!settingsKnown || s.resonance != old.resonance)
-                    osc.filter.setResonance(ladderResonance(s.resonance));
+                    osc.resonance.setTargetValue(ladderResonance(s.resonance));
                 if (voice.note >= 0 && (!settingsKnown || s.octave != old.octave
                     || s.semitone != old.semitone || s.fine != old.fine
                     || settings.transpose != previousSettings.transpose || settings.pitchBendRange != previousSettings.pitchBendRange
@@ -531,7 +535,11 @@ public:
             osc.appliedMode = osc.requestedMode;
             osc.changingMode = false;
             osc.filterFade.setCurrentAndTargetValue(osc.appliedMode == 2 ? Sample(0) : Sample(1));
-            setCutoff(osc, note, settings.oscillators[static_cast<size_t>(i)]);
+            const auto& oscillatorSettings = settings.oscillators[static_cast<size_t>(i)];
+            setCutoff(osc, note, oscillatorSettings);
+            const auto noteResonance = ladderResonance(oscillatorSettings.resonance);
+            osc.resonance.setCurrentAndTargetValue(noteResonance);
+            osc.filter.setResonance(noteResonance);
             osc.filter.reset();
             osc.filterSleeping = true;
             osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
@@ -756,6 +764,12 @@ public:
                     }
                     if (osc.cutoffFrequency.isSmoothing())
                         osc.filter.setCutoffFrequencyHz(osc.cutoffFrequency.getNextValue());
+                    auto resonanceValue = osc.resonance.getCurrentValue();
+                    if (osc.resonance.isSmoothing())
+                    {
+                        resonanceValue = osc.resonance.getNextValue();
+                        osc.filter.setResonance(resonanceValue);
+                    }
                     if ((level == Sample(0) && !osc.level.isSmoothing())
                         || (mixer == Sample(0) && !osc.mixerGain.isSmoothing()))
                     {
@@ -798,6 +812,12 @@ public:
                         }
                         filtered[0] = dry[0] + (filtered[0] - dry[0]) * filterFade;
                         filtered[1] = dry[1] + (filtered[1] - dry[1]) * filterFade;
+                        // A small resonance-linked makeup offsets ladder bass loss
+                        // without a discontinuity during automated resonance sweeps.
+                        const auto resonanceAmount = juce::jlimit(Sample(0), Sample(1), resonanceValue / Sample(0.95));
+                        const auto resonanceMakeup = Sample(1) + Sample(0.05) * resonanceAmount;
+                        filtered[0] *= resonanceMakeup;
+                        filtered[1] *= resonanceMakeup;
                     }
                     const auto gain = mixer * env;
                     // Constant-power pan, unity gain at the extremes.
