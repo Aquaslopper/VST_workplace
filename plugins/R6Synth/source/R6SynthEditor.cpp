@@ -816,6 +816,11 @@ juce::Label* RacingLookAndFeel::createSliderTextBox(juce::Slider& slider)
     label->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff46619f));
     if (slider.getProperties().contains("r6amount"))
         label->setJustificationType(juce::Justification::centred); // amounts centre in their column
+    if (slider.getProperties().contains("r6pitchbox"))
+    {
+        label->setJustificationType(juce::Justification::centred);
+        label->setBorderSize(juce::BorderSize<int>(0));
+    }
     const auto fontSize = juce::jlimit(9.5f, 12.0f, static_cast<float>(slider.getTextBoxHeight()) * 0.9f);
     label->setFont(slider.getProperties().contains("r6amount")
                        ? hardware.makeBoldFont(12.0f) // amount reads as a printed value, like the reference
