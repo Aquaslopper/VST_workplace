@@ -206,6 +206,84 @@ void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::St
         drawCheckers(g, { bounds.getX() + 3.0f, bounds.getBottom() - 12.0f, 34.0f, 11.0f });
 }
 
+// Oscillator badge as in the reference artwork: a slanted crimson tab in the
+// upper part of the row with a small orange/yellow checker-flag swoosh
+// tucked under its bottom-left corner (not a full-height rectangle).
+void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::String& text,
+                  const juce::Font& font)
+{
+    const auto tabH = bounds.getHeight() * 0.62f;
+    const juce::Rectangle<float> tab(bounds.getX(), bounds.getY() + 2.0f, bounds.getWidth(), tabH);
+    const auto slant = 16.0f;
+
+    juce::Path path;
+    path.startNewSubPath(tab.getX() + 6.0f, tab.getY());
+    path.lineTo(tab.getRight() - 3.0f, tab.getY());
+    path.quadraticTo(tab.getRight(), tab.getY(), tab.getRight() - slant * 0.55f, tab.getY() + 4.0f);
+    path.lineTo(tab.getRight() - slant, tab.getBottom() - 4.0f);
+    path.quadraticTo(tab.getRight() - slant, tab.getBottom(), tab.getRight() - slant - 4.0f, tab.getBottom());
+    path.lineTo(tab.getX() + 6.0f, tab.getBottom());
+    path.quadraticTo(tab.getX(), tab.getBottom(), tab.getX(), tab.getBottom() - 6.0f);
+    path.lineTo(tab.getX(), tab.getY() + 6.0f);
+    path.quadraticTo(tab.getX(), tab.getY(), tab.getX() + 6.0f, tab.getY());
+    path.closeSubPath();
+
+    auto gradient = juce::ColourGradient(crimsonTop, tab.getTopLeft(), juce::Colour(0xffc21807), tab.getBottomLeft(), false);
+    gradient.addColour(0.55, juce::Colour(0xffd60f35));
+    g.setGradientFill(gradient);
+    g.fillPath(path);
+    g.setColour(juce::Colours::black.withAlpha(0.35f));
+    g.strokePath(path, juce::PathStrokeType(1.0f));
+
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(path);
+        juce::Path sheen;
+        sheen.startNewSubPath(tab.getX() + tab.getWidth() * 0.18f, tab.getY());
+        sheen.lineTo(tab.getX() + tab.getWidth() * 0.44f, tab.getY());
+        sheen.lineTo(tab.getX() + tab.getWidth() * 0.10f, tab.getBottom());
+        sheen.lineTo(tab.getX() - tab.getWidth() * 0.14f, tab.getBottom());
+        sheen.closeSubPath();
+        g.setColour(juce::Colours::white.withAlpha(0.18f));
+        g.fillPath(sheen);
+        auto topGlow = juce::ColourGradient(juce::Colours::white.withAlpha(0.30f), tab.getX(), tab.getY(),
+                                            juce::Colours::white.withAlpha(0.0f), tab.getX(), tab.getY() + 7.0f, false);
+        g.setGradientFill(topGlow);
+        g.fillRect(tab);
+    }
+
+    const auto textArea = tab.withTrimmedRight(slant * 0.7f).reduced(4.0f, 0.0f);
+    drawSkewedText(g, text, textArea.translated(1.0f, 1.0f), font, juce::Colours::black.withAlpha(0.50f), juce::Justification::centred);
+    drawSkewedText(g, text, textArea, font, juce::Colours::white, juce::Justification::centred);
+
+    // Checker swoosh: orange-to-yellow slanted strip under the tab's left
+    // corner with white checker squares (dark squares stay transparent).
+    const auto swooshY = tab.getBottom() - 2.0f; // tucked under the tab's bottom edge, as in the reference
+    const auto swooshH = bounds.getBottom() - swooshY - 1.0f;
+    if (swooshH > 6.0f)
+    {
+        juce::Path swoosh;
+        swoosh.startNewSubPath(bounds.getX() + 1.0f, swooshY + swooshH * 0.55f);
+        swoosh.lineTo(bounds.getX() + 46.0f, swooshY);
+        swoosh.lineTo(bounds.getX() + 52.0f, swooshY + swooshH * 0.35f);
+        swoosh.lineTo(bounds.getX() + 8.0f, swooshY + swooshH);
+        swoosh.lineTo(bounds.getX() + 1.0f, swooshY + swooshH);
+        swoosh.closeSubPath();
+        auto swooshGradient = juce::ColourGradient(juce::Colour(0xffff7d1a), bounds.getX(), swooshY,
+                                                   juce::Colour(0xffffc21a), bounds.getX() + 52.0f, swooshY, false);
+        g.setGradientFill(swooshGradient);
+        g.fillPath(swoosh);
+        juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(swoosh);
+        const auto cell = swooshH * 0.5f;
+        g.setColour(juce::Colours::white.withAlpha(0.95f));
+        for (int row = 0; row < 2; ++row)
+            for (int col = 0; col < 8; ++col)
+                if ((col + row) % 2 == 0)
+                    g.fillRect(bounds.getX() + 2.0f + col * cell, swooshY + row * cell, cell, cell);
+    }
+}
+
 void drawMeterColumn(juce::Graphics& g, juce::Rectangle<float> bounds, float level)
 {
     g.setColour(lcdBackground);
@@ -295,8 +373,11 @@ RacingLookAndFeel::RacingLookAndFeel(HardwareLookAndFeel& hardwareToUse) : hardw
     setColour(juce::Slider::textBoxHighlightColourId, juce::Colour(0xff35486e));
 }
 
-juce::Font RacingLookAndFeel::getTextButtonFont(juce::TextButton&, int buttonHeight)
+juce::Font RacingLookAndFeel::getTextButtonFont(juce::TextButton& button, int buttonHeight)
 {
+    // Mod Matrix remove buttons: a bold × at reading size, not a tiny glyph.
+    if (button.getButtonText() == utf8("\xc3\x97"))
+        return hardware.makeBoldFont(17.0f);
     return hardware.makeBoldFont(juce::jmin(11.5f, static_cast<float>(buttonHeight) * 0.58f));
 }
 
@@ -313,6 +394,24 @@ void RacingLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
     juce::Graphics::ScopedSaveState saved(g);
     const auto centreY = static_cast<float>(button.getHeight()) * 0.5f;
     g.addTransform(juce::AffineTransform(1.0f, -0.14f, 0.14f * centreY, 0.0f, 1.0f, 0.0f));
+
+    if (button.getProperties().contains("r6sectab"))
+    {
+        // Section labels are drawn explicitly: bold white, centred in the tab
+        // (the reference voice is large and centred, not V2's top-aligned fit).
+        g.setFont(hardware.makeBoldFont(13.0f));
+        const auto colour = button.isEnabled()
+                                ? (button.getToggleState() ? findColour(juce::TextButton::textColourOnId)
+                                                           : findColour(juce::TextButton::textColourOffId))
+                                : findColour(juce::TextButton::textColourOffId).withMultipliedAlpha(0.5f);
+        g.setColour(colour);
+        auto area = button.getLocalBounds();
+        if (button.getToggleState())
+            area.removeFromRight(juce::jmin(12, area.getWidth() * 18 / 100));
+        g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1);
+        return;
+    }
+
     juce::LookAndFeel_V4::drawButtonText(g, button, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
 }
 
@@ -507,7 +606,9 @@ juce::Label* RacingLookAndFeel::createSliderTextBox(juce::Slider& slider)
     label->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff0a1230));
     label->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff46619f));
     const auto fontSize = juce::jlimit(9.5f, 12.0f, static_cast<float>(slider.getTextBoxHeight()) * 0.9f);
-    label->setFont(hardware.makeMediumFont(fontSize));
+    label->setFont(slider.getProperties().contains("r6amount")
+                       ? hardware.makeBoldFont(12.5f) // amount reads as a printed value, like the reference
+                       : hardware.makeMediumFont(fontSize));
     return label;
 }
 
@@ -645,21 +746,9 @@ void RacingLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int sl
 
     if (slider.getProperties().contains("r6amount"))
     {
-        // Mod Matrix amount: a whisper-thin track beside the numeric field;
-        // the value text (not a chunky fader thumb) carries the control.
-        const auto midY = static_cast<float>(y) + static_cast<float>(sliderHeight) * 0.5f;
-        const auto trackLeft = static_cast<float>(x);
-        const auto trackRight = static_cast<float>(x + sliderWidth);
-        g.setColour(juce::Colour(0xff33507c));
-        g.drawLine(trackLeft, midY, trackRight, midY, 2.0f);
-        if (slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0)
-        {
-            g.setColour(juce::Colours::white.withAlpha(0.75f));
-            g.drawVerticalLine((trackLeft + trackRight) * 0.5f, midY - 3.0f, midY + 3.0f);
-        }
-        const auto thumbX = juce::jlimit(trackLeft, trackRight, sliderPos);
-        g.setColour(goldBright);
-        g.fillRoundedRectangle(thumbX - 3.5f, midY - 6.0f, 7.0f, 12.0f, 2.0f);
+        // Mod Matrix amount: the signed numeric text is the whole control
+        // (drag or double-click to type) — no track, no thumb, as drawn in
+        // the reference artwork.
         return;
     }
 
@@ -836,11 +925,11 @@ void buildFilterCurvePath(juce::Path& path, juce::Rectangle<float> area, int slo
     const auto bottom = area.getBottom() - 1.5f;
     const auto left = area.getX();
     const auto right = area.getRight();
-    const auto knee = 0.36f;
+    const auto knee = slopeIndex == 0 ? 0.36f : 0.52f;
     const auto drop = slopeIndex == 0 ? 0.60f : 1.0f;
-    // 12 dB/oct falls away gently; 24 dB/oct stays flat past the knee, then
-    // drops steeply (exponent > 1 keeps the early fall slow).
-    const auto exponent = slopeIndex == 0 ? 0.65f : 1.7f;
+    // 12 dB/oct falls away gently; 24 dB/oct stays flat past a later knee,
+    // then drops steeply to the bottom (exponent > 1 keeps the early fall slow).
+    const auto exponent = slopeIndex == 0 ? 0.65f : 2.4f;
 
     path.startNewSubPath(left, top);
     for (int i = 1; i <= 16; ++i)
@@ -890,6 +979,8 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     setLookAndFeel(&lookAndFeel);
     favoriteButton.getProperties().set("r6star", true);
     favoriteButton.getProperties().set("r6bare", true);
+    undoButton.getProperties().set("r6bare", true); // borderless text labels (INIT keeps its pill)
+    redoButton.getProperties().set("r6bare", true);
     browseButton.getProperties().set("r6blue", true);
     compareButton.getProperties().set("r6seg", 1);
     slotA.getProperties().set("r6seg", 2);
@@ -1027,6 +1118,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         tab.setClickingTogglesState(true);
         tab.setRadioGroupId(9302);
         tab.getProperties().set("r6tab", true);
+        tab.getProperties().set("r6sectab", true); // centred bold section label, drawn explicitly
         tab.onClick = [this, i] { setSection(i); };
         addAndMakeVisible(tab);
     }
@@ -1131,8 +1223,8 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         auto& amount = routeAmounts[static_cast<size_t>(i)];
         addControl(amount, prefix + "amount", "", &matrixPage);
         amount.slider.setSliderStyle(juce::Slider::LinearHorizontal);
+        amount.slider.getProperties().set("r6amount", true); // before setTextBoxStyle: the L&F reads it at creation
         amount.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 38, 18);
-        amount.slider.getProperties().set("r6amount", true);
         amount.slider.textFromValueFunction = &formatAmount;
         amount.slider.valueFromTextFunction = &parseAmount;
         refreshSliderText(amount.slider);
@@ -1328,8 +1420,8 @@ void R6SynthEditor::paint(juce::Graphics& g)
     {
         const auto y = static_cast<float>(rowTop + i * rowHeight);
         drawRacingPanel(g, { 8.0f, y, 494.0f, static_cast<float>(rowPanelHeight) });
-        drawRibbon(g, { 10.0f, y + 2.0f, 102.0f, static_cast<float>(rowPanelHeight - 4) },
-                   "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(16.0f), true);
+        drawOscBadge(g, { 10.0f, y + 2.0f, 102.0f, static_cast<float>(rowPanelHeight - 4) },
+                     "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(15.5f));
         drawRacingPanel(g, { 505.0f, y, 437.0f, static_cast<float>(rowPanelHeight) }, true);
         drawRibbon(g, { 507.0f, y + 2.0f, 150.0f, 17.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
@@ -1493,9 +1585,11 @@ void R6SynthEditor::resized()
     routeAmountLabel.setBounds(112, 2, 56, 12);
     routeDestinationLabel.setBounds(174, 2, 124, 12);
 
-    sectionTabs[0].setBounds(358, bottomY + 2, 108, 21);
-    sectionTabs[1].setBounds(470, bottomY + 2, 60, 21);
-    sectionTabs[2].setBounds(534, bottomY + 2, 72, 21);
+    // Section tabs overlap the panel's top edge like moulded headers in the
+    // reference artwork (the ribbon breaks the panel rim line).
+    sectionTabs[0].setBounds(358, bottomY - 2, 108, 24);
+    sectionTabs[1].setBounds(470, bottomY - 2, 60, 24);
+    sectionTabs[2].setBounds(534, bottomY - 2, 72, 24);
     envelopePage.setBounds(364, bottomY + 27, 434, 106);
     lfoPage.setBounds(364, bottomY + 27, 434, 106);
     macroPage.setBounds(364, bottomY + 27, 434, 106);
