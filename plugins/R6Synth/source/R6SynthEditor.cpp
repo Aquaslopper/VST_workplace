@@ -1700,8 +1700,38 @@ void R6SynthEditor::paint(juce::Graphics& g)
     if (header.isValid())
     {
         g.drawImage(header, 0, 95, width, 33, 0, 95, header.getWidth(), 33);
-        drawRacingPanel(g, { 8.0f, 95.0f, 540.0f, 33.0f });
-        drawRacingPanel(g, { 868.0f, 95.0f, 294.0f, 33.0f });
+        // Symmetric trapezoidal cutout framing the car underbody, with a
+        // deeper navy steel tone matching the road shadow in the artwork.
+        auto drawPresetWing = [&g] (const juce::Path& path, juce::Rectangle<float> bounds)
+        {
+            const auto rounded = path.createPathWithRoundedCorners(5.0f);
+            auto grad = juce::ColourGradient(juce::Colour(0xff233a68), bounds.getTopLeft(),
+                                             juce::Colour(0xff0b1730), bounds.getBottomLeft(), false);
+            grad.addColour(0.5, juce::Colour(0xff152646));
+            g.setGradientFill(grad);
+            g.fillPath(rounded);
+            g.setColour(inkOutline);
+            g.strokePath(rounded, juce::PathStrokeType(1.0f));
+            g.setColour(juce::Colour(0xff8fb0dc).withAlpha(0.42f));
+            g.strokePath(rounded, juce::PathStrokeType(0.8f));
+        };
+
+        constexpr float slant = 16.0f;
+        juce::Path leftWing;
+        leftWing.startNewSubPath(8.0f, 95.0f);
+        leftWing.lineTo(548.0f - slant, 95.0f);
+        leftWing.lineTo(548.0f, 128.0f);
+        leftWing.lineTo(8.0f, 128.0f);
+        leftWing.closeSubPath();
+        drawPresetWing(leftWing, { 8.0f, 95.0f, 540.0f, 33.0f });
+
+        juce::Path rightWing;
+        rightWing.startNewSubPath(868.0f + slant, 95.0f);
+        rightWing.lineTo(1162.0f, 95.0f);
+        rightWing.lineTo(1162.0f, 128.0f);
+        rightWing.lineTo(868.0f, 128.0f);
+        rightWing.closeSubPath();
+        drawPresetWing(rightWing, { 868.0f, 95.0f, 294.0f, 33.0f });
         // The panel's bright bottom rim line (artwork row 129) stays
         // continuous across the opening, under the scene.
         g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.50f));
