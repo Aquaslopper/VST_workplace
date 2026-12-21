@@ -206,6 +206,84 @@ void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::St
         drawCheckers(g, { bounds.getX() + 3.0f, bounds.getBottom() - 12.0f, 34.0f, 11.0f });
 }
 
+// Oscillator badge as in the reference artwork: a slanted crimson tab in the
+// upper part of the row with a small orange/yellow checker-flag swoosh
+// tucked under its bottom-left corner (not a full-height rectangle).
+void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::String& text,
+                  const juce::Font& font)
+{
+    const auto tabH = bounds.getHeight() * 0.62f;
+    const juce::Rectangle<float> tab(bounds.getX(), bounds.getY() + 2.0f, bounds.getWidth(), tabH);
+    const auto slant = 16.0f;
+
+    juce::Path path;
+    path.startNewSubPath(tab.getX() + 6.0f, tab.getY());
+    path.lineTo(tab.getRight() - 3.0f, tab.getY());
+    path.quadraticTo(tab.getRight(), tab.getY(), tab.getRight() - slant * 0.55f, tab.getY() + 4.0f);
+    path.lineTo(tab.getRight() - slant, tab.getBottom() - 4.0f);
+    path.quadraticTo(tab.getRight() - slant, tab.getBottom(), tab.getRight() - slant - 4.0f, tab.getBottom());
+    path.lineTo(tab.getX() + 6.0f, tab.getBottom());
+    path.quadraticTo(tab.getX(), tab.getBottom(), tab.getX(), tab.getBottom() - 6.0f);
+    path.lineTo(tab.getX(), tab.getY() + 6.0f);
+    path.quadraticTo(tab.getX(), tab.getY(), tab.getX() + 6.0f, tab.getY());
+    path.closeSubPath();
+
+    auto gradient = juce::ColourGradient(crimsonTop, tab.getTopLeft(), juce::Colour(0xffc21807), tab.getBottomLeft(), false);
+    gradient.addColour(0.55, juce::Colour(0xffd60f35));
+    g.setGradientFill(gradient);
+    g.fillPath(path);
+    g.setColour(juce::Colours::black.withAlpha(0.35f));
+    g.strokePath(path, juce::PathStrokeType(1.0f));
+
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(path);
+        juce::Path sheen;
+        sheen.startNewSubPath(tab.getX() + tab.getWidth() * 0.18f, tab.getY());
+        sheen.lineTo(tab.getX() + tab.getWidth() * 0.44f, tab.getY());
+        sheen.lineTo(tab.getX() + tab.getWidth() * 0.10f, tab.getBottom());
+        sheen.lineTo(tab.getX() - tab.getWidth() * 0.14f, tab.getBottom());
+        sheen.closeSubPath();
+        g.setColour(juce::Colours::white.withAlpha(0.18f));
+        g.fillPath(sheen);
+        auto topGlow = juce::ColourGradient(juce::Colours::white.withAlpha(0.30f), tab.getX(), tab.getY(),
+                                            juce::Colours::white.withAlpha(0.0f), tab.getX(), tab.getY() + 7.0f, false);
+        g.setGradientFill(topGlow);
+        g.fillRect(tab);
+    }
+
+    const auto textArea = tab.withTrimmedRight(slant * 0.7f).reduced(4.0f, 0.0f);
+    drawSkewedText(g, text, textArea.translated(1.0f, 1.0f), font, juce::Colours::black.withAlpha(0.50f), juce::Justification::centred);
+    drawSkewedText(g, text, textArea, font, juce::Colours::white, juce::Justification::centred);
+
+    // Checker swoosh: orange-to-yellow slanted strip under the tab's left
+    // corner with white checker squares (dark squares stay transparent).
+    const auto swooshY = tab.getBottom() - 2.0f; // tucked under the tab's bottom edge, as in the reference
+    const auto swooshH = bounds.getBottom() - swooshY - 1.0f;
+    if (swooshH > 6.0f)
+    {
+        juce::Path swoosh;
+        swoosh.startNewSubPath(bounds.getX() + 1.0f, swooshY + swooshH * 0.55f);
+        swoosh.lineTo(bounds.getX() + 46.0f, swooshY);
+        swoosh.lineTo(bounds.getX() + 52.0f, swooshY + swooshH * 0.35f);
+        swoosh.lineTo(bounds.getX() + 8.0f, swooshY + swooshH);
+        swoosh.lineTo(bounds.getX() + 1.0f, swooshY + swooshH);
+        swoosh.closeSubPath();
+        auto swooshGradient = juce::ColourGradient(juce::Colour(0xffff7d1a), bounds.getX(), swooshY,
+                                                   juce::Colour(0xffffc21a), bounds.getX() + 52.0f, swooshY, false);
+        g.setGradientFill(swooshGradient);
+        g.fillPath(swoosh);
+        juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(swoosh);
+        const auto cell = swooshH * 0.5f;
+        g.setColour(juce::Colours::white.withAlpha(0.95f));
+        for (int row = 0; row < 2; ++row)
+            for (int col = 0; col < 8; ++col)
+                if ((col + row) % 2 == 0)
+                    g.fillRect(bounds.getX() + 2.0f + col * cell, swooshY + row * cell, cell, cell);
+    }
+}
+
 void drawMeterColumn(juce::Graphics& g, juce::Rectangle<float> bounds, float level)
 {
     g.setColour(lcdBackground);
@@ -295,8 +373,11 @@ RacingLookAndFeel::RacingLookAndFeel(HardwareLookAndFeel& hardwareToUse) : hardw
     setColour(juce::Slider::textBoxHighlightColourId, juce::Colour(0xff35486e));
 }
 
-juce::Font RacingLookAndFeel::getTextButtonFont(juce::TextButton&, int buttonHeight)
+juce::Font RacingLookAndFeel::getTextButtonFont(juce::TextButton& button, int buttonHeight)
 {
+    // Mod Matrix remove buttons: a bold × at reading size, not a tiny glyph.
+    if (button.getButtonText() == utf8("\xc3\x97"))
+        return hardware.makeBoldFont(17.0f);
     return hardware.makeBoldFont(juce::jmin(11.5f, static_cast<float>(buttonHeight) * 0.58f));
 }
 
@@ -313,6 +394,24 @@ void RacingLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
     juce::Graphics::ScopedSaveState saved(g);
     const auto centreY = static_cast<float>(button.getHeight()) * 0.5f;
     g.addTransform(juce::AffineTransform(1.0f, -0.14f, 0.14f * centreY, 0.0f, 1.0f, 0.0f));
+
+    if (button.getProperties().contains("r6sectab"))
+    {
+        // Section labels are drawn explicitly: bold white, centred in the tab
+        // (the reference voice is large and centred, not V2's top-aligned fit).
+        g.setFont(hardware.makeBoldFont(13.0f));
+        const auto colour = button.isEnabled()
+                                ? (button.getToggleState() ? findColour(juce::TextButton::textColourOnId)
+                                                           : findColour(juce::TextButton::textColourOffId))
+                                : findColour(juce::TextButton::textColourOffId).withMultipliedAlpha(0.5f);
+        g.setColour(colour);
+        auto area = button.getLocalBounds();
+        if (button.getToggleState())
+            area.removeFromRight(juce::jmin(12, area.getWidth() * 18 / 100));
+        g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1);
+        return;
+    }
+
     juce::LookAndFeel_V4::drawButtonText(g, button, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
 }
 
@@ -507,7 +606,9 @@ juce::Label* RacingLookAndFeel::createSliderTextBox(juce::Slider& slider)
     label->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff0a1230));
     label->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff46619f));
     const auto fontSize = juce::jlimit(9.5f, 12.0f, static_cast<float>(slider.getTextBoxHeight()) * 0.9f);
-    label->setFont(hardware.makeMediumFont(fontSize));
+    label->setFont(slider.getProperties().contains("r6amount")
+                       ? hardware.makeBoldFont(12.5f) // amount reads as a printed value, like the reference
+                       : hardware.makeMediumFont(fontSize));
     return label;
 }
 
@@ -535,103 +636,106 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
     if (outerRadius < 3.0f) return;
 
     const auto angle = startAngle + position * (endAngle - startAngle);
-    const auto arcRadius = outerRadius * 0.90f;
-    const auto arcWidth = juce::jlimit(1.6f, outerRadius * 0.24f, 4.5f);
+    const auto arcRadius = outerRadius * 0.80f;
+    const auto arcWidth = juce::jlimit(1.8f, outerRadius * 0.19f, 4.2f);
 
-    // JUCE Path::addArc angles use the same convention as slider rotary
-    // angles (0 = top-centre, clockwise), so pass them through unchanged.
-    // startAsNewSubPath=true is essential: without it the first lineTo inside
-    // addArc starts the path at (0, 0), drawing a stray spike from the
-    // component origin to the arc (the yellow corner-spike on every knob).
-    {
-        juce::Path track;
-        track.addArc(centre.x - arcRadius, centre.y - arcRadius, arcRadius * 2.0f, arcRadius * 2.0f,
-                     startAngle, endAngle, true);
-        g.setColour(juce::Colour(0xff0a1526).withAlpha(0.85f));
-        g.strokePath(track, juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
-
-    // Blazing amber value arc (from centre for bipolar controls such as Pan).
+    // Value-arc span (from centre for bipolar controls such as Pan). The arc
+    // itself is stroked after the face: in the artwork it sits on the rim,
+    // hugging the face edge — lemon yellow (sampled ~#FCDE1C), not amber,
+    // with a soft bloom bleeding onto the panel. There is no separate track
+    // arc and no endpoint ticks in the artwork; the rim gradient is the track.
+    // Path::addArc needs startAsNewSubPath=true, or its first implicit lineTo
+    // starts at (0, 0) and spikes across the knob.
     const bool bipolar = slider.getProperties().contains("r6bipolar");
     const auto arcStart = bipolar ? (startAngle + endAngle) * 0.5f : startAngle;
     const auto from = bipolar ? juce::jmin(arcStart, angle) : arcStart;
     const auto to = bipolar ? juce::jmax(arcStart, angle) : angle;
-    if (std::abs(to - from) > 0.001f)
-    {
-        juce::Path arc;
-        arc.addArc(centre.x - arcRadius, centre.y - arcRadius, arcRadius * 2.0f, arcRadius * 2.0f,
-                   from, to, true);
-        g.setColour(juce::Colour(0xffff8f00).withAlpha(0.22f));
-        g.strokePath(arc, juce::PathStrokeType(arcWidth * 1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(goldBright);
-        g.strokePath(arc, juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour(goldPale);
-        g.strokePath(arc, juce::PathStrokeType(arcWidth * 0.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
+    const juce::Colour lemon { 0xfffcde1c };
 
-    // Silver endpoint ticks.
-    for (float tickAngle : { startAngle, endAngle })
-    {
-        const auto sinA = std::sin(tickAngle);
-        const auto cosA = -std::cos(tickAngle);
-        g.setColour(juce::Colour(0xffc7d2e4).withAlpha(0.8f));
-        g.drawLine(centre.x + (arcRadius - arcWidth * 0.9f) * sinA, centre.y + (arcRadius - arcWidth * 0.9f) * cosA,
-                   centre.x + (arcRadius + arcWidth * 0.9f) * sinA, centre.y + (arcRadius + arcWidth * 0.9f) * cosA, 1.2f);
-    }
-
-    const auto bodyRadius = outerRadius * 0.80f;
+    const auto bodyRadius = outerRadius * 0.84f;
     for (int layer = 3; layer >= 1; --layer)
     {
-        g.setColour(juce::Colours::black.withAlpha(0.16f / static_cast<float>(layer)));
-        g.fillEllipse(centre.x - bodyRadius - layer * 0.8f, centre.y - bodyRadius + layer * 0.7f,
-                      (bodyRadius + layer * 0.8f) * 2.0f, (bodyRadius + layer * 0.8f) * 2.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.13f / static_cast<float>(layer)));
+        g.fillEllipse(centre.x - bodyRadius - layer * 0.7f, centre.y - bodyRadius + layer * 0.8f,
+                      (bodyRadius + layer * 0.7f) * 2.0f, (bodyRadius + layer * 0.7f) * 2.0f);
     }
 
-    // Metallic outer ring.
+    // Thin metallic rim: bright at the top-left, falling away to dark at the
+    // bottom-right — the artwork's rim lighting (thick bright on Pan's left).
     {
-        auto ring = juce::ColourGradient(juce::Colour(0xffeef2f8), centre.x - bodyRadius, centre.y - bodyRadius,
-                                         juce::Colour(0xff596476), centre.x + bodyRadius, centre.y + bodyRadius, false);
-        ring.addColour(0.45, juce::Colour(0xff8b96a9));
-        ring.addColour(0.75, juce::Colour(0xffd7dee8));
+        auto ring = juce::ColourGradient(juce::Colour(0xffe0e7f3), centre.x - bodyRadius, centre.y - bodyRadius,
+                                         juce::Colour(0xff303a4c), centre.x + bodyRadius, centre.y + bodyRadius, false);
+        ring.addColour(0.45, juce::Colour(0xff7a879e));
         g.setGradientFill(ring);
         g.fillEllipse(centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.drawEllipse(centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f, 1.0f);
     }
 
-    // Glossy jet-black face.
-    const auto faceRadius = bodyRadius * 0.82f;
+    // Face: deep navy, lighter at the top-left, near-black at the bottom-right
+    // (sampled centre ~#262E42 in the artwork).
+    const auto faceRadius = outerRadius * 0.75f;
     {
-        auto face = juce::ColourGradient(juce::Colour(0xff565f73), centre.x - faceRadius, centre.y - faceRadius,
-                                         juce::Colour(0xff05070c), centre.x + faceRadius, centre.y + faceRadius, false);
+        auto face = juce::ColourGradient(juce::Colour(0xff3e4a64), centre.x - faceRadius, centre.y - faceRadius,
+                                         juce::Colour(0xff111927), centre.x + faceRadius, centre.y + faceRadius, false);
+        face.addColour(0.5, juce::Colour(0xff262e42));
         g.setGradientFill(face);
         g.fillEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f);
-        g.setColour(juce::Colours::black.withAlpha(0.65f));
+        g.setColour(juce::Colours::black.withAlpha(0.60f));
         g.drawEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f, 1.0f);
     }
 
-    // Domed glass highlight.
+    // Soft domed-glass sheen high on the face.
     {
         juce::Graphics::ScopedSaveState saved(g);
         juce::Path clip;
         clip.addEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f);
         g.reduceClipRegion(clip);
-        auto glass = juce::ColourGradient(juce::Colours::white.withAlpha(0.22f), centre.x, centre.y - faceRadius,
-                                          juce::Colours::white.withAlpha(0.0f), centre.x, centre.y + faceRadius * 0.25f, false);
+        auto glass = juce::ColourGradient(juce::Colours::white.withAlpha(0.14f), centre.x, centre.y - faceRadius,
+                                          juce::Colours::white.withAlpha(0.0f), centre.x, centre.y + faceRadius * 0.30f, false);
         g.setGradientFill(glass);
-        g.fillEllipse(centre.x - faceRadius * 0.92f, centre.y - faceRadius * 1.05f, faceRadius * 1.7f, faceRadius * 1.25f);
+        g.fillEllipse(centre.x - faceRadius * 0.85f, centre.y - faceRadius * 1.02f, faceRadius * 1.55f, faceRadius * 1.10f);
     }
 
-    // Pointer line and centre cap.
-    const auto sinP = std::sin(angle);
-    const auto cosP = -std::cos(angle);
-    const auto pointerWidth = juce::jmax(1.3f, outerRadius * 0.07f);
-    g.setColour(juce::Colours::black.withAlpha(0.55f));
-    g.drawLine(centre.x + faceRadius * 0.18f * sinP, centre.y + faceRadius * 0.18f * cosP + 0.8f,
-               centre.x + faceRadius * 0.78f * sinP, centre.y + faceRadius * 0.78f * cosP + 0.8f, pointerWidth + 0.5f);
-    g.setColour(juce::Colour(0xfffff3d6));
-    g.drawLine(centre.x + faceRadius * 0.18f * sinP, centre.y + faceRadius * 0.18f * cosP,
-               centre.x + faceRadius * 0.78f * sinP, centre.y + faceRadius * 0.78f * cosP, pointerWidth);
-    g.setColour(juce::Colour(0xff9aa7ba));
-    g.fillEllipse(centre.x - faceRadius * 0.12f, centre.y - faceRadius * 0.12f, faceRadius * 0.24f, faceRadius * 0.24f);
+    // Lemon value arc on the rim with bloom: two wide faint passes under a
+    // saturated core and a pale luminous centre line.
+    if (std::abs(to - from) > 0.001f)
+    {
+        juce::Path arc;
+        arc.addArc(centre.x - arcRadius, centre.y - arcRadius, arcRadius * 2.0f, arcRadius * 2.0f,
+                   from, to, true);
+        g.setColour(lemon.withAlpha(0.10f));
+        g.strokePath(arc, juce::PathStrokeType(arcWidth * 2.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(lemon.withAlpha(0.17f));
+        g.strokePath(arc, juce::PathStrokeType(arcWidth * 1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(lemon);
+        g.strokePath(arc, juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(juce::Colour(0xfffff0aa).withAlpha(0.90f));
+        g.strokePath(arc, juce::PathStrokeType(arcWidth * 0.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    // Short pointer tick at the rim (lemon; silver for a centred bipolar
+    // control such as Pan, whose arc is then empty). No centre cap.
+    {
+        const auto sinP = std::sin(angle);
+        const auto cosP = -std::cos(angle);
+        const auto tickWidth = juce::jlimit(1.6f, outerRadius * 0.15f, 3.2f);
+        const auto r1 = outerRadius * 0.58f;
+        const auto r2 = outerRadius * 0.75f;
+        const bool centredBipolar = bipolar && std::abs(position - 0.5f) < 0.001f;
+        const auto tickColour = centredBipolar ? juce::Colour(0xffebf0fa) : juce::Colour(0xfffee640);
+        const auto drawTick = [&g, centre, sinP, cosP, r1, r2, tickWidth, tickColour] (float dx, float dy, juce::Colour colour)
+        {
+            const juce::Point<float> a(centre.x + r1 * sinP + dx, centre.y + r1 * cosP + dy);
+            const juce::Point<float> b(centre.x + r2 * sinP + dx, centre.y + r2 * cosP + dy);
+            g.setColour(colour);
+            g.drawLine(a.x, a.y, b.x, b.y, tickWidth);
+            g.fillEllipse(a.x - tickWidth * 0.5f, a.y - tickWidth * 0.5f, tickWidth, tickWidth);
+            g.fillEllipse(b.x - tickWidth * 0.5f, b.y - tickWidth * 0.5f, tickWidth, tickWidth);
+        };
+        drawTick(0.8f, 0.8f, juce::Colours::black.withAlpha(0.45f));
+        drawTick(0.0f, 0.0f, tickColour);
+    }
 }
 
 void RacingLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int sliderWidth, int sliderHeight,
@@ -645,21 +749,9 @@ void RacingLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int sl
 
     if (slider.getProperties().contains("r6amount"))
     {
-        // Mod Matrix amount: a whisper-thin track beside the numeric field;
-        // the value text (not a chunky fader thumb) carries the control.
-        const auto midY = static_cast<float>(y) + static_cast<float>(sliderHeight) * 0.5f;
-        const auto trackLeft = static_cast<float>(x);
-        const auto trackRight = static_cast<float>(x + sliderWidth);
-        g.setColour(juce::Colour(0xff33507c));
-        g.drawLine(trackLeft, midY, trackRight, midY, 2.0f);
-        if (slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0)
-        {
-            g.setColour(juce::Colours::white.withAlpha(0.75f));
-            g.drawVerticalLine((trackLeft + trackRight) * 0.5f, midY - 3.0f, midY + 3.0f);
-        }
-        const auto thumbX = juce::jlimit(trackLeft, trackRight, sliderPos);
-        g.setColour(goldBright);
-        g.fillRoundedRectangle(thumbX - 3.5f, midY - 6.0f, 7.0f, 12.0f, 2.0f);
+        // Mod Matrix amount: the signed numeric text is the whole control
+        // (drag or double-click to type) — no track, no thumb, as drawn in
+        // the reference artwork.
         return;
     }
 
@@ -836,11 +928,11 @@ void buildFilterCurvePath(juce::Path& path, juce::Rectangle<float> area, int slo
     const auto bottom = area.getBottom() - 1.5f;
     const auto left = area.getX();
     const auto right = area.getRight();
-    const auto knee = 0.36f;
+    const auto knee = slopeIndex == 0 ? 0.36f : 0.52f;
     const auto drop = slopeIndex == 0 ? 0.60f : 1.0f;
-    // 12 dB/oct falls away gently; 24 dB/oct stays flat past the knee, then
-    // drops steeply (exponent > 1 keeps the early fall slow).
-    const auto exponent = slopeIndex == 0 ? 0.65f : 1.7f;
+    // 12 dB/oct falls away gently; 24 dB/oct stays flat past a later knee,
+    // then drops steeply to the bottom (exponent > 1 keeps the early fall slow).
+    const auto exponent = slopeIndex == 0 ? 0.65f : 2.4f;
 
     path.startNewSubPath(left, top);
     for (int i = 1; i <= 16; ++i)
@@ -885,11 +977,14 @@ void R6SynthEditor::GlyphOverlay::paint(juce::Graphics& g)
 
 R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     : AudioProcessorEditor(p), processor(p),
-      header(juce::ImageCache::getFromMemory(R6SynthArtwork::R6_png, R6SynthArtwork::R6_pngSize))
+      header(juce::ImageCache::getFromMemory(R6SynthArtwork::R6_png, R6SynthArtwork::R6_pngSize)),
+      backgroundPlate(juce::ImageCache::getFromMemory(R6SynthArtwork::background_png, R6SynthArtwork::background_pngSize))
 {
     setLookAndFeel(&lookAndFeel);
     favoriteButton.getProperties().set("r6star", true);
     favoriteButton.getProperties().set("r6bare", true);
+    undoButton.getProperties().set("r6bare", true); // borderless text labels (INIT keeps its pill)
+    redoButton.getProperties().set("r6bare", true);
     browseButton.getProperties().set("r6blue", true);
     compareButton.getProperties().set("r6seg", 1);
     slotA.getProperties().set("r6seg", 2);
@@ -1027,6 +1122,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         tab.setClickingTogglesState(true);
         tab.setRadioGroupId(9302);
         tab.getProperties().set("r6tab", true);
+        tab.getProperties().set("r6sectab", true); // centred bold section label, drawn explicitly
         tab.onClick = [this, i] { setSection(i); };
         addAndMakeVisible(tab);
     }
@@ -1131,8 +1227,8 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         auto& amount = routeAmounts[static_cast<size_t>(i)];
         addControl(amount, prefix + "amount", "", &matrixPage);
         amount.slider.setSliderStyle(juce::Slider::LinearHorizontal);
+        amount.slider.getProperties().set("r6amount", true); // before setTextBoxStyle: the L&F reads it at creation
         amount.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 38, 18);
-        amount.slider.getProperties().set("r6amount", true);
         amount.slider.textFromValueFunction = &formatAmount;
         amount.slider.valueFromTextFunction = &parseAmount;
         refreshSliderText(amount.slider);
@@ -1279,6 +1375,16 @@ void R6SynthEditor::placeControl(Control& control, juce::Rectangle<int> area, bo
 
 void R6SynthEditor::paint(juce::Graphics& g)
 {
+    // Base plate: the supplied background artwork. Its banner scene flows
+    // down into the toolbar opening (the road stays visible between the
+    // button clusters) and the footer is baked into the plate. Fallback:
+    // procedural navy field + banner crop if the plate is absent.
+    if (backgroundPlate.isValid())
+    {
+        g.drawImage(backgroundPlate, 0, 0, width, height, 0, 0, backgroundPlate.getWidth(), backgroundPlate.getHeight());
+    }
+    else
+    {
     auto background = juce::ColourGradient(juce::Colour(0xff0e1e42), 0.0f, 0.0f,
                                            juce::Colour(0xff050b18), 0.0f, static_cast<float>(height), false);
     g.setGradientFill(background);
@@ -1308,10 +1414,11 @@ void R6SynthEditor::paint(juce::Graphics& g)
         g.setColour(juce::Colours::black.withAlpha(0.6f));
         g.drawHorizontalLine(static_cast<float>(bannerHeight + 5), 0.0f, static_cast<float>(width));
     }
+    } // fallback plate
 
-    // Preset bar: compact recessed name display (star inside its right end),
-    // tight button clusters, and an empty middle (no duplicate brand text).
-    drawRacingPanel(g, { 8.0f, 95.0f, 1154.0f, 33.0f });
+    // Preset bar: the controls float over the artwork opening (no
+    // full-width panel through the car scene) — compact recessed name
+    // display (star inside its right end), tight clusters, open middle.
     {
         g.setColour(lcdBackground);
         g.fillRoundedRectangle(160.0f, 100.0f, 252.0f, 22.0f, 4.0f);
@@ -1328,8 +1435,8 @@ void R6SynthEditor::paint(juce::Graphics& g)
     {
         const auto y = static_cast<float>(rowTop + i * rowHeight);
         drawRacingPanel(g, { 8.0f, y, 494.0f, static_cast<float>(rowPanelHeight) });
-        drawRibbon(g, { 10.0f, y + 2.0f, 102.0f, static_cast<float>(rowPanelHeight - 4) },
-                   "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(16.0f), true);
+        drawOscBadge(g, { 10.0f, y + 2.0f, 102.0f, static_cast<float>(rowPanelHeight - 4) },
+                     "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(15.5f));
         drawRacingPanel(g, { 505.0f, y, 437.0f, static_cast<float>(rowPanelHeight) }, true);
         drawRibbon(g, { 507.0f, y + 2.0f, 150.0f, 17.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
@@ -1415,7 +1522,8 @@ void R6SynthEditor::paint(juce::Graphics& g)
     drawRibbon(g, { 816.0f, static_cast<float>(bottomY + 2), 100.0f, 20.0f },
                "GLOBAL", hardwareLookAndFeel.makeBoldFont(12.5f), false);
 
-    drawFooter(g, hardwareLookAndFeel);
+    if (!backgroundPlate.isValid())
+        drawFooter(g, hardwareLookAndFeel); // baked into the plate otherwise
 }
 
 void R6SynthEditor::resized()
@@ -1451,27 +1559,30 @@ void R6SynthEditor::resized()
         placeControl(oscillatorControls[static_cast<size_t>(i)][0], { 240, y + 5, 44, 40 });
         placeControl(oscillatorControls[static_cast<size_t>(i)][1], { 287, y + 5, 44, 40 });
         placeControl(oscillatorControls[static_cast<size_t>(i)][2], { 334, y + 5, 44, 40 });
-        // Level (centre x 413) and Pan (centre x 464).
+        // Level (centre x 409) and Pan (centre x 464), knob centres at
+        // panel +19 (measured in the artwork: rim centre y 159 on row 1).
+        // Labels sit at +36 so the glyphs clear the panel's bottom line.
         auto& level = oscillatorControls[static_cast<size_t>(i)][3];
-        level.slider.setBounds(398, y + 8, 30, 30);
-        level.label.setBounds(389, y + 38, 48, 10);
+        level.slider.setBounds(394, y + 4, 30, 30);
+        level.label.setBounds(385, y + 36, 48, 11);
         auto& pan = oscillatorControls[static_cast<size_t>(i)][4];
-        pan.slider.setBounds(449, y + 8, 30, 30);
-        pan.label.setBounds(440, y + 38, 48, 10);
+        pan.slider.setBounds(449, y + 4, 30, 30);
+        pan.label.setBounds(440, y + 36, 48, 11);
 
         filterModes[static_cast<size_t>(i)].setBounds(533, y + 25, 110, 20);
         filterGlyphs[static_cast<size_t>(i)]->setBounds(537, y + 29, 26, 13);
-        // Filter knob centres x 694 / 770 / 843 / 905, centres aligned at
-        // panel +21, labels sharing the +38 baseline.
+        // Filter knob centres x 694 / 770 / 843 / 905. Cutoff is the larger
+        // hero knob (36 px bounds, centre panel +20, matching the artwork's
+        // ~34 px rim); the three small knobs share the +20 centre line.
         auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
-        cutoff.slider.setBounds(679, y + 6, 30, 30);
-        cutoff.label.setBounds(666, y + 38, 56, 10);
+        cutoff.slider.setBounds(676, y + 2, 36, 36);
+        cutoff.label.setBounds(666, y + 36, 56, 11);
         static constexpr int filterCentres[] = { 770, 843, 905 };
         for (int n = 0; n < 3; ++n)
         {
             auto& knob = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 6)];
-            knob.slider.setBounds(filterCentres[n] - 13, y + 8, 26, 26);
-            knob.label.setBounds(filterCentres[n] - 28, y + 38, 56, 10);
+            knob.slider.setBounds(filterCentres[n] - 13, y + 7, 26, 26);
+            knob.label.setBounds(filterCentres[n] - 28, y + 36, 56, 11);
         }
 
         // Mixer channel row on its own 36 px grid (centres y 186 + i*36).
@@ -1493,9 +1604,11 @@ void R6SynthEditor::resized()
     routeAmountLabel.setBounds(112, 2, 56, 12);
     routeDestinationLabel.setBounds(174, 2, 124, 12);
 
-    sectionTabs[0].setBounds(358, bottomY + 2, 108, 21);
-    sectionTabs[1].setBounds(470, bottomY + 2, 60, 21);
-    sectionTabs[2].setBounds(534, bottomY + 2, 72, 21);
+    // Section tabs overlap the panel's top edge like moulded headers in the
+    // reference artwork (the ribbon breaks the panel rim line).
+    sectionTabs[0].setBounds(358, bottomY - 2, 108, 24);
+    sectionTabs[1].setBounds(470, bottomY - 2, 60, 24);
+    sectionTabs[2].setBounds(534, bottomY - 2, 72, 24);
     envelopePage.setBounds(364, bottomY + 27, 434, 106);
     lfoPage.setBounds(364, bottomY + 27, 434, 106);
     macroPage.setBounds(364, bottomY + 27, 434, 106);
