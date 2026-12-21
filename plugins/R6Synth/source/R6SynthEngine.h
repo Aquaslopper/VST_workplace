@@ -543,6 +543,7 @@ public:
         for (auto& lfo : selected->lfos)
         {
             if (!reusingActiveVoice) lfo.source.reset();
+            for (auto& extra : osc.extraSources) extra.reset();
             lfo.elapsed = 0;
         }
         for (int i = 0; i < oscillatorCount; ++i)
