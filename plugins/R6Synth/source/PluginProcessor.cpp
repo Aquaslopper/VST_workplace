@@ -20,6 +20,7 @@ R6SynthProcessor::R6SynthProcessor()
         p.drive = parameters.getRawParameterValue(oscId(i, "drive"));
         p.keyTrack = parameters.getRawParameterValue(oscId(i, "keytrack"));
         p.filterMode = parameters.getRawParameterValue(oscId(i, "filtermode"));
+        p.filterBypass = parameters.getRawParameterValue(oscId(i, "filterbypass"));
         p.mixer = parameters.getRawParameterValue(oscId(i, "mixer"));
         p.mute = parameters.getRawParameterValue(oscId(i, "mute"));
         p.solo = parameters.getRawParameterValue(oscId(i, "solo"));
@@ -109,23 +110,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
         group->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { oscId(i, "waveform"), 1 }, "Waveform",
                         juce::StringArray { "Sine", "Saw", "Pulse", "Square", "Triangle", "Noise" },
                         waveformDefaults[juce::jlimit(0, 5, i)]));
-        // Every Level knob's gold arc ends at roughly +50 degrees in the
-        // reference artwork (~70% of the sweep), so the preset ships there.
-        add("level", "Level", { 0, 100, 0.1f }, 70.0f, "%");
+        // Start with OSC 1 at a healthy level; the remaining oscillators are
+        // available but muted to keep the init patch focused and uncluttered.
+        add("level", "Level", { 0, 100, 0.1f }, 100.0f, "%");
         add("pan", "Pan", { -100, 100, 0.1f }, 0, "");
         add("octave", "Octave", { -4, 4, 1 }, 0, "");
         add("semitone", "Semitone", { -12, 12, 1 }, 0, "");
         add("fine", "Fine", { -100, 100, 0.01f }, 0, "cent");
-        add("cutoff", "Cutoff", { 20, 20000, 0.01f, 0.25f }, 10000, "Hz");
-        add("resonance", "Resonance", { 0, 80, 0.1f }, 0, "%");
+        add("cutoff", "Cutoff", { 20, 20000, 0.01f, 0.35f }, 8000, "Hz");
+        add("resonance", "Resonance", { 0, 100, 0.1f }, 0, "%");
         add("drive", "Drive", { 0, 24, 0.1f }, 0, "dB");
-        add("keytrack", "Key Trk", { 0, 100, 0.1f }, 0, "%");
+        add("keytrack", "Key Trk", { 0, 100, 0.1f }, 80.0f, "%");
         group->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { oscId(i, "filtermode"), 1 }, "Slope",
                         juce::StringArray { "12 dB/oct", "24 dB/oct" }, 1));
-        // Mixer arcs in the artwork end at east (~85% of sweep, pointer due
-        // east), not pinned at maximum.
-        add("mixer", "Mixer", { 0, 100, 0.1f }, 85, "%");
-        group->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { oscId(i, "mute"), 1 }, "Mute", false));
+        group->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { oscId(i, "filterbypass"), 1 }, "Bypass", false));
+        add("mixer", "Mixer", { 0, 100, 0.1f }, 80.0f, "%");
+        group->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { oscId(i, "mute"), 1 }, "Mute", i != 0));
         group->addChild(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { oscId(i, "solo"), 1 }, "Solo", false));
         layout.add(std::move(group));
     }
@@ -180,24 +180,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
     auto mod = std::make_unique<juce::AudioProcessorParameterGroup>("modulation", "MOD MATRIX", " | ");
     mod->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "modrows", 1 }, "Mod Rows", 1, r6::routeCount, 4,
                   juce::AudioParameterIntAttributes().withAutomatable(false)));
-    // The first four routes ship as drawn in the reference artwork:
-    // LFO 1 -> Filter 1 Cutoff +.50, Env 1 -> Osc 1 Level +.75,
-    // Mod Wheel -> All Filter Cutoff +.50, Aftertouch -> All Filter Drive +.30
-    // (the artwork's fourth label reads "Osc 1-6 Drive", but drive lives on
-    // the filters — there is no per-oscillator drive destination in the DSP).
-    static constexpr int routeSourceDefaults[] { 1, 3, 7, 8 };
-    static constexpr int routeDestinationDefaults[] { 7, 1, 25, 26 };
-    static constexpr float routeAmountDefaults[] { 50.0f, 75.0f, 50.0f, 30.0f };
+    // Keep the four visible startup rows empty; all eight routes default inactive.
     for (int i = 0; i < r6::routeCount; ++i)
     {
         const auto prefix = "mod" + juce::String(i + 1) + "_";
-        const int sourceDefault = i < 4 ? routeSourceDefaults[i] : 0;
-        const int destinationDefault = i < 4 ? routeDestinationDefaults[i] : 0;
-        const float amountDefault = i < 4 ? routeAmountDefaults[i] : 0.0f;
-        mod->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { prefix + "source", 1 }, "Source " + juce::String(i + 1), r6::modulationSources(), sourceDefault));
-        mod->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { prefix + "destination", 1 }, "Destination " + juce::String(i + 1), r6::modulationDestinations(), destinationDefault));
+        mod->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { prefix + "source", 1 }, "Source " + juce::String(i + 1), r6::modulationSources(), 0));
+        mod->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { prefix + "destination", 1 }, "Destination " + juce::String(i + 1), r6::modulationDestinations(), 0));
         mod->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { prefix + "amount", 1 }, "Amount " + juce::String(i + 1),
-                      juce::NormalisableRange<float> { -100, 100, 0.1f }, amountDefault, juce::AudioParameterFloatAttributes().withLabel("%")));
+                      juce::NormalisableRange<float> { -100, 100, 0.1f }, 0.0f, juce::AudioParameterFloatAttributes().withLabel("%")));
     }
     for (int i = 0; i < r6::macroCount; ++i)
         mod->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "macro" + juce::String(i + 1), 1 }, "Macro " + juce::String(i + 1),
@@ -206,24 +196,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
     auto global = std::make_unique<juce::AudioProcessorParameterGroup>("global", "GLOBAL", " | ");
     // Master arc ends at roughly +50 degrees in the artwork (~68% of sweep).
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "master", 1 }, "Master",
-                     juce::NormalisableRange<float> { -60, 6, 0.1f }, -15,
+                     juce::NormalisableRange<float> { -60, 6, 0.1f }, 0.0f,
                      juce::AudioParameterFloatAttributes().withLabel("dB")));
-    global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "polyphony", 1 }, "Polyphony", 1, 16, 16));
+    global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "polyphony", 1 }, "Polyphony", 1, 16, 4));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "transpose", 1 }, "Transpose", -24, 24, 0,
                   juce::AudioParameterIntAttributes().withLabel("st")));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "bendrange", 1 }, "Pitch Bend", 0, 24, 12));
     global->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "voicemode", 1 }, "Voice Mode", juce::StringArray { "Poly", "Mono", "Unison" }, 0));
-    // Glide/Detune/Spread gold arcs in the artwork end at roughly 35% /
-    // 26% / 44% of sweep (measured), not all parked at minimum.
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "glide", 1 }, "Glide",
-                     juce::NormalisableRange<float> { 0, 5000, 0.1f, 0.35f }, 250,
+                     juce::NormalisableRange<float> { 0, 5000, 0.1f, 0.35f }, 0.0f,
                      juce::AudioParameterFloatAttributes().withLabel("ms")));
     global->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "glidemode", 1 }, "Glide Mode", juce::StringArray { "Portamento", "Always" }, 0));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "unison", 1 }, "Unison", 1, r6::maxUnison, 1));
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "detune", 1 }, "Detune",
-                     juce::NormalisableRange<float> { 0, 50, 0.1f }, 13, juce::AudioParameterFloatAttributes().withLabel("cent")));
+                     juce::NormalisableRange<float> { 0, 50, 0.1f }, 0.0f, juce::AudioParameterFloatAttributes().withLabel("cent")));
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "spread", 1 }, "Spread",
-                     juce::NormalisableRange<float> { 0, 100, 0.1f }, 44, juce::AudioParameterFloatAttributes().withLabel("%")));
+                     juce::NormalisableRange<float> { 0, 100, 0.1f }, 0.0f, juce::AudioParameterFloatAttributes().withLabel("%")));
     layout.add(std::move(global));
     return layout;
 }
@@ -238,6 +226,7 @@ r6::Settings R6SynthProcessor::snapshot() const noexcept
         s.waveform = static_cast<int>(read(p.waveform));
         s.driveDb = read(p.drive); s.keyTrack = read(p.keyTrack) * 0.01f;
         s.filterMode = static_cast<int>(read(p.filterMode));
+        s.filterBypass = read(p.filterBypass) >= 0.5f;
         s.mixerLevel = read(p.mixer) * 0.01f;
         s.mute = read(p.mute) >= 0.5f; s.solo = read(p.solo) >= 0.5f;
         s.level = read(p.level) * 0.01f; s.pan = read(p.pan) * 0.01f;
@@ -297,7 +286,9 @@ template <typename Sample>
 void R6SynthProcessor::process(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer& midi, r6::Engine<Sample>& engine)
 {
     buffer.clear();
-    if (getBus(false, 0) == nullptr || !getBus(false, 0)->isEnabled() || buffer.getNumChannels() == 0) return;
+    // AudioProcessor::getBus takes isInput: false selects this synth's output bus.
+    auto* outputBus = getBus(false, 0);
+    if (outputBus == nullptr || !outputBus->isEnabled() || buffer.getNumChannels() == 0) return;
     auto settings = snapshot();
     if (settings.lfos[0].sync || settings.lfos[1].sync)
         if (auto* playHead = getPlayHead())
@@ -332,6 +323,9 @@ void R6SynthProcessor::process(juce::AudioBuffer<Sample>& buffer, juce::MidiBuff
             engine.setAftertouch(channel, -1, metadata.data[1] / 127.0f);
     }
     engine.render(left, right, position, buffer.getNumSamples());
+    // The sole hard safety bound is at the completed plugin output. Internal
+    // voice mixing retains floating-point headroom up to this +6 dBFS guard.
+    engine.applyOutputSafetyGuard(left, right, buffer.getNumSamples());
     Sample blockPeakLeft = 0, blockPeakRight = 0;
     for (int i = 0; i < buffer.getNumSamples(); ++i)
     {

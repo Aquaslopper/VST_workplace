@@ -22,18 +22,18 @@ struct LfoSettings { float rate = 1.0f, delay = 0.0f; int shape = 0; bool sync =
 
 struct OscillatorSettings
 {
-    float level = 0.0f, pan = 0.0f, cutoff = 10000.0f, resonance = 0.0f;
+    float level = 1.0f, pan = 0.0f, cutoff = 8000.0f, resonance = 0.0f;
     float octave = 0.0f, semitone = 0.0f, fine = 0.0f;
-    float driveDb = 0.0f, keyTrack = 0.0f, mixerLevel = 1.0f;
+    float driveDb = 0.0f, keyTrack = 0.8f, mixerLevel = 0.8f;
     int waveform = 0; // sine, saw, pulse, square, triangle, noise
     int filterMode = 1; // 0 = 12 dB/oct, 1 = 24 dB/oct
-    bool mute = false, solo = false;
+    bool filterBypass = false, mute = false, solo = false;
 };
 struct Settings
 {
     std::array<OscillatorSettings, oscillatorCount> oscillators;
-    float masterDb = -12.0f;
-    int polyphony = 16;
+    float masterDb = 0.0f;
+    int polyphony = 4;
     int transpose = 0, pitchBendRange = 12;
     float glide = 0.0f; // seconds
     int glideMode = 0;  // 0 = overlapping notes, 1 = always
@@ -49,6 +49,16 @@ struct Settings
     std::array<ModRoute, routeCount> routes {};
     int activeRoutes = 4;
     double bpm = 120.0;
+
+    Settings() noexcept
+    {
+        static constexpr int waveformDefaults[] { 1, 2, 4, 1, 5, 0 };
+        for (int i = 0; i < oscillatorCount; ++i)
+        {
+            oscillators[static_cast<size_t>(i)].waveform = waveformDefaults[i];
+            oscillators[static_cast<size_t>(i)].mute = i != 0;
+        }
+    }
 };
 
 // JUCE ADSR supplies the envelope curve; the wrapper adds AD and a hold stage.
@@ -109,9 +119,8 @@ class Engine
         juce::dsp::Phase<Sample> syncPhase;
         bool syncWrapped = false;
         std::array<Sample, maxUnison> layerRatio {};
-        juce::SmoothedValue<Sample> level, pan, waveformFade, mixerGain, drive, filterFade, glideFrequency;
-        Sample appliedDrive = Sample(1);
-        int driveUpdateCounter = 0;
+        std::array<Sample, maxUnison> phaseOffset {};
+        juce::SmoothedValue<Sample> level, pan, waveformFade, mixerGain, drive, filterFade, cutoffFrequency, resonance, glideFrequency;
         int appliedMode = 1, requestedMode = 1;
         float lastPitchMod = 0.0f, lastCutoffMod = 0.0f, lastDriveMod = 0.0f;
         int layerCount = 1;
@@ -125,16 +134,34 @@ class Engine
 
         Oscillator()
         {
-            source.initialise([this](Sample phase) { return renderSource(phase); });
-            for (auto& extra : extraSources)
-                extra.initialise([this](Sample phase) { return renderSource(phase); });
+            source.initialise([this](Sample phase) { return renderSource(phase, 0); });
+            for (int layer = 0; layer < maxUnison - 1; ++layer)
+                extraSources[static_cast<size_t>(layer)].initialise(
+                    [this, layer](Sample phase) { return renderSource(phase, layer + 1); });
         }
-        Sample renderSource(Sample phase) noexcept
+        static Sample evenlySpacedPhaseOffset(int layer, int count) noexcept
         {
+            auto offset = juce::MathConstants<Sample>::twoPi * static_cast<Sample>(layer)
+                        / static_cast<Sample>(count);
+            if (offset > juce::MathConstants<Sample>::pi) offset -= juce::MathConstants<Sample>::twoPi;
+            return offset;
+        }
+        Sample renderSource(Sample phase, int layer) noexcept
+        {
+            phase += phaseOffset[static_cast<size_t>(layer)];
+            if (phase > juce::MathConstants<Sample>::pi) phase -= juce::MathConstants<Sample>::twoPi;
+            else if (phase < -juce::MathConstants<Sample>::pi) phase += juce::MathConstants<Sample>::twoPi;
             const auto next = renderWave(waveform, phase);
             if (waveBlend >= Sample(1)) return next;
             const auto previous = renderWave(previousWaveform, phase);
             return previous + (next - previous) * waveBlend;
+        }
+        void staggerUnisonPhases() noexcept
+        {
+            phaseOffset.fill(Sample(0));
+            const auto count = juce::jmax(2, layerCount);
+            for (int layer = 1; layer < layerCount; ++layer)
+                phaseOffset[static_cast<size_t>(layer)] = evenlySpacedPhaseOffset(layer, count);
         }
         Sample renderWave(int kind, Sample phase) noexcept
         {
@@ -183,7 +210,7 @@ class Engine
         std::array<Lfo, lfoCount> lfos;
         float pressure = 0.0f;
         int modulationCounter = 0;
-        juce::SmoothedValue<Sample> limitFade;
+        juce::SmoothedValue<Sample> retirementFade, antiClickFade;
         bool retiring = false;
         int note = -1, channel = 0;
         float velocity = 0.0f;
@@ -224,8 +251,10 @@ public:
         {
             voice.note = -1;
             voice.retiring = false;
-            voice.limitFade.reset(rate, 0.005);
-            voice.limitFade.setCurrentAndTargetValue(Sample(1));
+            voice.retirementFade.reset(rate, 0.005);
+            voice.retirementFade.setCurrentAndTargetValue(Sample(1));
+            voice.antiClickFade.reset(rate, 0.001);
+            voice.antiClickFade.setCurrentAndTargetValue(Sample(1));
             voice.envelope.setSampleRate(rate);
             voice.envelope.reset();
             voice.envelope.setParameters(settings.envelope);
@@ -244,6 +273,7 @@ public:
             {
                 auto& lfo = voice.lfos[static_cast<size_t>(l)];
                 lfo.source.prepare(spec);
+                lfo.source.reset();
                 lfo.source.setFrequency(lfoRate(settings.lfos[static_cast<size_t>(l)], settings.bpm), true);
                 lfo.shape = settings.lfos[static_cast<size_t>(l)].shape;
                 lfo.elapsed = 0;
@@ -253,9 +283,11 @@ public:
                 auto& osc = voice.oscillators[static_cast<size_t>(i)];
                 const auto& s = settings.oscillators[static_cast<size_t>(i)];
                 osc.source.prepare(spec);
-                for (auto& extra : osc.extraSources) extra.prepare(spec);
+                osc.source.reset();
+                for (auto& extra : osc.extraSources) { extra.prepare(spec); extra.reset(); }
                 osc.syncPhase.reset(); osc.syncWrapped = false;
                 osc.layerRatio.fill(Sample(1));
+                osc.phaseOffset.fill(Sample(0));
                 osc.noise.setSeed(juce::int64(0x7266 + voiceIndex * oscillatorCount + i));
                 osc.glideFrequency.reset(rate, 0.0);
                 osc.glideFrequency.setCurrentAndTargetValue(Sample(0));
@@ -264,19 +296,28 @@ public:
                 osc.waveform = osc.previousWaveform = juce::jlimit(0, 5, s.waveform);
                 osc.band = osc.pendingBand = osc.bandDelay = 0;
                 osc.filter.prepare(filterSpec);
+                osc.cutoffFrequency.reset(rate, 0.01);
+                const auto initialCutoff = juce::jlimit(1.0, rate * 0.45, static_cast<double>(s.cutoff));
+                osc.cutoffFrequency.setCurrentAndTargetValue(static_cast<Sample>(initialCutoff));
+                osc.filter.setCutoffFrequencyHz(static_cast<Sample>(initialCutoff));
+                osc.resonance.reset(rate, 0.01);
+                const auto initialResonance = ladderResonance(s.resonance);
+                osc.resonance.setCurrentAndTargetValue(initialResonance);
+                osc.filter.setResonance(initialResonance);
+                osc.filter.reset();
                 osc.filterSleeping = true;
                 osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
-                osc.appliedMode = osc.requestedMode = juce::jlimit(0, 1, s.filterMode);
+                osc.appliedMode = osc.requestedMode = effectiveFilterMode(s);
                 osc.changingMode = false;
-                osc.filter.setMode(osc.appliedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
-                                                        : juce::dsp::LadderFilterMode::LPF24);
+                if (osc.appliedMode != 2)
+                    osc.filter.setMode(osc.appliedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
+                                                            : juce::dsp::LadderFilterMode::LPF24);
                 osc.filterFade.reset(rate, 0.005);
-                osc.filterFade.setCurrentAndTargetValue(Sample(1));
+                const auto filterWet = osc.appliedMode == 2 ? Sample(0) : Sample(1);
+                osc.filterFade.setCurrentAndTargetValue(filterWet);
                 osc.drive.reset(rate, 0.02);
-                osc.appliedDrive = juce::Decibels::decibelsToGain(static_cast<Sample>(s.driveDb));
-                osc.drive.setCurrentAndTargetValue(osc.appliedDrive);
-                osc.filter.setDrive(osc.appliedDrive);
-                osc.driveUpdateCounter = 0;
+                osc.drive.setCurrentAndTargetValue(driveGain(s.driveDb));
+                osc.filter.setDrive(Sample(1));
                 osc.mixerGain.reset(rate, 0.02);
                 osc.mixerGain.setCurrentAndTargetValue(mixGain(s, soloed));
                 osc.level.reset(rate, 0.02);
@@ -327,19 +368,23 @@ public:
                     osc.level.setTargetValue(static_cast<Sample>(s.level));
                 osc.mixerGain.setTargetValue(mixGain(s, soloed));
                 if (!settingsKnown || s.driveDb != old.driveDb)
-                    osc.drive.setTargetValue(juce::Decibels::decibelsToGain(static_cast<Sample>(juce::jlimit(0.0f, 24.0f, s.driveDb + 24.0f * osc.lastDriveMod))));
-                if (!settingsKnown || s.filterMode != old.filterMode)
+                    osc.drive.setTargetValue(driveGain(s.driveDb + 24.0f * osc.lastDriveMod));
+                if (!settingsKnown || s.filterMode != old.filterMode || s.filterBypass != old.filterBypass)
                 {
-                    osc.requestedMode = juce::jlimit(0, 1, s.filterMode);
+                    osc.requestedMode = effectiveFilterMode(s);
                     if (osc.requestedMode != osc.appliedMode)
                     {
                         if (voice.note < 0 || osc.filterSleeping)
                         {
-                            osc.filter.setMode(osc.requestedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
-                                                                      : juce::dsp::LadderFilterMode::LPF24);
+                            if (osc.requestedMode != 2)
+                                osc.filter.setMode(osc.requestedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
+                                                                          : juce::dsp::LadderFilterMode::LPF24);
+                            else
+                                osc.filter.reset();
                             osc.appliedMode = osc.requestedMode;
                             osc.changingMode = false;
-                            osc.filterFade.setCurrentAndTargetValue(Sample(1));
+                            const auto filterWet = osc.appliedMode == 2 ? Sample(0) : Sample(1);
+                            osc.filterFade.setCurrentAndTargetValue(filterWet);
                         }
                         else
                         {
@@ -350,7 +395,8 @@ public:
                     else if (osc.changingMode)
                     {
                         osc.changingMode = false;
-                        osc.filterFade.setTargetValue(Sample(1));
+                        const auto filterWet = osc.appliedMode == 2 ? Sample(0) : Sample(1);
+                        osc.filterFade.setTargetValue(filterWet);
                     }
                 }
                 if (!settingsKnown || s.pan != old.pan)
@@ -358,7 +404,7 @@ public:
                 if (!settingsKnown || s.cutoff != old.cutoff || s.keyTrack != old.keyTrack)
                     setCutoff(osc, voice.note >= 0 ? voice.note : 60, s, osc.lastCutoffMod);
                 if (!settingsKnown || s.resonance != old.resonance)
-                    osc.filter.setResonance(static_cast<Sample>(s.resonance));
+                    osc.resonance.setTargetValue(ladderResonance(s.resonance));
                 if (voice.note >= 0 && (!settingsKnown || s.octave != old.octave
                     || s.semitone != old.semitone || s.fine != old.fine
                     || settings.transpose != previousSettings.transpose || settings.pitchBendRange != previousSettings.pitchBendRange
@@ -379,7 +425,7 @@ public:
                     if (&voice != newest && voice.note >= 0 && voice.channel == channel && !voice.retiring)
                     {
                         voice.retiring = true;
-                        voice.limitFade.setTargetValue(Sample(0));
+                        voice.retirementFade.setTargetValue(Sample(0));
                     }
             }
         }
@@ -395,7 +441,7 @@ public:
                 if (voice.note >= 0 && !voice.retiring && (oldest == nullptr || voice.age < oldest->age))
                     oldest = &voice;
             oldest->retiring = true;
-            oldest->limitFade.setTargetValue(Sample(0));
+            oldest->retirementFade.setTargetValue(Sample(0));
             --playing;
         }
         previousSettings = settings;
@@ -454,13 +500,13 @@ public:
         if (playing >= polyphony || selected == nullptr) selected = oldest;
         jassert(selected != nullptr);
         selected->retiring = false;
-        selected->limitFade.setCurrentAndTargetValue(Sample(1));
+        selected->retirementFade.setCurrentAndTargetValue(Sample(1));
         if (settings.voiceMode != 0)
             for (auto& voice : voices)
                 if (&voice != selected && voice.note >= 0 && voice.channel == channel && !voice.retiring)
                 {
                     voice.retiring = true;
-                    voice.limitFade.setTargetValue(Sample(0));
+                    voice.retirementFade.setTargetValue(Sample(0));
                 }
         selected->note = note;
         selected->channel = channel;
@@ -468,6 +514,8 @@ public:
         selected->pressure = channelPressure[static_cast<size_t>(channel - 1)];
         selected->modulationCounter = 0;
         selected->age = ++ageCounter;
+        selected->antiClickFade.setCurrentAndTargetValue(Sample(0));
+        selected->antiClickFade.setTargetValue(Sample(1));
         selected->envelope.reset();
         for (auto& env : selected->auxiliaryEnvelopes) { env.reset(); env.noteOn(); }
         for (auto& lfo : selected->lfos) { lfo.source.reset(); lfo.elapsed = 0; }
@@ -475,24 +523,34 @@ public:
         {
             auto& osc = selected->oscillators[static_cast<size_t>(i)];
             osc.source.reset();
-            for (auto& extra : osc.extraSources) extra.reset();
+            // Leave extra oscillator phases running across voice reuse; their
+            // deterministic per-layer offsets are assigned after frequency setup.
             osc.syncPhase.reset(); osc.syncWrapped = false;
-            osc.filter.setMode(osc.requestedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
-                                                      : juce::dsp::LadderFilterMode::LPF24);
+            osc.requestedMode = juce::jlimit(0, 2, osc.requestedMode);
+            if (osc.requestedMode != 2)
+                osc.filter.setMode(osc.requestedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
+                                                          : juce::dsp::LadderFilterMode::LPF24);
+            else
+                osc.filter.reset();
             osc.appliedMode = osc.requestedMode;
             osc.changingMode = false;
-            osc.filterFade.setCurrentAndTargetValue(Sample(1));
-            setCutoff(osc, note, settings.oscillators[static_cast<size_t>(i)]);
+            osc.filterFade.setCurrentAndTargetValue(osc.appliedMode == 2 ? Sample(0) : Sample(1));
+            const auto& oscillatorSettings = settings.oscillators[static_cast<size_t>(i)];
+            setCutoff(osc, note, oscillatorSettings);
+            const auto noteResonance = ladderResonance(oscillatorSettings.resonance);
+            osc.resonance.setCurrentAndTargetValue(noteResonance);
+            osc.filter.setResonance(noteResonance);
             osc.filter.reset();
             osc.filterSleeping = true;
             osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
-            osc.drive.setTargetValue(juce::Decibels::decibelsToGain(static_cast<Sample>(settings.oscillators[static_cast<size_t>(i)].driveDb)));
+            osc.drive.setTargetValue(driveGain(settings.oscillators[static_cast<size_t>(i)].driveDb));
             setFrequency(osc, note, channel, settings.oscillators[static_cast<size_t>(i)], settings, true, 0.0f);
             if (glide)
             {
                 const auto start = frequencyFor(previousNote, channel, settings.oscillators[static_cast<size_t>(i)], settings, 0.0f);
                 beginGlide(osc, start, settings.glide);
             }
+            osc.staggerUnisonPhases();
         }
         selected->envelope.noteOn();
     }
@@ -631,7 +689,8 @@ public:
                 const bool updateModulation = (++voice.modulationCounter >= 32);
                 if (updateModulation) voice.modulationCounter = 0;
                 const auto env = static_cast<Sample>(envelopes[0] * voice.velocity)
-                               * voice.limitFade.getNextValue();
+                               * voice.retirementFade.getNextValue()
+                               * voice.antiClickFade.getNextValue();
                 for (int index = 0; index < oscillatorCount; ++index)
                 {
                     auto& osc = voice.oscillators[static_cast<size_t>(index)];
@@ -648,8 +707,7 @@ public:
                         if (driveMod != osc.lastDriveMod)
                         {
                             osc.lastDriveMod = driveMod;
-                            const auto driveDb = juce::jlimit(0.0f, 24.0f, settings.driveDb + 24.0f * driveMod);
-                            osc.drive.setTargetValue(juce::Decibels::decibelsToGain(static_cast<Sample>(driveDb)));
+                            osc.drive.setTargetValue(driveGain(settings.driveDb + 24.0f * driveMod));
                         }
                         const auto pitchMod = juce::jlimit(-1.0f, 1.0f, pitches[static_cast<size_t>(index)]);
                         if (pitchMod != osc.lastPitchMod)
@@ -665,6 +723,7 @@ public:
                     if (resetSync[static_cast<size_t>(index)])
                     {
                         osc.source.reset();
+                        // The per-layer phase offsets remain in effect across sync resets.
                         for (auto& extra : osc.extraSources) extra.reset();
                         osc.syncPhase.reset();
                         setLayerFrequencies(osc, osc.glideFrequency.getCurrentValue(), true);
@@ -686,25 +745,30 @@ public:
                             source[0] += value * leftGain[static_cast<size_t>(layer)];
                             source[1] += value * rightGain[static_cast<size_t>(layer)];
                         }
-                    const auto level = juce::jlimit(Sample(0), Sample(1), osc.level.getNextValue()
-                                          + static_cast<Sample>(levels[static_cast<size_t>(index)]));
+                    const auto level = juce::jmax(Sample(0), osc.level.getNextValue()
+                                        + static_cast<Sample>(levels[static_cast<size_t>(index)]));
                     const auto pan = osc.pan.getNextValue();
                     const auto mixer = osc.mixerGain.getNextValue();
                     const auto drive = osc.drive.getNextValue();
                     const auto filterFade = osc.filterFade.getNextValue();
                     if (osc.changingMode && !osc.filterFade.isSmoothing())
                     {
-                        osc.filter.setMode(osc.requestedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
-                                                                  : juce::dsp::LadderFilterMode::LPF24);
+                        if (osc.requestedMode != 2)
+                            osc.filter.setMode(osc.requestedMode == 0 ? juce::dsp::LadderFilterMode::LPF12
+                                                                      : juce::dsp::LadderFilterMode::LPF24);
+                        else
+                            osc.filter.reset();
                         osc.appliedMode = osc.requestedMode;
                         osc.changingMode = false;
-                        osc.filterFade.setTargetValue(Sample(1));
+                        osc.filterFade.setTargetValue(osc.appliedMode == 2 ? Sample(0) : Sample(1));
                     }
-                    if (drive != osc.appliedDrive && (++osc.driveUpdateCounter >= 32 || !osc.drive.isSmoothing()))
+                    if (osc.cutoffFrequency.isSmoothing())
+                        osc.filter.setCutoffFrequencyHz(osc.cutoffFrequency.getNextValue());
+                    auto resonanceValue = osc.resonance.getCurrentValue();
+                    if (osc.resonance.isSmoothing())
                     {
-                        osc.filter.setDrive(drive);
-                        osc.appliedDrive = drive;
-                        osc.driveUpdateCounter = 0;
+                        resonanceValue = osc.resonance.getNextValue();
+                        osc.filter.setResonance(resonanceValue);
                     }
                     if ((level == Sample(0) && !osc.level.isSmoothing())
                         || (mixer == Sample(0) && !osc.mixerGain.isSmoothing()))
@@ -716,39 +780,81 @@ public:
                     osc.filterSleeping = false;
                     const bool enabled = osc.audible || osc.waveform == 5
                         || (osc.previousWaveform == 5 && osc.waveformFade.isSmoothing());
-                    std::array<Sample, 2> filtered { enabled ? source[0] * level : Sample(0),
-                                                     enabled ? source[1] * level : Sample(0) };
-                    Sample* channels[] { &filtered[0], &filtered[1] };
-                    juce::dsp::AudioBlock<Sample> block(channels, 2, 1);
-                    juce::dsp::ProcessContextReplacing<Sample> context(block);
-                    osc.filter.process(context);
-                    if (!finite(filtered[0]) || !finite(filtered[1]) || std::abs(filtered[0]) > Sample(100) || std::abs(filtered[1]) > Sample(100))
+                    std::array<Sample, 2> dry { enabled ? source[0] * level : Sample(0),
+                                                enabled ? source[1] * level : Sample(0) };
+                    if (drive > Sample(1))
                     {
-                        osc.filter.reset();
-                        filtered = {};
+                        const auto driveBlend = juce::jlimit(Sample(0), Sample(1), (drive - Sample(1)) * Sample(2));
+                        const auto compensation = Sample(1) / std::tanh(drive);
+                        for (auto& channel : dry)
+                        {
+                            const auto amplified = channel * drive;
+                            const auto saturated = std::tanh(amplified) * compensation;
+                            channel = amplified + (saturated - amplified) * driveBlend;
+                        }
                     }
-                    const auto gain = mixer * filterFade * env;
+                    else
+                    {
+                        dry[0] *= drive;
+                        dry[1] *= drive;
+                    }
+                    auto filtered = dry;
+                    if (osc.appliedMode != 2)
+                    {
+                        Sample* channels[] { &filtered[0], &filtered[1] };
+                        juce::dsp::AudioBlock<Sample> block(channels, 2, 1);
+                        juce::dsp::ProcessContextReplacing<Sample> context(block);
+                        osc.filter.process(context);
+                        if (!finite(filtered[0]) || !finite(filtered[1]))
+                        {
+                            osc.filter.reset();
+                            filtered = {};
+                        }
+                        filtered[0] = dry[0] + (filtered[0] - dry[0]) * filterFade;
+                        filtered[1] = dry[1] + (filtered[1] - dry[1]) * filterFade;
+                        // A small resonance-linked makeup offsets ladder bass loss
+                        // without a discontinuity during automated resonance sweeps.
+                        const auto resonanceAmount = juce::jlimit(Sample(0), Sample(1), resonanceValue / Sample(0.95));
+                        const auto resonanceMakeup = Sample(1) + Sample(0.05) * resonanceAmount;
+                        filtered[0] *= resonanceMakeup;
+                        filtered[1] *= resonanceMakeup;
+                    }
+                    const auto gain = mixer * env;
                     // Constant-power pan, unity gain at the extremes.
                     const auto angle = (pan + Sample(1)) * Sample(juce::MathConstants<double>::pi * 0.25);
                     l += filtered[0] * gain * std::cos(angle);
                     r += filtered[1] * gain * std::sin(angle);
                 }
                 if (!voice.envelope.isActive()
-                    || (voice.retiring && !voice.limitFade.isSmoothing())) voice.note = -1;
+                    || (voice.retiring && !voice.retirementFade.isSmoothing())) voice.note = -1;
             }
             const auto gain = master.getNextValue();
             if (right != nullptr)
             {
-                left[sample] = safe(l * gain);
-                right[sample] = safe(r * gain);
+                left[sample] = sanitize(l * gain);
+                right[sample] = sanitize(r * gain);
             }
-            else left[sample] = safe((l + r) * Sample(0.5) * gain);
+            else left[sample] = sanitize((l + r) * Sample(0.5) * gain);
+        }
+    }
+    void applyOutputSafetyGuard(Sample* left, Sample* right, int count) const noexcept
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            left[i] = juce::jlimit(Sample(-2), Sample(2), sanitize(left[i]));
+            if (right != nullptr)
+                right[i] = juce::jlimit(Sample(-2), Sample(2), sanitize(right[i]));
         }
     }
 private:
+    static int effectiveFilterMode(const OscillatorSettings& settings) noexcept
+    {
+        return settings.filterBypass ? 2 : juce::jlimit(0, 1, settings.filterMode);
+    }
     static int effectiveUnison(const Settings& settings) noexcept
     {
-        return juce::jlimit(1, maxUnison, settings.unison);
+        const auto minimum = settings.voiceMode == 2 ? 2 : 1;
+        return juce::jlimit(minimum, maxUnison, settings.unison);
     }
     void updateLayerGains(const Settings& settings, bool immediate) noexcept
     {
@@ -799,12 +905,16 @@ private:
     {
         return osc.mute || (soloed && !osc.solo) ? Sample(0) : static_cast<Sample>(osc.mixerLevel);
     }
+    static Sample driveGain(float driveDb) noexcept
+    {
+        return juce::Decibels::decibelsToGain(static_cast<Sample>(juce::jlimit(0.0f, 24.0f, driveDb)));
+    }
     void setCutoff(Oscillator& osc, int note, const OscillatorSettings& settings, float modulation = 0.0f) noexcept
     {
         const auto tracking = std::exp2((note - 60) * static_cast<double>(settings.keyTrack) / 12.0);
         const auto sweep = std::exp2(4.0 * juce::jlimit(-1.0f, 1.0f, modulation));
         const auto cutoff = juce::jlimit(1.0, sampleRate * 0.45, settings.cutoff * tracking * sweep);
-        osc.filter.setCutoffFrequencyHz(static_cast<Sample>(cutoff));
+        osc.cutoffFrequency.setTargetValue(static_cast<Sample>(cutoff));
     }
     static bool finite(Sample value) noexcept
     {
@@ -814,10 +924,14 @@ private:
         else
             return (std::bit_cast<std::uint64_t>(value) & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
     }
-    static Sample safe(Sample value) noexcept
+    static Sample sanitize(Sample value) noexcept
     {
-        if (!finite(value)) return Sample(0);
-        return juce::jlimit(Sample(-2), Sample(2), value);
+        return finite(value) ? value : Sample(0);
+    }
+    static Sample ladderResonance(float normalized) noexcept
+    {
+        const auto shaped = std::pow(std::clamp(static_cast<double>(normalized), 0.0, 1.0), 0.75);
+        return static_cast<Sample>(shaped * 0.95);
     }
     double frequencyFor(int note, int channel, const OscillatorSettings& s,
                         const Settings& global, float pitchMod) const noexcept
@@ -832,7 +946,13 @@ private:
         const auto frequency = frequencyFor(note, channel, s, global, pitchMod);
         osc.audible = frequency < sampleRate * 0.45;
         const auto current = osc.glideFrequency.getCurrentValue();
+        const auto previousLayerCount = osc.layerCount;
         osc.layerCount = effectiveUnison(global);
+        if (osc.layerCount > previousLayerCount)
+        {
+            for (int layer = previousLayerCount; layer < osc.layerCount; ++layer)
+                osc.phaseOffset[static_cast<size_t>(layer)] = Oscillator::evenlySpacedPhaseOffset(layer, osc.layerCount);
+        }
         osc.detune = global.detune;
         for (int i = 0; i < maxUnison; ++i)
         {
@@ -891,7 +1011,7 @@ private:
     std::array<juce::SmoothedValue<Sample>, maxUnison> layerLeft, layerRight;
     Settings previousSettings;
     bool settingsKnown = false;
-    int polyphony = 16;
+    int polyphony = 4;
     double sampleRate = 44100.0;
     std::uint64_t ageCounter = 0;
 };

@@ -43,7 +43,7 @@ private:
                        std::atomic<float>* resonance; std::atomic<float>* octave;
                        std::atomic<float>* semitone; std::atomic<float>* fine; std::atomic<float>* waveform;
                        std::atomic<float>* drive; std::atomic<float>* keyTrack; std::atomic<float>* filterMode;
-                       std::atomic<float>* mixer; std::atomic<float>* mute; std::atomic<float>* solo; };
+                       std::atomic<float>* filterBypass; std::atomic<float>* mixer; std::atomic<float>* mute; std::atomic<float>* solo; };
     std::array<OscParams, r6::oscillatorCount> oscParams {};
     struct EnvelopeParams { std::atomic<float>* attack; std::atomic<float>* decay; std::atomic<float>* sustain; std::atomic<float>* release; std::atomic<float>* hold; std::atomic<float>* mode; };
     struct LfoParams { std::atomic<float>* rate; std::atomic<float>* delay; std::atomic<float>* shape; std::atomic<float>* sync; };
