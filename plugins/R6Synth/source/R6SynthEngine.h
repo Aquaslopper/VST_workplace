@@ -32,7 +32,7 @@ struct OscillatorSettings
 struct Settings
 {
     std::array<OscillatorSettings, oscillatorCount> oscillators;
-    float masterDb = -4.0f;
+    float masterDb = 0.0f;
     int polyphony = 4;
     int transpose = 0, pitchBendRange = 12;
     float glide = 0.0f; // seconds
@@ -87,8 +87,6 @@ private:
     void apply()
     {
         auto effective = parameters;
-        // Keep fast percussive notes free of a sample-level discontinuity.
-        effective.attack = juce::jmax(effective.attack, 0.004f);
         if (mode == 1) effective.sustain = 0.0f;
         adsr.setParameters(effective);
     }
@@ -204,7 +202,7 @@ class Engine
         std::array<Lfo, lfoCount> lfos;
         float pressure = 0.0f;
         int modulationCounter = 0;
-        juce::SmoothedValue<Sample> retirementFade;
+        juce::SmoothedValue<Sample> retirementFade, antiClickFade;
         bool retiring = false;
         int note = -1, channel = 0;
         float velocity = 0.0f;
@@ -247,6 +245,8 @@ public:
             voice.retiring = false;
             voice.retirementFade.reset(rate, 0.005);
             voice.retirementFade.setCurrentAndTargetValue(Sample(1));
+            voice.antiClickFade.reset(rate, 0.001);
+            voice.antiClickFade.setCurrentAndTargetValue(Sample(1));
             voice.envelope.setSampleRate(rate);
             voice.envelope.reset();
             voice.envelope.setParameters(settings.envelope);
@@ -504,6 +504,8 @@ public:
         selected->pressure = channelPressure[static_cast<size_t>(channel - 1)];
         selected->modulationCounter = 0;
         selected->age = ++ageCounter;
+        selected->antiClickFade.setCurrentAndTargetValue(Sample(0));
+        selected->antiClickFade.setTargetValue(Sample(1));
         selected->envelope.reset();
         for (auto& env : selected->auxiliaryEnvelopes) { env.reset(); env.noteOn(); }
         for (auto& lfo : selected->lfos) { lfo.source.reset(); lfo.elapsed = 0; }
@@ -673,7 +675,8 @@ public:
                 const bool updateModulation = (++voice.modulationCounter >= 32);
                 if (updateModulation) voice.modulationCounter = 0;
                 const auto env = static_cast<Sample>(envelopes[0] * voice.velocity)
-                               * voice.retirementFade.getNextValue();
+                               * voice.retirementFade.getNextValue()
+                               * voice.antiClickFade.getNextValue();
                 for (int index = 0; index < oscillatorCount; ++index)
                 {
                     auto& osc = voice.oscillators[static_cast<size_t>(index)];
@@ -729,8 +732,8 @@ public:
                             source[0] += value * leftGain[static_cast<size_t>(layer)];
                             source[1] += value * rightGain[static_cast<size_t>(layer)];
                         }
-                    const auto level = juce::jlimit(Sample(0), Sample(1), osc.level.getNextValue()
-                                          + static_cast<Sample>(levels[static_cast<size_t>(index)]));
+                    const auto level = juce::jmax(Sample(0), osc.level.getNextValue()
+                                        + static_cast<Sample>(levels[static_cast<size_t>(index)]));
                     const auto pan = osc.pan.getNextValue();
                     const auto mixer = osc.mixerGain.getNextValue();
                     const auto drive = osc.drive.getNextValue();
@@ -773,8 +776,7 @@ public:
                         juce::dsp::AudioBlock<Sample> block(channels, 2, 1);
                         juce::dsp::ProcessContextReplacing<Sample> context(block);
                         osc.filter.process(context);
-                        if (!finite(filtered[0]) || !finite(filtered[1])
-                            || std::abs(filtered[0]) > Sample(100) || std::abs(filtered[1]) > Sample(100))
+                        if (!finite(filtered[0]) || !finite(filtered[1]))
                         {
                             osc.filter.reset();
                             filtered = {};
@@ -890,7 +892,7 @@ private:
     static Sample ladderResonance(float normalized) noexcept
     {
         const auto shaped = std::pow(std::clamp(static_cast<double>(normalized), 0.0, 1.0), 0.75);
-        return static_cast<Sample>(shaped * 0.96);
+        return static_cast<Sample>(shaped * 0.95);
     }
     double frequencyFor(int note, int channel, const OscillatorSettings& s,
                         const Settings& global, float pitchMod) const noexcept

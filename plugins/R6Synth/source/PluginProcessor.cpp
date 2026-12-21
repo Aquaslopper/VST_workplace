@@ -112,7 +112,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
                         waveformDefaults[juce::jlimit(0, 5, i)]));
         // Start with OSC 1 at a healthy level; the remaining oscillators are
         // available but muted to keep the init patch focused and uncluttered.
-        add("level", "Level", { 0, 100, 0.1f }, 85.0f, "%");
+        add("level", "Level", { 0, 100, 0.1f }, 100.0f, "%");
         add("pan", "Pan", { -100, 100, 0.1f }, 0, "");
         add("octave", "Octave", { -4, 4, 1 }, 0, "");
         add("semitone", "Semitone", { -12, 12, 1 }, 0, "");
@@ -206,7 +206,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
     auto global = std::make_unique<juce::AudioProcessorParameterGroup>("global", "GLOBAL", " | ");
     // Master arc ends at roughly +50 degrees in the artwork (~68% of sweep).
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "master", 1 }, "Master",
-                     juce::NormalisableRange<float> { -60, 6, 0.1f }, -4,
+                     juce::NormalisableRange<float> { -60, 6, 0.1f }, 0.0f,
                      juce::AudioParameterFloatAttributes().withLabel("dB")));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "polyphony", 1 }, "Polyphony", 1, 16, 4));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "transpose", 1 }, "Transpose", -24, 24, 0,

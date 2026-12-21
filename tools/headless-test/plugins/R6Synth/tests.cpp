@@ -1,6 +1,7 @@
 // Standalone engine test with real JUCE DSP. Does not exercise the host wrapper or editor.
 #include "R6SynthEngine.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -15,10 +16,33 @@ void testEngine()
     antiClickEnvelope.setParameters({ 0.001f, 0.01f, 1.0f, 0.01f });
     antiClickEnvelope.noteOn();
     const auto firstEnvelopeSample = antiClickEnvelope.getNextSample();
-    assert(firstEnvelopeSample > 0.0f && firstEnvelopeSample < 0.01f);
-    float envelopeAfterFourMs = firstEnvelopeSample;
-    for (int i = 1; i < 192; ++i) envelopeAfterFourMs = antiClickEnvelope.getNextSample();
-    assert(envelopeAfterFourMs >= 0.99f);
+    assert(firstEnvelopeSample > 0.0f && firstEnvelopeSample < 0.03f);
+    float envelopeAfterOneMs = firstEnvelopeSample;
+    for (int i = 1; i < 48; ++i) envelopeAfterOneMs = antiClickEnvelope.getNextSample();
+    assert(envelopeAfterOneMs >= 0.99f);
+
+    r6::Settings onsetSettings;
+    onsetSettings.masterDb = 0.0f;
+    onsetSettings.envelope = { 0.001f, 0.01f, 1.0f, 0.01f };
+    auto& onsetOsc = onsetSettings.oscillators[0];
+    onsetOsc.waveform = 1; // saw
+    onsetOsc.level = 1.0f;
+    onsetOsc.mixerLevel = 1.0f;
+    onsetOsc.filterBypass = true;
+    r6::Engine<Sample> onsetEngine;
+    onsetEngine.prepare(48000.0, onsetSettings);
+    onsetEngine.noteOn(1, 69, 1.0f, onsetSettings);
+    std::array<Sample, 48> onsetLeft {}, onsetRight {};
+    onsetEngine.render(onsetLeft.data(), onsetRight.data(), 0, 1);
+    assert(std::abs(onsetLeft[0]) < Sample(0.01));
+    onsetEngine.render(onsetLeft.data(), onsetRight.data(), 1, 48);
+    bool onsetAudible = false;
+    for (const auto sample : onsetLeft)
+    {
+        assert(std::isfinite(sample));
+        onsetAudible = onsetAudible || std::abs(sample) > Sample(0.01);
+    }
+    assert(onsetAudible);
 
     auto engine = std::make_unique<r6::Engine<Sample>>();
     r6::Settings settings;
@@ -36,14 +60,14 @@ void testEngine()
     assert(factorySettings.polyphony == 4);
     assert(factorySettings.voiceMode == 0);
     assert(factorySettings.unison == 1);
-    factorySettings.masterDb = -4.0f;
+    assert(factorySettings.masterDb == 0.0f);
     factorySettings.envelope = { 0.3f, 1.0f, 0.75f, 0.4f };
     static constexpr int factoryWaveforms[] { 1, 2, 4, 1, 5, 0 };
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
         auto& osc = factorySettings.oscillators[static_cast<size_t>(i)];
         osc.waveform = factoryWaveforms[i];
-        osc.level = 0.85f;
+        osc.level = 1.0f;
         osc.mixerLevel = 1.0f;
         osc.cutoff = 8000.0f;
         osc.mute = i != 0;
@@ -81,7 +105,7 @@ void testEngine()
     engine->noteOff(1, 69);
     engine->render(left.data(), right.data(), 0, length);
     assert(std::abs(left.back()) < 1.0e-6);
-    for (auto& osc : settings.oscillators) { osc.level = 1.0f; osc.resonance = 0.8f; osc.cutoff = 20000; }
+    for (auto& osc : settings.oscillators) { osc.level = 1.0f; osc.resonance = 1.0f; osc.cutoff = 20000; }
     settings.masterDb = 6;
     engine->update(settings);
     for (int i = 0; i < 20; ++i) engine->noteOn(1, 48 + i, 1.0f, settings);
