@@ -174,6 +174,15 @@ void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::St
     ribbon.lineTo(bounds.getX(), bounds.getBottom());
     ribbon.closeSubPath();
 
+    // Soft drop shadow beneath the ribbon (layered offsets, as in the artwork).
+    for (int layer = 3; layer >= 1; --layer)
+    {
+        g.setColour(juce::Colours::black.withAlpha(0.10f));
+        juce::Path shadow = ribbon;
+        shadow.applyTransform(juce::AffineTransform::translation(0.0f, static_cast<float>(layer) * 0.9f));
+        g.fillPath(shadow);
+    }
+
     auto gradient = juce::ColourGradient(crimsonTop, bounds.getTopLeft(),
                                          checkersAtBottom ? juce::Colour(0xffff7d1a) : crimsonBottom,
                                          bounds.getBottomLeft(), false);
@@ -452,14 +461,30 @@ void RacingLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& bu
             ribbon.lineTo(bounds.getX(), bounds.getBottom());
             ribbon.closeSubPath();
             auto gradient = juce::ColourGradient(crimsonTop, bounds.getTopLeft(), crimsonBottom, bounds.getBottomLeft(), false);
+            for (int layer = 2; layer >= 1; --layer)
+            {
+                g.setColour(juce::Colours::black.withAlpha(0.16f));
+                juce::Path shadow = ribbon;
+                shadow.applyTransform(juce::AffineTransform::translation(0.0f, static_cast<float>(layer) * 1.1f));
+                g.fillPath(shadow);
+            }
             { juce::Graphics::ScopedSaveState saved(g); if (!enabled) g.setOpacity(0.45f); g.setGradientFill(gradient); g.fillPath(ribbon); }
             g.setColour(juce::Colours::white.withAlpha(0.35f));
             g.drawHorizontalLine(bounds.getY() + 1.0f, bounds.getX() + 2.0f, bounds.getRight() - slant - 1.0f);
         }
-        else if (highlighted && enabled)
+        else
         {
-            g.setColour(juce::Colours::white.withAlpha(0.28f));
-            g.drawHorizontalLine(bounds.getBottom() - 1.5f, bounds.getX() + 3.0f, bounds.getRight() - 3.0f);
+            if (properties.contains("r6sectab"))
+            {
+                // Header-band underline beneath the section tabs (artwork).
+                g.setColour(juce::Colours::black.withAlpha(0.45f));
+                g.drawHorizontalLine(bounds.getBottom() - 0.5f, bounds.getX() + 2.0f, bounds.getRight() - 2.0f);
+            }
+            if (highlighted && enabled)
+            {
+                g.setColour(juce::Colours::white.withAlpha(0.28f));
+                g.drawHorizontalLine(bounds.getBottom() - 1.5f, bounds.getX() + 3.0f, bounds.getRight() - 3.0f);
+            }
         }
         return;
     }
@@ -1633,11 +1658,11 @@ void R6SynthEditor::resized()
     routeAmountLabel.setBounds(112, 2, 56, 12);
     routeDestinationLabel.setBounds(174, 2, 124, 12);
 
-    // Section tabs overlap the panel's top edge like moulded headers in the
-    // reference artwork (the ribbon breaks the panel rim line).
-    sectionTabs[0].setBounds(358, bottomY - 2, 108, 24);
-    sectionTabs[1].setBounds(470, bottomY - 2, 60, 24);
-    sectionTabs[2].setBounds(534, bottomY - 2, 72, 24);
+    // Section tabs sit INSIDE the panel top (a few px below the rim, like
+    // every other banner in the artwork) — they must not break the border.
+    sectionTabs[0].setBounds(358, bottomY + 3, 108, 21);
+    sectionTabs[1].setBounds(470, bottomY + 3, 60, 21);
+    sectionTabs[2].setBounds(534, bottomY + 3, 72, 21);
     envelopePage.setBounds(364, bottomY + 27, 434, 106);
     lfoPage.setBounds(364, bottomY + 27, 434, 106);
     macroPage.setBounds(364, bottomY + 27, 434, 106);
