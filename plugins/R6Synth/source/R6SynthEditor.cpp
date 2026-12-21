@@ -41,8 +41,8 @@ constexpr int footerY = 625;
 // the stepper hit areas so the painted arrows always sit inside the boxes.
 constexpr int pitchBoxX[3] = { 240, 287, 334 };
 constexpr int pitchBoxWidth = 44;
-constexpr int pitchBoxTopOffset = 33; // below the row panel top
-constexpr int pitchBoxHeight = 13;
+constexpr int pitchBoxTopOffset = 25; // below the row panel top
+constexpr int pitchBoxHeight = 20;
 
 const juce::Colour goldBright { 0xffffb400 };
 const juce::Colour goldPale { 0xffffdf7e };
@@ -1921,8 +1921,8 @@ void R6SynthEditor::resized()
     nextButton.setBounds(140, 100, 24, 22);
     presetName.setBounds(176, 100, 168, 22);
     favoriteButton.setBounds(348, 100, 28, 22);
-    saveButton.setBounds(418, 100, 54, 22);
-    saveAsButton.setBounds(476, 100, 70, 22);
+    saveButton.setBounds(400, 100, 54, 22);
+    saveAsButton.setBounds(458, 100, 68, 22);
     initButton.setBounds(868, 100, 44, 22);
     undoButton.setBounds(920, 100, 56, 22);
     redoButton.setBounds(978, 100, 56, 22);
@@ -1947,8 +1947,8 @@ void R6SynthEditor::resized()
         for (int n = 0; n < 3; ++n)
         {
             auto& control = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n)];
-            control.label.setBounds(pitchBoxX[n], y + 8, pitchBoxWidth, 11);
-            control.slider.setBounds(pitchBoxX[n], y + 20, pitchBoxWidth, 26);
+            control.label.setBounds(pitchBoxX[n], y + 8, pitchBoxWidth, 12);
+            control.slider.setBounds(pitchBoxX[n], y + pitchBoxTopOffset, pitchBoxWidth, pitchBoxHeight);
             const int boxY = y + pitchBoxTopOffset;
             pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][0].setBounds(0, 0, 0, 0);
             pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(0, 0, 0, 0);
@@ -2143,10 +2143,10 @@ void R6SynthEditor::layoutEnvelopeControls()
     const bool showSustain = mode != 1;
     static constexpr int order[] = { 0, 1, 2, 3, 4 }; // Attack, Hold, Decay, Sustain, Release
     const int count = (showHold ? 1 : 0) + (showSustain ? 1 : 0) + 3;
-    const int cellWidth = count >= 5 ? 44 : count == 4 ? 56 : 68;
-    const int gap = count >= 5 ? 6 : count == 4 ? 8 : 14;
+    const int cellWidth = count >= 5 ? 42 : count == 4 ? 52 : 64;
+    const int gap = count >= 5 ? 4 : count == 4 ? 6 : 12;
     const int totalWidth = count * cellWidth + (count - 1) * gap;
-    int x = 194 + (248 - totalWidth) / 2;
+    int x = 188 + (232 - totalWidth) / 2;
     for (int index : order)
     {
         auto& control = envelopeControls[static_cast<size_t>(selectedEnvelope)][static_cast<size_t>(index)];
@@ -2156,10 +2156,9 @@ void R6SynthEditor::layoutEnvelopeControls()
             control.slider.setVisible(false);
             continue;
         }
-        // 45 px knobs (placeControl caps the diameter at area-13), centred
-        // on the graph midline (first centre page x 222 in ADSR mode,
-        // matching the reference knob centres).
-        placeControl(control, { x, 46, cellWidth, 58 }, false);
+        // Keep all stage knobs and labels comfortably inside the 434x106
+        // envelopePage bounds (right margin >= 14 px, bottom margin >= 14 px).
+        placeControl(control, { x, 36, cellWidth, 56 }, false);
         control.label.setVisible(true);
         control.slider.setVisible(true);
         x += cellWidth + gap;
