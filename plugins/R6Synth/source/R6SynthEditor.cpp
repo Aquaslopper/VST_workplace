@@ -1767,13 +1767,13 @@ void R6SynthEditor::paint(juce::Graphics& g)
         const auto y = static_cast<float>(rowTop + i * rowHeight);
         // Dark channel before the FILTER panel (measured: OSC steel ends
         // ~497, gold edge ~499, channel 501-506, FILTER steel from ~510).
-        // OSC right edge and FILTER left edge share a parallel 10 px diagonal
-        // slant matching the racing ribbon angle.
-        drawSlantedRacingPanel(g, { 8.0f, y, 492.0f, static_cast<float>(rowPanelHeight) }, 0.0f, 10.0f);
+        // OSC right edge and FILTER left edge share a tight parallel 8 px
+        // diagonal slant with a crisp 6 px channel matching the artwork.
+        drawSlantedRacingPanel(g, { 8.0f, y, 496.0f, static_cast<float>(rowPanelHeight) }, 0.0f, 8.0f);
         drawOscBadge(g, { 8.0f, y, 106.0f, static_cast<float>(rowPanelHeight) },
                      "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(17.5f));
-        drawSlantedRacingPanel(g, { 508.0f, y, 434.0f, static_cast<float>(rowPanelHeight) }, 10.0f, 0.0f);
-        drawRibbon(g, { 516.0f, y + 2.0f, 150.0f, 19.0f },
+        drawSlantedRacingPanel(g, { 502.0f, y, 440.0f, static_cast<float>(rowPanelHeight) }, 8.0f, 0.0f);
+        drawRibbon(g, { 510.0f, y + 2.0f, 150.0f, 19.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
                    hardwareLookAndFeel.makeBoldFont(13.5f));
 
@@ -1919,9 +1919,9 @@ void R6SynthEditor::resized()
     previousButton.setBounds(114, 100, 24, 22);
     nextButton.setBounds(140, 100, 24, 22);
     presetName.setBounds(176, 100, 168, 22);
-    favoriteButton.setBounds(348, 100, 28, 22);
-    saveButton.setBounds(400, 100, 54, 22);
-    saveAsButton.setBounds(458, 100, 68, 22);
+    favoriteButton.setBounds(348, 101, 29, 20);
+    saveButton.setBounds(390, 100, 52, 22);
+    saveAsButton.setBounds(446, 100, 66, 22);
     initButton.setBounds(868, 100, 44, 22);
     undoButton.setBounds(920, 100, 56, 22);
     redoButton.setBounds(978, 100, 56, 22);
