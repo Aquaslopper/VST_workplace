@@ -41,8 +41,8 @@ constexpr int footerY = 625;
 // the stepper hit areas so the painted arrows always sit inside the boxes.
 constexpr int pitchBoxX[3] = { 240, 287, 334 };
 constexpr int pitchBoxWidth = 44;
-constexpr int pitchBoxTopOffset = 33; // below the row panel top
-constexpr int pitchBoxHeight = 13;
+constexpr int pitchBoxTopOffset = 25; // below the row panel top
+constexpr int pitchBoxHeight = 20;
 
 const juce::Colour goldBright { 0xffffb400 };
 const juce::Colour goldPale { 0xffffdf7e };
@@ -180,6 +180,58 @@ void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds)
     // No line below the panel: the artwork's bottom frame is the steel
     // inner stroke above, inside the frame. A gold line drawn in the gap
     // under the panel rendered as a strange brown stripe between rows.
+}
+
+void drawSlantedRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds,
+                            float slantLeft, float slantRight)
+{
+    auto makePath = [bounds, slantLeft, slantRight] (float inset, float radius)
+    {
+        const auto b = bounds.reduced(inset);
+        const auto lTop = b.getX() + slantLeft;
+        const auto lBot = b.getX();
+        const auto rTop = b.getRight();
+        const auto rBot = b.getRight() - slantRight;
+        juce::Path p;
+        p.startNewSubPath(lTop, b.getY());
+        p.lineTo(rTop, b.getY());
+        p.lineTo(rBot, b.getBottom());
+        p.lineTo(lBot, b.getBottom());
+        p.closeSubPath();
+        return p.createPathWithRoundedCorners(radius);
+    };
+
+    const auto panelPath = makePath(0.0f, 6.0f);
+    for (int layer = 3; layer >= 1; --layer)
+    {
+        g.setColour(juce::Colours::black.withAlpha(0.13f / static_cast<float>(layer)));
+        juce::Path shadow = panelPath;
+        shadow.applyTransform(juce::AffineTransform::translation(
+            static_cast<float>(layer), static_cast<float>(layer) * 1.5f));
+        g.fillPath(shadow);
+    }
+
+    auto gradient = juce::ColourGradient(juce::Colour(0xff3d5a94), bounds.getTopLeft(),
+                                         juce::Colour(0xff13284c), bounds.getBottomLeft(), false);
+    gradient.addColour(0.45, juce::Colour(0xff27426f));
+    g.setGradientFill(gradient);
+    g.fillPath(panelPath);
+
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(panelPath);
+        auto sheen = juce::ColourGradient(juce::Colours::white.withAlpha(0.06f), bounds.getX(), bounds.getY(),
+                                          juce::Colours::white.withAlpha(0.0f), bounds.getX(), bounds.getY() + bounds.getHeight() * 0.30f, false);
+        g.setGradientFill(sheen);
+        g.fillRect(bounds);
+    }
+
+    g.setColour(inkOutline);
+    g.strokePath(makePath(0.5f, 6.0f), juce::PathStrokeType(1.0f));
+    g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.50f));
+    g.strokePath(makePath(1.5f, 5.0f), juce::PathStrokeType(1.0f));
+    g.setColour(juce::Colours::black.withAlpha(0.40f));
+    g.drawHorizontalLine(bounds.getBottom() - 2.0f, bounds.getX() + 7.0f, bounds.getRight() - slantRight - 7.0f);
 }
 
 void drawCheckers(juce::Graphics& g, juce::Rectangle<float> area)
@@ -493,6 +545,17 @@ void RacingLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
         g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1);
         return;
     }
+    if (button.getProperties().contains("r6bare"))
+    {
+        // Borderless header labels (UNDO / REDO): keep text crisp and legible
+        // on the dark steel bar even when the undo stack is empty.
+        g.setFont(hardware.makeBoldFont(12.0f));
+        g.setColour(button.isEnabled() ? juce::Colours::white
+                                       : juce::Colour(0xffeef4ff).withAlpha(0.72f));
+        g.drawFittedText(button.getButtonText(), button.getLocalBounds(),
+                         juce::Justification::centred, 1);
+        return;
+    }
     if (!button.getProperties().contains("r6tab"))
     {
         juce::LookAndFeel_V4::drawButtonText(g, button, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
@@ -753,6 +816,11 @@ juce::Label* RacingLookAndFeel::createSliderTextBox(juce::Slider& slider)
     label->setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff46619f));
     if (slider.getProperties().contains("r6amount"))
         label->setJustificationType(juce::Justification::centred); // amounts centre in their column
+    if (slider.getProperties().contains("r6pitchbox"))
+    {
+        label->setJustificationType(juce::Justification::centred);
+        label->setBorderSize(juce::BorderSize<int>(0));
+    }
     const auto fontSize = juce::jlimit(9.5f, 12.0f, static_cast<float>(slider.getTextBoxHeight()) * 0.9f);
     label->setFont(slider.getProperties().contains("r6amount")
                        ? hardware.makeBoldFont(12.0f) // amount reads as a printed value, like the reference
@@ -846,25 +914,10 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
         g.drawEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f, 1.0f);
     }
 
-    // Top-left specular highlight on the cap: in the artwork it is only a
-    // small, faint hotspot tucked at the top-left rim where the key light
-    // catches the dome — the cap stays dark elsewhere. Keep it small and
-    // faint (a large bright ellipse here washes the whole quadrant pale
-    // grey and swallows the pointer line).
-    {
-        juce::Graphics::ScopedSaveState saved(g);
-        juce::Path clip;
-        clip.addEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f);
-        g.reduceClipRegion(clip);
-        const auto spotX = centre.x - faceRadius * 0.52f;
-        const auto spotY = centre.y - faceRadius * 0.60f;
-        auto glass = juce::ColourGradient(juce::Colours::white.withAlpha(0.16f), spotX, spotY,
-                                          juce::Colours::white.withAlpha(0.0f), spotX, spotY + faceRadius * 0.55f, false);
-        g.setGradientFill(glass);
-        g.fillEllipse(spotX - faceRadius * 0.31f, spotY - faceRadius * 0.17f, faceRadius * 0.62f, faceRadius * 0.34f);
-        g.setColour(juce::Colours::white.withAlpha(0.10f));
-        g.fillEllipse(spotX - faceRadius * 0.16f, spotY - faceRadius * 0.09f, faceRadius * 0.32f, faceRadius * 0.18f);
-    }
+    // Subtle inner metallic bevel on the cap (replaces the old specular spot).
+    g.setColour(juce::Colour(0xff6b7c9c).withAlpha(0.32f));
+    g.drawEllipse(centre.x - faceRadius + 1.0f, centre.y - faceRadius + 1.0f,
+                  (faceRadius - 1.0f) * 2.0f, (faceRadius - 1.0f) * 2.0f, 0.9f);
 
     // Thin gold value arc in the bezel track, from the minimum position to
     // the exact value. Drawn as a filled annulus sector (flat radial ends,
@@ -1546,7 +1599,7 @@ void R6SynthEditor::addControl(Control& control, const juce::String& id, const j
         // immediately, and createSliderTextBox reads "r6pitchbox" to decide
         // between a dark recessed box and a borderless readout.
         control.slider.getProperties().set("r6pitchbox", true);
-        control.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, textBoxWidth, 13);
+        control.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, textBoxWidth, pitchBoxHeight);
     }
     else
     {
@@ -1652,8 +1705,38 @@ void R6SynthEditor::paint(juce::Graphics& g)
     if (header.isValid())
     {
         g.drawImage(header, 0, 95, width, 33, 0, 95, header.getWidth(), 33);
-        drawRacingPanel(g, { 8.0f, 95.0f, 540.0f, 33.0f });
-        drawRacingPanel(g, { 868.0f, 95.0f, 294.0f, 33.0f });
+        // Symmetric trapezoidal cutout framing the car underbody, with a
+        // deeper navy steel tone matching the road shadow in the artwork.
+        auto drawPresetWing = [&g] (const juce::Path& path, juce::Rectangle<float> bounds)
+        {
+            const auto rounded = path.createPathWithRoundedCorners(5.0f);
+            auto grad = juce::ColourGradient(juce::Colour(0xff233a68), bounds.getTopLeft(),
+                                             juce::Colour(0xff0b1730), bounds.getBottomLeft(), false);
+            grad.addColour(0.5, juce::Colour(0xff152646));
+            g.setGradientFill(grad);
+            g.fillPath(rounded);
+            g.setColour(inkOutline);
+            g.strokePath(rounded, juce::PathStrokeType(1.0f));
+            g.setColour(juce::Colour(0xff8fb0dc).withAlpha(0.42f));
+            g.strokePath(rounded, juce::PathStrokeType(0.8f));
+        };
+
+        constexpr float slant = 16.0f;
+        juce::Path leftWing;
+        leftWing.startNewSubPath(8.0f, 95.0f);
+        leftWing.lineTo(548.0f - slant, 95.0f);
+        leftWing.lineTo(548.0f, 128.0f);
+        leftWing.lineTo(8.0f, 128.0f);
+        leftWing.closeSubPath();
+        drawPresetWing(leftWing, { 8.0f, 95.0f, 540.0f, 33.0f });
+
+        juce::Path rightWing;
+        rightWing.startNewSubPath(868.0f + slant, 95.0f);
+        rightWing.lineTo(1162.0f, 95.0f);
+        rightWing.lineTo(1162.0f, 128.0f);
+        rightWing.lineTo(868.0f, 128.0f);
+        rightWing.closeSubPath();
+        drawPresetWing(rightWing, { 868.0f, 95.0f, 294.0f, 33.0f });
         // The panel's bright bottom rim line (artwork row 129) stays
         // continuous across the opening, under the scene.
         g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.50f));
@@ -1689,17 +1772,20 @@ void R6SynthEditor::paint(juce::Graphics& g)
         const auto y = static_cast<float>(rowTop + i * rowHeight);
         // Dark channel before the FILTER panel (measured: OSC steel ends
         // ~497, gold edge ~499, channel 501-506, FILTER steel from ~510).
-        drawRacingPanel(g, { 8.0f, y, 492.0f, static_cast<float>(rowPanelHeight) });
+        // OSC right edge and FILTER left edge share a tight parallel 8 px
+        // diagonal slant with a crisp 6 px channel matching the artwork.
+        drawSlantedRacingPanel(g, { 8.0f, y, 496.0f, static_cast<float>(rowPanelHeight) }, 0.0f, 8.0f);
         drawOscBadge(g, { 8.0f, y, 106.0f, static_cast<float>(rowPanelHeight) },
                      "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(17.5f));
-        drawRacingPanel(g, { 508.0f, y, 434.0f, static_cast<float>(rowPanelHeight) });
+        drawSlantedRacingPanel(g, { 502.0f, y, 440.0f, static_cast<float>(rowPanelHeight) }, 8.0f, 0.0f);
         drawRibbon(g, { 510.0f, y + 2.0f, 150.0f, 19.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
                    hardwareLookAndFeel.makeBoldFont(13.5f));
 
         // Pitch value boxes: recessed dark wells (shadowed top edge, lit
-        // bottom edge) with micro stepper arrows at the right edge. The
-        // slider textboxes sit transparent over these wells.
+        // Pitch value boxes: clean recessed dark wells (shadowed top edge, lit
+        // bottom edge), no micro stepper arrows inside. The slider textboxes
+        // sit transparent over these wells.
         for (int n = 0; n < 3; ++n)
         {
             const juce::Rectangle<float> box(static_cast<float>(pitchBoxX[n]),
@@ -1716,21 +1802,6 @@ void R6SynthEditor::paint(juce::Graphics& g)
             g.drawHorizontalLine(box.getBottom() - 1.0f, box.getX() + 3.0f, box.getRight() - 3.0f);
             g.setColour(inkOutline);
             g.drawRoundedRectangle(box.reduced(0.5f), 3.0f, 1.0f);
-
-            const auto arrowX = box.getRight() - 6.5f;
-            g.setColour(juce::Colour(0xffd7e5f5).withAlpha(0.95f));
-            juce::Path upArrow;
-            upArrow.startNewSubPath(arrowX - 3.0f, box.getY() + 5.0f);
-            upArrow.lineTo(arrowX + 3.0f, box.getY() + 5.0f);
-            upArrow.lineTo(arrowX, box.getY() + 2.0f);
-            upArrow.closeSubPath();
-            g.fillPath(upArrow);
-            juce::Path downArrow;
-            downArrow.startNewSubPath(arrowX - 3.0f, box.getY() + 8.0f);
-            downArrow.lineTo(arrowX + 3.0f, box.getY() + 8.0f);
-            downArrow.lineTo(arrowX, box.getY() + 11.0f);
-            downArrow.closeSubPath();
-            g.fillPath(downArrow);
         }
     }
 
@@ -1809,12 +1880,19 @@ void R6SynthEditor::paint(juce::Graphics& g)
     drawRibbon(g, { 10.0f, static_cast<float>(bottomY + 2), 118.0f, 20.0f },
                "MOD MATRIX", hardwareLookAndFeel.makeBoldFont(16.0f));
     drawRacingPanel(g, { 356.0f, static_cast<float>(bottomY), 450.0f, static_cast<float>(bottomHeight) });
-    // Recessed header band behind the section tabs (artwork moulding): a
-    // darker groove with a top catch-light, tabs sit inside it.
-    g.setColour(juce::Colours::black.withAlpha(0.16f));
-    g.fillRoundedRectangle(358.0f, static_cast<float>(bottomY + 2), 248.0f, 23.0f, 3.0f);
-    g.setColour(juce::Colours::white.withAlpha(0.20f));
-    g.drawHorizontalLine(static_cast<float>(bottomY + 2) + 0.5f, 360.0f, 604.0f);
+    // Engraved recessed groove behind the ENVELOPES / LFOs / MACROS tabs,
+    // aligned directly behind sectionTabs (x=358..606, y=bottomY+3..bottomY+24).
+    {
+        const juce::Rectangle<float> groove(358.0f, static_cast<float>(bottomY + 3), 248.0f, 21.0f);
+        g.setColour(juce::Colour(0xff0b1730).withAlpha(0.55f));
+        g.fillRoundedRectangle(groove, 3.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.55f));
+        g.drawHorizontalLine(groove.getY() + 0.5f, groove.getX() + 2.0f, groove.getRight() - 2.0f);
+        g.setColour(juce::Colour(0xff9ab8e0).withAlpha(0.28f));
+        g.drawHorizontalLine(groove.getBottom() - 0.5f, groove.getX() + 2.0f, groove.getRight() - 2.0f);
+        g.setColour(inkOutline.withAlpha(0.75f));
+        g.drawRoundedRectangle(groove.reduced(0.5f), 3.0f, 1.0f);
+    }
     drawRacingPanel(g, { 814.0f, static_cast<float>(bottomY), 348.0f, static_cast<float>(bottomHeight) });
     drawRibbon(g, { 816.0f, static_cast<float>(bottomY + 2), 100.0f, 20.0f },
                "GLOBAL", hardwareLookAndFeel.makeBoldFont(16.0f));
@@ -1846,9 +1924,9 @@ void R6SynthEditor::resized()
     previousButton.setBounds(114, 100, 24, 22);
     nextButton.setBounds(140, 100, 24, 22);
     presetName.setBounds(176, 100, 168, 22);
-    favoriteButton.setBounds(348, 100, 28, 22);
-    saveButton.setBounds(418, 100, 54, 22);
-    saveAsButton.setBounds(476, 100, 70, 22);
+    favoriteButton.setBounds(348, 101, 29, 20);
+    saveButton.setBounds(390, 100, 52, 22);
+    saveAsButton.setBounds(446, 100, 66, 22);
     initButton.setBounds(868, 100, 44, 22);
     undoButton.setBounds(920, 100, 56, 22);
     redoButton.setBounds(978, 100, 56, 22);
@@ -1873,13 +1951,11 @@ void R6SynthEditor::resized()
         for (int n = 0; n < 3; ++n)
         {
             auto& control = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n)];
-            control.label.setBounds(pitchBoxX[n], y + 8, pitchBoxWidth, 11);
-            control.slider.setBounds(pitchBoxX[n], y + 20, pitchBoxWidth, 26);
+            control.label.setBounds(pitchBoxX[n], y + 8, pitchBoxWidth, 12);
+            control.slider.setBounds(pitchBoxX[n], y + pitchBoxTopOffset, pitchBoxWidth, pitchBoxHeight);
             const int boxY = y + pitchBoxTopOffset;
-            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][0].setBounds(
-                pitchBoxX[n] + pitchBoxWidth - 10, boxY + 1, 10, 6);
-            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(
-                pitchBoxX[n] + pitchBoxWidth - 10, boxY + 7, 10, 6);
+            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][0].setBounds(0, 0, 0, 0);
+            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(0, 0, 0, 0);
         }
         // Level (centre x 409) and Pan (centre x 464), knob centres on the
         // panel midline (measured in the artwork: rim centre y 159 on row 1).
@@ -1893,13 +1969,12 @@ void R6SynthEditor::resized()
 
         filterModes[static_cast<size_t>(i)].setBounds(527, y + 25, 105, 20);
         filterGlyphs[static_cast<size_t>(i)]->setBounds(530, y + 28, 28, 15);
-        // Filter knob centres x 694 / 770 / 843 / 905. Cutoff is the larger
-        // hero knob (40 px bounds, centre panel +20, matching the artwork's
-        // ~38 px rim); the three small knobs share the +20 centre line.
+        // Filter knob centres x 694 / 762 / 830 / 896 (comfortable margin
+        // inside the 508..942 panel so Key Trk never touches the border).
         auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
         cutoff.slider.setBounds(674, y + 0, 40, 40);
         cutoff.label.setBounds(666, y + 38, 56, 10);
-        static constexpr int filterCentres[] = { 770, 843, 905 };
+        static constexpr int filterCentres[] = { 762, 830, 896 };
         for (int n = 0; n < 3; ++n)
         {
             auto& knob = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 6)];
@@ -1910,18 +1985,18 @@ void R6SynthEditor::resized()
         // Mixer channel rows on the artwork grid (knob centres measured at
         // y 186 + i*37; OSC 6 clears the master divider at 389).
         const int cy = 186 + i * 37;
-        placeControl(mixerControls[static_cast<size_t>(i)], { 1051, cy - 16, 32, 32 });
-        soloButtons[static_cast<size_t>(i)].setBounds(1100, cy - 9, 20, 18);
-        muteButtons[static_cast<size_t>(i)].setBounds(1124, cy - 9, 20, 18);
+        placeControl(mixerControls[static_cast<size_t>(i)], { 1041, cy - 16, 32, 32 });
+        soloButtons[static_cast<size_t>(i)].setBounds(1088, cy - 9, 20, 18);
+        muteButtons[static_cast<size_t>(i)].setBounds(1112, cy - 9, 20, 18);
     }
     // Master hero knob: centre (1070, 417), label centred underneath.
     placeControl(master, { 1043, 392, 56, 62 }, false);
 
-    // Mod Matrix header pager + add button, clear of the ribbon.
-    previousRoutePage.setBounds(232, bottomY + 2, 20, 18);
-    routePageLabel.setBounds(254, bottomY + 2, 48, 18);
-    nextRoutePage.setBounds(304, bottomY + 2, 20, 18);
-    addRoute.setBounds(326, bottomY + 2, 20, 18);
+    // Mod Matrix header pager + add button, clear of the ribbon and right border.
+    previousRoutePage.setBounds(224, bottomY + 3, 20, 18);
+    routePageLabel.setBounds(246, bottomY + 3, 46, 18);
+    nextRoutePage.setBounds(294, bottomY + 3, 20, 18);
+    addRoute.setBounds(316, bottomY + 3, 20, 18);
     matrixPage.setBounds(16, bottomY + 27, 324, 106);
     routeSourceLabel.setBounds(2, 2, 92, 12);
     routeAmountLabel.setBounds(100, 2, 60, 12);
@@ -1964,16 +2039,16 @@ void R6SynthEditor::resized()
     // baseline, combos sit at +46 with centres on the Glide knob centre;
     // row 2 labels at +86, combos at +104, Detune/Spread knob centres at
     // x 1038 / 1102 on the combo centreline.
-    polyphonyLabel.setBounds(836, bottomY + 28, 58, 13);
-    polyphony.setBounds(836, bottomY + 46, 54, 21);
-    voiceModeLabel.setBounds(906, bottomY + 28, 70, 13);
-    voiceMode.setBounds(906, bottomY + 46, 68, 21);
-    bendLabel.setBounds(990, bottomY + 28, 58, 13);
-    bendBox.setBounds(990, bottomY + 46, 48, 21);
-    transposeLabel.setBounds(1054, bottomY + 28, 49, 13);
-    transposeBox.setBounds(1054, bottomY + 46, 46, 21);
-    glideControl.label.setBounds(1113, bottomY + 28, 34, 13);
-    glideControl.slider.setBounds(1120, bottomY + 43, 26, 26);
+    polyphonyLabel.setBounds(830, bottomY + 28, 58, 13);
+    polyphony.setBounds(830, bottomY + 46, 54, 21);
+    voiceModeLabel.setBounds(894, bottomY + 28, 68, 13);
+    voiceMode.setBounds(894, bottomY + 46, 68, 21);
+    bendLabel.setBounds(972, bottomY + 28, 58, 13);
+    bendBox.setBounds(972, bottomY + 46, 48, 21);
+    transposeLabel.setBounds(1030, bottomY + 28, 49, 13);
+    transposeBox.setBounds(1030, bottomY + 46, 46, 21);
+    glideControl.label.setBounds(1086, bottomY + 28, 36, 13);
+    glideControl.slider.setBounds(1091, bottomY + 43, 26, 26);
 
     glideModeLabel.setBounds(836, bottomY + 84, 88, 13);
     glideMode.setBounds(836, bottomY + 98, 88, 21);
@@ -2072,10 +2147,10 @@ void R6SynthEditor::layoutEnvelopeControls()
     const bool showSustain = mode != 1;
     static constexpr int order[] = { 0, 1, 2, 3, 4 }; // Attack, Hold, Decay, Sustain, Release
     const int count = (showHold ? 1 : 0) + (showSustain ? 1 : 0) + 3;
-    const int cellWidth = count >= 5 ? 44 : count == 4 ? 56 : 68;
-    const int gap = count >= 5 ? 6 : count == 4 ? 8 : 14;
+    const int cellWidth = count >= 5 ? 42 : count == 4 ? 52 : 64;
+    const int gap = count >= 5 ? 4 : count == 4 ? 6 : 12;
     const int totalWidth = count * cellWidth + (count - 1) * gap;
-    int x = 194 + (248 - totalWidth) / 2;
+    int x = 188 + (232 - totalWidth) / 2;
     for (int index : order)
     {
         auto& control = envelopeControls[static_cast<size_t>(selectedEnvelope)][static_cast<size_t>(index)];
@@ -2085,10 +2160,9 @@ void R6SynthEditor::layoutEnvelopeControls()
             control.slider.setVisible(false);
             continue;
         }
-        // 45 px knobs (placeControl caps the diameter at area-13), centred
-        // on the graph midline (first centre page x 222 in ADSR mode,
-        // matching the reference knob centres).
-        placeControl(control, { x, 46, cellWidth, 58 }, false);
+        // Keep all stage knobs and labels comfortably inside the 434x106
+        // envelopePage bounds (right margin >= 14 px, bottom margin >= 14 px).
+        placeControl(control, { x, 36, cellWidth, 56 }, false);
         control.label.setVisible(true);
         control.slider.setVisible(true);
         x += cellWidth + gap;
@@ -2128,11 +2202,11 @@ void R6SynthEditor::refreshRoutes()
     routePageLabel.setText(juce::String(routePageOffset + 1) + "-" + juce::String(juce::jmin(lastRouteCount, routePageOffset + 4))
                                + " / " + juce::String(lastRouteCount), juce::dontSendNotification);
     const bool showPager = lastRouteCount > 4; // artwork header carries only the + button
-    previousRoutePage.setVisible(showPager);
-    nextRoutePage.setVisible(showPager);
-    routePageLabel.setVisible(showPager);
-    previousRoutePage.setEnabled(routePageOffset > 0);
-    nextRoutePage.setEnabled(routePageOffset + 4 < lastRouteCount);
+    previousRoutePage.setVisible(false);
+    nextRoutePage.setVisible(false);
+    routePageLabel.setVisible(false);
+    previousRoutePage.setEnabled(false);
+    nextRoutePage.setEnabled(false);
     addRoute.setEnabled(lastRouteCount < r6::routeCount);
 }
 void R6SynthEditor::removeRoute(int index)
