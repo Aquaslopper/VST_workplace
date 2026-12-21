@@ -1856,36 +1856,40 @@ void R6SynthEditor::resized()
             pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(
                 pitchBoxX[n] + pitchBoxWidth - 10, boxY + 7, 10, 6);
         }
-        // Level (centre x 409) and Pan (centre x 464), knob centres on the
-        // panel midline (measured in the artwork: rim centre y 159 on row 1).
-        // Labels sit at +37 so the glyphs clear the panel's bottom line.
+        // Level (centre x 409) and Pan (centre x 464). Knobs and labels
+        // keep a few px of air from the panel lines and from each other
+        // (inner lines at about panel+1.5 and panel+51.5): the previous
+        // sizes started within 2 px of the top line and the label glyphs
+        // began ~1 px under the rim, so everything read as sitting on a
+        // line. Centres stay on the measured centre line (panel+21).
         auto& level = oscillatorControls[static_cast<size_t>(i)][3];
-        level.slider.setBounds(391, y + 2, 36, 36);
-        level.label.setBounds(385, y + 37, 48, 10);
+        level.slider.setBounds(393, y + 5, 32, 32);
+        level.label.setBounds(385, y + 38, 48, 10);
         auto& pan = oscillatorControls[static_cast<size_t>(i)][4];
-        pan.slider.setBounds(446, y + 2, 36, 36);
-        pan.label.setBounds(440, y + 37, 48, 10);
+        pan.slider.setBounds(448, y + 5, 32, 32);
+        pan.label.setBounds(440, y + 38, 48, 10);
 
         filterModes[static_cast<size_t>(i)].setBounds(527, y + 25, 105, 20);
         filterGlyphs[static_cast<size_t>(i)]->setBounds(530, y + 28, 28, 15);
-        // Filter knob centres x 694 / 770 / 843 / 905. Cutoff is the larger
-        // hero knob (40 px bounds, centre panel +20, matching the artwork's
-        // ~38 px rim); the three small knobs share the +20 centre line.
+        // Filter knob centres x 694 / 770 / 843 / 905, all on panel+21.
+        // Cutoff keeps its larger hero rim but no longer overlaps the top
+        // line (previously at panel+0) or its label (rim bottom was
+        // panel+40, glyphs from ~+40).
         auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
-        cutoff.slider.setBounds(674, y + 0, 40, 40);
+        cutoff.slider.setBounds(677, y + 4, 34, 34);
         cutoff.label.setBounds(666, y + 38, 56, 10);
         static constexpr int filterCentres[] = { 770, 843, 905 };
         for (int n = 0; n < 3; ++n)
         {
             auto& knob = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 6)];
-            knob.slider.setBounds(filterCentres[n] - 16, y + 4, 32, 32);
+            knob.slider.setBounds(filterCentres[n] - 15, y + 6, 30, 30);
             knob.label.setBounds(filterCentres[n] - 28, y + 38, 56, 10);
         }
 
         // Mixer channel rows on the artwork grid (knob centres measured at
         // y 186 + i*37; OSC 6 clears the master divider at 389).
         const int cy = 186 + i * 37;
-        placeControl(mixerControls[static_cast<size_t>(i)], { 1051, cy - 16, 32, 32 });
+        placeControl(mixerControls[static_cast<size_t>(i)], { 1052, cy - 15, 30, 30 });
         soloButtons[static_cast<size_t>(i)].setBounds(1100, cy - 9, 20, 18);
         muteButtons[static_cast<size_t>(i)].setBounds(1124, cy - 9, 20, 18);
     }
