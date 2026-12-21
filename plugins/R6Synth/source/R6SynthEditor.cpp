@@ -178,15 +178,17 @@ void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds)
         g.fillRoundedRectangle(bounds.translated(static_cast<float>(layer), static_cast<float>(layer) * 1.5f), 6.0f);
     }
 
-    // Vertical dark navy/charcoal metallic steel, sampled from the artwork
-    // panel interior: (70,85,136) just below the top border, (49,69,112)
-    // a few px down, (38,55,93) mid-panel, falling to (16,31,60) at the
-    // bottom. The previous stops read as flat medium blue next to the
-    // artwork's deeper, darker steel.
-    auto gradient = juce::ColourGradient(juce::Colour(0xff465588), bounds.getTopLeft(),
-                                         juce::Colour(0xff10203c), bounds.getBottomLeft(), false);
-    gradient.addColour(0.30, juce::Colour(0xff31456e));
-    gradient.addColour(0.55, juce::Colour(0xff22365e));
+    // Vertical dark navy metallic steel. Luminance follows the artwork
+    // interior samples ((70,85,136) below the top border, quickly
+    // falling to (49,64,113), (42,58,101) mid-panel) but the stops are
+    // pushed toward saturated blue at the same luminance: the previous
+    // sampled stops rendered grey-flat next to the artwork's richer,
+    // weightier blue.
+    auto gradient = juce::ColourGradient(juce::Colour(0xff42599c), bounds.getTopLeft(),
+                                         juce::Colour(0xff0d2140), bounds.getBottomLeft(), false);
+    gradient.addColour(0.12, juce::Colour(0xff2c4276));
+    gradient.addColour(0.35, juce::Colour(0xff243a6e));
+    gradient.addColour(0.65, juce::Colour(0xff182c54));
     g.setGradientFill(gradient);
     g.fillRoundedRectangle(bounds, 6.0f);
 
@@ -243,10 +245,12 @@ void drawSlantedRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds,
         g.fillPath(shadow);
     }
 
-    auto gradient = juce::ColourGradient(juce::Colour(0xff465588), bounds.getTopLeft(),
-                                         juce::Colour(0xff10203c), bounds.getBottomLeft(), false);
-    gradient.addColour(0.30, juce::Colour(0xff31456e));
-    gradient.addColour(0.55, juce::Colour(0xff22365e));
+    // Same saturated navy/charcoal steel as drawRacingPanel (see there).
+    auto gradient = juce::ColourGradient(juce::Colour(0xff42599c), bounds.getTopLeft(),
+                                         juce::Colour(0xff0d2140), bounds.getBottomLeft(), false);
+    gradient.addColour(0.12, juce::Colour(0xff2c4276));
+    gradient.addColour(0.35, juce::Colour(0xff243a6e));
+    gradient.addColour(0.65, juce::Colour(0xff182c54));
     g.setGradientFill(gradient);
     g.fillPath(panelPath);
 
@@ -301,14 +305,15 @@ void paintGlossRibbon(juce::Graphics& g, const juce::Path& ribbon, juce::Rectang
         g.fillPath(shadow);
     }
 
-    // Glossy red-to-crimson vertical gradient (#FF2A55 to #990022): the
-    // bright top stop is only a thin edge highlight (the artwork's face
-    // is deep crimson below the top 2-3 px), so the sampled face colours
-    // (214,15,60) / (190,12,58) take over from 20% down.
-    auto gradient = juce::ColourGradient(juce::Colour(0xffff2a55), bounds.getTopLeft(),
-                                         juce::Colour(0xff990022), bounds.getBottomLeft(), false);
-    gradient.addColour(0.20, juce::Colour(0xffd60f3c));
-    gradient.addColour(0.55, juce::Colour(0xffbe0c3a));
+    // Glossy red-to-crimson vertical gradient: the bright top stop is
+    // only a thin edge highlight (the artwork's face is deep crimson
+    // below the top 2-3 px). Face stops are deepened toward the sampled
+    // (196,11,60) / (171,10,49) so the red pops by saturation and depth
+    // against the navy panels without getting brighter.
+    auto gradient = juce::ColourGradient(juce::Colour(0xfff2214e), bounds.getTopLeft(),
+                                         juce::Colour(0xff9e0628), bounds.getBottomLeft(), false);
+    gradient.addColour(0.20, juce::Colour(0xffc90d38));
+    gradient.addColour(0.55, juce::Colour(0xffb30a34));
     g.setGradientFill(gradient);
     g.fillPath(ribbon);
     // Crisp 1.5 px light-silver outer border (#E0F0FF): the previous 1 px
@@ -417,10 +422,10 @@ void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::
     }
 
     // Same glossy red-to-crimson gradient and 1.5 px silver border as
-    // paintGlossRibbon (#FF2A55 to #990022, sampled crimson mid-face).
-    auto gradient = juce::ColourGradient(juce::Colour(0xffff2a55), tab.getTopLeft(), juce::Colour(0xff990022), tab.getBottomLeft(), false);
-    gradient.addColour(0.20, juce::Colour(0xffd60f3c));
-    gradient.addColour(0.55, juce::Colour(0xffbe0c3a));
+    // paintGlossRibbon (deepened sampled crimson face, see there).
+    auto gradient = juce::ColourGradient(juce::Colour(0xfff2214e), tab.getTopLeft(), juce::Colour(0xff9e0628), tab.getBottomLeft(), false);
+    gradient.addColour(0.20, juce::Colour(0xffc90d38));
+    gradient.addColour(0.55, juce::Colour(0xffb30a34));
     g.setGradientFill(gradient);
     g.fillPath(path);
     g.setColour(juce::Colour(0xffe0f0ff));
@@ -465,31 +470,59 @@ void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::
         g.drawFittedText(text, area.toNearestInt(), juce::Justification::centred, 1);
     }
 
-    // Checker-flag swoosh: orange-to-yellow ribbon under the tab's left
-    // corner, sweeping right, tapering to a point, red at the tip, with
-    // white checker squares (the dark squares are the ribbon showing).
+    // Checker-flag pennant tucked under the tab's left corner, measured
+    // on the artwork (panel left l, tab bottom tabB): top edge at
+    // tabB+2 from l+1 to l+51, right edge slanting down-left to
+    // (l+37, tabB+21), bottom edge back to (l+8, tabB+21), then a
+    // diagonal cut up to the left edge at (l+1, tabB+15) — a tapered
+    // speed pennant, not a rectangle. Pale gold at the hoist deepening
+    // through orange to crimson at the fly (samples: (238,180,113) at
+    // the hoist, (184,25,77) near the fly), with white checker squares
+    // in diagonal bands sloping down-left; the gold hoist itself stays
+    // checker-free, as in the artwork.
     {
         juce::Path swoosh;
-        swoosh.startNewSubPath(l + 1.0f, tabB + 1.0f);
-        swoosh.lineTo(l + 36.0f, tabB + 9.0f);
-        swoosh.lineTo(l + 30.0f, tabB + 15.0f);
+        swoosh.startNewSubPath(l + 1.0f, tabB + 2.0f);
+        swoosh.lineTo(l + 51.0f, tabB + 2.0f);
+        swoosh.lineTo(l + 37.0f, tabB + 21.0f);
+        swoosh.lineTo(l + 8.0f, tabB + 21.0f);
         swoosh.lineTo(l + 1.0f, tabB + 15.0f);
         swoosh.closeSubPath();
-        auto swooshGradient = juce::ColourGradient(juce::Colour(0xffff8a1e), l, tabB,
-                                                   juce::Colour(0xffd61236), l + 36.0f, tabB, false);
-        swooshGradient.addColour(0.45, juce::Colour(0xffffc21a));
+        auto swooshGradient = juce::ColourGradient(juce::Colour(0xfff5be74), l, tabB,
+                                                   juce::Colour(0xffc80f3c), l + 51.0f, tabB, false);
+        swooshGradient.addColour(0.45, juce::Colour(0xffef9a56));
         g.setGradientFill(swooshGradient);
         g.fillPath(swoosh);
-        g.setColour(juce::Colours::black.withAlpha(0.30f));
+        g.setColour(juce::Colours::black.withAlpha(0.25f));
         g.strokePath(swoosh, juce::PathStrokeType(1.0f));
         juce::Graphics::ScopedSaveState saved(g);
         g.reduceClipRegion(swoosh);
+        // Rotate the checker grid about a point near the hoist so its
+        // white-square chains run down-left at the artwork's ~29 degrees.
+        // Squares left of a diagonal boundary (from l+38 at the top edge
+        // to about l+20 at the bottom edge, measured on the artwork) are
+        // skipped, leaving the gold hoist checker-free.
+        const auto centreX = l + 14.0f;
+        const auto centreY = tabB - 4.0f;
         const auto cell = 5.0f;
+        const auto cosT = std::cos(0.30f);
+        const auto sinT = std::sin(0.30f);
+        g.addTransform(juce::AffineTransform::rotation(0.30f, centreX, centreY));
         g.setColour(juce::Colours::white.withAlpha(0.95f));
-        for (int row = 0; row < 5; ++row)
-            for (int col = 0; col < 12; ++col)
-                if ((col + row) % 2 == 0)
-                    g.fillRect(l + 2.0f + col * cell, tabB + 1.0f + row * cell, cell, cell);
+        for (int row = -3; row < 9; ++row)
+        {
+            for (int col = -5; col < 11; ++col)
+            {
+                if ((col + row) % 2 != 0) continue;
+                const auto dx = col * cell;
+                const auto dy = row * cell;
+                const auto paintedX = centreX + dx * cosT - dy * sinT;
+                const auto paintedY = centreY + dx * sinT + dy * cosT;
+                const auto boundaryX = l + 38.0f - (paintedY - (tabB + 2.0f)) * 1.35f;
+                if (paintedX < boundaryX) continue;
+                g.fillRect(centreX + dx, centreY + dy, cell, cell);
+            }
+        }
     }
 }
 
