@@ -107,6 +107,7 @@ private:
     RacingLookAndFeel lookAndFeel { hardwareLookAndFeel };
     juce::Image header;
     juce::Image backgroundPlate; // supplied background artwork (banner opening + footer baked in)
+    float appliedUiScale = 1.0f; // child scaling currently applied by resized()
     juce::TextButton browseButton { "BROWSER" }, previousButton { "<" }, nextButton { ">" }, favoriteButton;
     juce::TextButton saveButton { "SAVE" }, saveAsButton { "SAVE AS" }, initButton { "INIT" };
     juce::TextButton undoButton { "UNDO" }, redoButton { "REDO" }, compareButton { "A/B" }, slotA { "A" }, slotB { "B" };
@@ -117,6 +118,9 @@ private:
 
     std::array<std::array<Control, 9>, r6::oscillatorCount> oscillatorControls;
     std::array<juce::Label, r6::oscillatorCount> waveformLabels;
+    // Micro stepper buttons (up/down) inside each pitch value box
+    // (Octave/Semitone/Fine): borderless hit areas over the painted arrows.
+    std::array<std::array<std::array<juce::TextButton, 2>, 3>, r6::oscillatorCount> pitchStepButtons;
     juce::Component envelopePage, lfoPage, macroPage, matrixPage;
     std::array<juce::TextButton, 3> sectionTabs;
     int selectedSection = 0;
