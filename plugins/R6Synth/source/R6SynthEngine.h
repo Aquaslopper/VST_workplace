@@ -22,7 +22,7 @@ struct LfoSettings { float rate = 1.0f, delay = 0.0f; int shape = 0; bool sync =
 
 struct OscillatorSettings
 {
-    float level = 0.0f, pan = 0.0f, cutoff = 20000.0f, resonance = 0.0f;
+    float level = 0.0f, pan = 0.0f, cutoff = 8000.0f, resonance = 0.0f;
     float octave = 0.0f, semitone = 0.0f, fine = 0.0f;
     float driveDb = 0.0f, keyTrack = 0.0f, mixerLevel = 1.0f;
     int waveform = 0; // sine, saw, pulse, square, triangle, noise
@@ -32,7 +32,7 @@ struct OscillatorSettings
 struct Settings
 {
     std::array<OscillatorSettings, oscillatorCount> oscillators;
-    float masterDb = -12.0f;
+    float masterDb = -4.0f;
     int polyphony = 4;
     int transpose = 0, pitchBendRange = 12;
     float glide = 0.0f; // seconds
@@ -87,6 +87,8 @@ private:
     void apply()
     {
         auto effective = parameters;
+        // Keep fast percussive notes free of a sample-level discontinuity.
+        effective.attack = juce::jmax(effective.attack, 0.004f);
         if (mode == 1) effective.sustain = 0.0f;
         adsr.setParameters(effective);
     }
@@ -110,7 +112,7 @@ class Engine
         bool syncWrapped = false;
         std::array<Sample, maxUnison> layerRatio {};
         std::array<Sample, maxUnison> phaseOffset {};
-        juce::SmoothedValue<Sample> level, pan, waveformFade, mixerGain, drive, filterFade, glideFrequency;
+        juce::SmoothedValue<Sample> level, pan, waveformFade, mixerGain, drive, filterFade, cutoffFrequency, glideFrequency;
         Sample appliedDrive = Sample(1);
         int driveUpdateCounter = 0;
         int appliedMode = 1, requestedMode = 1;
@@ -287,6 +289,10 @@ public:
                 osc.band = osc.pendingBand = osc.bandDelay = 0;
                 osc.filter.prepare(filterSpec);
                 osc.filter.reset();
+                osc.cutoffFrequency.reset(rate, 0.01);
+                const auto initialCutoff = juce::jlimit(1.0, rate * 0.45, static_cast<double>(s.cutoff));
+                osc.cutoffFrequency.setCurrentAndTargetValue(static_cast<Sample>(initialCutoff));
+                osc.filter.setCutoffFrequencyHz(static_cast<Sample>(initialCutoff));
                 osc.filterSleeping = true;
                 osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
                 osc.appliedMode = osc.requestedMode = effectiveFilterMode(s);
@@ -746,6 +752,8 @@ public:
                         osc.appliedDrive = drive;
                         osc.driveUpdateCounter = 0;
                     }
+                    if (osc.cutoffFrequency.isSmoothing())
+                        osc.filter.setCutoffFrequencyHz(osc.cutoffFrequency.getNextValue());
                     if ((level == Sample(0) && !osc.level.isSmoothing())
                         || (mixer == Sample(0) && !osc.mixerGain.isSmoothing()))
                     {
@@ -865,7 +873,7 @@ private:
         const auto tracking = std::exp2((note - 60) * static_cast<double>(settings.keyTrack) / 12.0);
         const auto sweep = std::exp2(4.0 * juce::jlimit(-1.0f, 1.0f, modulation));
         const auto cutoff = juce::jlimit(1.0, sampleRate * 0.45, settings.cutoff * tracking * sweep);
-        osc.filter.setCutoffFrequencyHz(static_cast<Sample>(cutoff));
+        osc.cutoffFrequency.setTargetValue(static_cast<Sample>(cutoff));
     }
     static bool finite(Sample value) noexcept
     {
@@ -881,12 +889,8 @@ private:
     }
     static Sample ladderResonance(float normalized) noexcept
     {
-        constexpr double minimumQ = 0.7071067811865476;
-        const auto q = minimumQ * std::pow(8.0 / minimumQ,
-                                           std::clamp(static_cast<double>(normalized), 0.0, 1.0));
-        // LadderFilter takes normalized feedback, not Q. Convert the Q-shaped
-        // control to feedback and keep it strictly below self-oscillation.
-        return static_cast<Sample>(juce::jlimit(0.0, 0.95, 1.0 - 1.0 / q));
+        const auto shaped = std::pow(std::clamp(static_cast<double>(normalized), 0.0, 1.0), 0.75);
+        return static_cast<Sample>(shaped * 0.96);
     }
     double frequencyFor(int note, int channel, const OscillatorSettings& s,
                         const Settings& global, float pitchMod) const noexcept

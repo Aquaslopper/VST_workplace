@@ -10,6 +10,16 @@
 template <typename Sample>
 void testEngine()
 {
+    r6::Envelope antiClickEnvelope;
+    antiClickEnvelope.setSampleRate(48000.0);
+    antiClickEnvelope.setParameters({ 0.001f, 0.01f, 1.0f, 0.01f });
+    antiClickEnvelope.noteOn();
+    const auto firstEnvelopeSample = antiClickEnvelope.getNextSample();
+    assert(firstEnvelopeSample > 0.0f && firstEnvelopeSample < 0.01f);
+    float envelopeAfterFourMs = firstEnvelopeSample;
+    for (int i = 1; i < 192; ++i) envelopeAfterFourMs = antiClickEnvelope.getNextSample();
+    assert(envelopeAfterFourMs >= 0.99f);
+
     auto engine = std::make_unique<r6::Engine<Sample>>();
     r6::Settings settings;
     settings.oscillators[0].level = 1.0f;
@@ -26,16 +36,17 @@ void testEngine()
     assert(factorySettings.polyphony == 4);
     assert(factorySettings.voiceMode == 0);
     assert(factorySettings.unison == 1);
-    factorySettings.masterDb = -15.0f;
+    factorySettings.masterDb = -4.0f;
     factorySettings.envelope = { 0.3f, 1.0f, 0.75f, 0.4f };
     static constexpr int factoryWaveforms[] { 1, 2, 4, 1, 5, 0 };
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
         auto& osc = factorySettings.oscillators[static_cast<size_t>(i)];
         osc.waveform = factoryWaveforms[i];
-        osc.level = 0.7f;
-        osc.mixerLevel = 0.85f;
-        osc.cutoff = 20000.0f;
+        osc.level = 0.85f;
+        osc.mixerLevel = 1.0f;
+        osc.cutoff = 8000.0f;
+        osc.mute = i != 0;
     }
     engine->prepare(48000, factorySettings);
     engine->noteOn(1, 69, 1.0f, factorySettings);
