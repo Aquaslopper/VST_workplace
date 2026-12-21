@@ -610,8 +610,93 @@ void testEngine()
     engine->render(left.data(), nullptr, 0, length);
     for (auto x : left) assert(x == 0);
 }
+// Exercise every processor parameter's corresponding engine setting at both
+// ends of its range. This is a DSP safety sweep, not an APVTS/host/UI test.
+template <typename Sample>
+void testAllSettings()
+{
+    auto engine = std::make_unique<r6::Engine<Sample>>();
+    r6::Settings baseline;
+    baseline.oscillators[0].level = 1.0f;
+    baseline.envelope = { 0.001f, 0.01f, 1.0f, 0.01f };
+    engine->prepare(48000, baseline);
+    engine->noteOn(1, 60, 1.0f, baseline);
+    Sample left[128] {}, right[128] {};
+    const auto check = [&](const r6::Settings& settings)
+    {
+        engine->update(settings);
+        engine->render(left, right, 0, 128);
+        for (int i = 0; i < 128; ++i)
+        {
+            assert(std::isfinite(left[i]) && std::abs(left[i]) <= 2);
+            assert(std::isfinite(right[i]) && std::abs(right[i]) <= 2);
+        }
+    };
+    for (int extreme = 0; extreme < 2; ++extreme)
+    {
+        for (int i = 0; i < r6::oscillatorCount; ++i)
+        {
+            const auto osc = [&](auto change) { auto s = baseline; change(s.oscillators[static_cast<size_t>(i)]); check(s); };
+            osc([&](auto& o) { o.waveform = extreme ? 5 : 0; });
+            osc([&](auto& o) { o.level = static_cast<float>(extreme); });
+            osc([&](auto& o) { o.pan = extreme ? 1 : -1; });
+            osc([&](auto& o) { o.octave = extreme ? 4 : -4; });
+            osc([&](auto& o) { o.semitone = extreme ? 12 : -12; });
+            osc([&](auto& o) { o.fine = extreme ? 100 : -100; });
+            osc([&](auto& o) { o.cutoff = extreme ? 20000 : 20; });
+            osc([&](auto& o) { o.resonance = extreme ? 0.8f : 0; });
+            osc([&](auto& o) { o.driveDb = extreme ? 24 : 0; });
+            osc([&](auto& o) { o.keyTrack = static_cast<float>(extreme); });
+            osc([&](auto& o) { o.filterMode = extreme; });
+            osc([&](auto& o) { o.mixerLevel = static_cast<float>(extreme); });
+            osc([&](auto& o) { o.mute = extreme != 0; });
+            osc([&](auto& o) { o.solo = extreme != 0; });
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto env = [&](auto change) { auto s = baseline; auto& e = i == 0 ? s.envelope : s.auxiliaryEnvelopes[static_cast<size_t>(i - 1)]; change(e); check(s); };
+            env([&](auto& e) { e.attack = extreme ? 10.0f : 0.001f; });
+            env([&](auto& e) { e.decay = extreme ? 10.0f : 0.001f; });
+            env([&](auto& e) { e.sustain = static_cast<float>(extreme); });
+            env([&](auto& e) { e.release = extreme ? 10.0f : 0.001f; });
+            auto s = baseline; s.envelopeHold[static_cast<size_t>(i)] = extreme ? 10.0f : 0.0f; check(s);
+            s = baseline; s.envelopeModes[static_cast<size_t>(i)] = extreme ? 2 : 0; check(s);
+        }
+        for (int i = 0; i < r6::lfoCount; ++i)
+        {
+            const auto lfo = [&](auto change) { auto s = baseline; change(s.lfos[static_cast<size_t>(i)]); check(s); };
+            lfo([&](auto& l) { l.rate = extreme ? 20.0f : 0.01f; });
+            lfo([&](auto& l) { l.delay = extreme ? 10.0f : 0.0f; });
+            lfo([&](auto& l) { l.shape = extreme ? 3 : 0; });
+            lfo([&](auto& l) { l.sync = extreme != 0; });
+        }
+        for (int i = 0; i < r6::macroCount; ++i) { auto s = baseline; s.macros[static_cast<size_t>(i)] = static_cast<float>(extreme); check(s); }
+        for (int i = 0; i < r6::routeCount; ++i)
+        {
+            auto s = baseline; s.activeRoutes = r6::routeCount;
+            auto& route = s.routes[static_cast<size_t>(i)];
+            route = { extreme ? 19 : 0, 1, 1 }; check(s);
+            route = { 1, extreme ? 33 : 0, 1 }; check(s);
+            route = { 1, 1, extreme ? 1.0f : -1.0f }; check(s);
+        }
+        const auto global = [&](auto change) { auto s = baseline; change(s); check(s); };
+        global([&](auto& s) { s.activeRoutes = extreme ? r6::routeCount : 1; });
+        global([&](auto& s) { s.masterDb = extreme ? 6 : -60; });
+        global([&](auto& s) { s.polyphony = extreme ? 16 : 1; });
+        global([&](auto& s) { s.transpose = extreme ? 24 : -24; });
+        global([&](auto& s) { s.pitchBendRange = extreme ? 24 : 0; });
+        global([&](auto& s) { s.voiceMode = extreme ? 2 : 0; });
+        global([&](auto& s) { s.glide = extreme ? 5.0f : 0.0f; });
+        global([&](auto& s) { s.glideMode = extreme; });
+        global([&](auto& s) { s.unison = extreme ? r6::maxUnison : 1; });
+        global([&](auto& s) { s.detune = extreme ? 50 : 0; });
+        global([&](auto& s) { s.spread = static_cast<float>(extreme); });
+    }
+}
 int main()
 {
+    testAllSettings<float>();
+    testAllSettings<double>();
     testEngine<float>();
     testEngine<double>();
     std::cout << "R6 engine tests passed (float and double)\n";
