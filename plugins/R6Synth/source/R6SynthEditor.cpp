@@ -1981,9 +1981,9 @@ void R6SynthEditor::resized()
         // Mixer channel rows on the artwork grid (knob centres measured at
         // y 186 + i*37; OSC 6 clears the master divider at 389).
         const int cy = 186 + i * 37;
-        placeControl(mixerControls[static_cast<size_t>(i)], { 1051, cy - 16, 32, 32 });
-        soloButtons[static_cast<size_t>(i)].setBounds(1100, cy - 9, 20, 18);
-        muteButtons[static_cast<size_t>(i)].setBounds(1124, cy - 9, 20, 18);
+        placeControl(mixerControls[static_cast<size_t>(i)], { 1041, cy - 16, 32, 32 });
+        soloButtons[static_cast<size_t>(i)].setBounds(1088, cy - 9, 20, 18);
+        muteButtons[static_cast<size_t>(i)].setBounds(1112, cy - 9, 20, 18);
     }
     // Master hero knob: centre (1070, 417), label centred underneath.
     placeControl(master, { 1043, 392, 56, 62 }, false);
@@ -2035,16 +2035,16 @@ void R6SynthEditor::resized()
     // baseline, combos sit at +46 with centres on the Glide knob centre;
     // row 2 labels at +86, combos at +104, Detune/Spread knob centres at
     // x 1038 / 1102 on the combo centreline.
-    polyphonyLabel.setBounds(836, bottomY + 28, 58, 13);
-    polyphony.setBounds(836, bottomY + 46, 54, 21);
-    voiceModeLabel.setBounds(906, bottomY + 28, 70, 13);
-    voiceMode.setBounds(906, bottomY + 46, 68, 21);
-    bendLabel.setBounds(990, bottomY + 28, 58, 13);
-    bendBox.setBounds(990, bottomY + 46, 48, 21);
-    transposeLabel.setBounds(1054, bottomY + 28, 49, 13);
-    transposeBox.setBounds(1054, bottomY + 46, 46, 21);
-    glideControl.label.setBounds(1106, bottomY + 28, 36, 13);
-    glideControl.slider.setBounds(1111, bottomY + 43, 26, 26);
+    polyphonyLabel.setBounds(830, bottomY + 28, 58, 13);
+    polyphony.setBounds(830, bottomY + 46, 54, 21);
+    voiceModeLabel.setBounds(894, bottomY + 28, 68, 13);
+    voiceMode.setBounds(894, bottomY + 46, 68, 21);
+    bendLabel.setBounds(972, bottomY + 28, 58, 13);
+    bendBox.setBounds(972, bottomY + 46, 48, 21);
+    transposeLabel.setBounds(1030, bottomY + 28, 49, 13);
+    transposeBox.setBounds(1030, bottomY + 46, 46, 21);
+    glideControl.label.setBounds(1086, bottomY + 28, 36, 13);
+    glideControl.slider.setBounds(1091, bottomY + 43, 26, 26);
 
     glideModeLabel.setBounds(836, bottomY + 84, 88, 13);
     glideMode.setBounds(836, bottomY + 98, 88, 21);
