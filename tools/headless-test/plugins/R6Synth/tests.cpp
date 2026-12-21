@@ -1,6 +1,9 @@
 // Standalone engine test with real JUCE DSP. Does not exercise the host wrapper or editor.
 #include "R6SynthEngine.h"
+#include "R6Presets.h"
 #include <algorithm>
+#include <initializer_list>
+#include <string>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -1020,8 +1023,79 @@ void testAllSettings()
         global([&](auto& s) { s.spread = static_cast<float>(extreme); });
     }
 }
+// Every stock preset value must name a real parameter ID (mirroring the
+// layout scheme in PluginProcessor::makeLayout) within its range, with no
+// duplicate IDs in a preset. Ranges are keyed by the suffix after the last
+// '_'; underscore-less IDs (envmode, voicemode, ...) use the whole ID.
+void testStockPresets()
+{
+    const auto& presets = r6::stockPresets();
+    assert(presets.size() == 10);
+    assert(presets.front().values.empty()); // 01 - Init Ridge 6 = factory defaults
+
+    std::vector<std::string> known;
+    for (int osc = 1; osc <= 6; ++osc)
+        for (const char* suffix : { "waveform", "level", "pan", "octave", "semitone", "fine",
+                                    "cutoff", "resonance", "drive", "keytrack", "filtermode",
+                                    "filterbypass", "mixer", "mute", "solo" })
+            known.push_back("osc" + std::to_string(osc) + "_" + suffix);
+    known.insert(known.end(), { "attack", "decay", "sustain", "release", "hold", "envmode",
+                                "master", "polyphony", "transpose", "bendrange", "voicemode",
+                                "glide", "glidemode", "unison", "detune", "spread" });
+    for (int env = 2; env <= 4; ++env)
+        for (const char* suffix : { "attack", "decay", "sustain", "release", "hold", "mode" })
+            known.push_back("env" + std::to_string(env) + "_" + suffix);
+    for (int lfo = 1; lfo <= 2; ++lfo)
+        for (const char* suffix : { "rate", "delay", "shape", "sync" })
+            known.push_back("lfo" + std::to_string(lfo) + "_" + suffix);
+    known.push_back("modrows");
+    for (int mod = 1; mod <= 8; ++mod)
+        for (const char* suffix : { "source", "destination", "amount" })
+            known.push_back("mod" + std::to_string(mod) + "_" + suffix);
+    for (int macro = 1; macro <= 4; ++macro)
+        known.push_back("macro" + std::to_string(macro));
+
+    struct Range { const char* suffix; float lo, hi; };
+    static constexpr Range ranges[] {
+        { "waveform", 0, 5 }, { "level", 0, 100 }, { "pan", -100, 100 }, { "octave", -4, 4 },
+        { "semitone", -12, 12 }, { "fine", -100, 100 }, { "cutoff", 20, 20000 },
+        { "resonance", 0, 100 }, { "drive", 0, 24 }, { "keytrack", 0, 100 },
+        { "filtermode", 0, 1 }, { "filterbypass", 0, 1 }, { "mixer", 0, 100 }, { "mute", 0, 1 },
+        { "solo", 0, 1 }, { "attack", 1, 10000 }, { "decay", 1, 10000 }, { "sustain", 0, 100 },
+        { "release", 1, 10000 }, { "hold", 0, 10000 }, { "mode", 0, 2 }, { "envmode", 0, 2 },
+        { "rate", 0.01f, 20 }, { "delay", 0, 10000 }, { "shape", 0, 3 }, { "sync", 0, 1 },
+        { "source", 0, 19 }, { "destination", 0, 33 }, { "amount", -100, 100 },
+        { "voicemode", 0, 2 }, { "glidemode", 0, 1 }, { "glide", 0, 5000 },
+        { "polyphony", 1, 16 }, { "unison", 1, 8 }, { "detune", 0, 50 }, { "spread", 0, 100 },
+        { "master", -60, 6 }, { "transpose", -24, 24 }, { "bendrange", 0, 24 }
+    };
+    const auto rangeFor = [&](const std::string& id) -> const Range*
+    {
+        const auto pos = id.rfind('_');
+        const auto suffix = pos == std::string::npos ? id : id.substr(pos + 1);
+        for (const auto& range : ranges)
+            if (suffix == range.suffix) return &range;
+        return nullptr;
+    };
+
+    for (size_t i = 0; i < presets.size(); ++i)
+    {
+        for (size_t j = i + 1; j < presets.size(); ++j)
+            assert(std::string(presets[i].name) != presets[j].name);
+        std::vector<const char*> seen;
+        for (const auto& [id, value] : presets[i].values)
+        {
+            assert(std::find(known.begin(), known.end(), id) != known.end());
+            assert(std::find(seen.begin(), seen.end(), id) == seen.end());
+            seen.push_back(id);
+            const auto* range = rangeFor(id);
+            assert(range != nullptr && value >= range->lo && value <= range->hi);
+        }
+    }
+}
 int main()
 {
+    testStockPresets();
     testAllSettings<float>();
     testAllSettings<double>();
     testEngine<float>();

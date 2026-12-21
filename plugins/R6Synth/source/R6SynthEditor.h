@@ -108,6 +108,7 @@ private:
     void browsePreset();
     void savePreset(bool saveAs);
     void loadPreset(const juce::File&);
+    void loadStockPreset(int);
     void stepPreset(int);
     void initialisePreset();
     void switchSlot(int);
@@ -141,6 +142,7 @@ private:
     std::unique_ptr<juce::FileChooser> presetChooser;
     std::unique_ptr<juce::PropertiesFile> favorites;
     juce::File currentPresetFile;
+    int currentStockPreset = -1; // index into r6::stockPresets(), or -1 when a file preset (or A/B state) is loaded
 
     std::array<std::array<Control, 9>, r6::oscillatorCount> oscillatorControls;
     std::array<juce::Label, r6::oscillatorCount> waveformLabels;
