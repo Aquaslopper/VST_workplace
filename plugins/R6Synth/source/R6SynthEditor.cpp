@@ -152,8 +152,8 @@ void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds, bool gold
         juce::Path clip;
         clip.addRoundedRectangle(bounds, 6.0f);
         g.reduceClipRegion(clip);
-        auto sheen = juce::ColourGradient(juce::Colours::white.withAlpha(0.12f), bounds.getX(), bounds.getY(),
-                                          juce::Colours::white.withAlpha(0.0f), bounds.getX(), bounds.getY() + bounds.getHeight() * 0.55f, false);
+        auto sheen = juce::ColourGradient(juce::Colours::white.withAlpha(0.06f), bounds.getX(), bounds.getY(),
+                                          juce::Colours::white.withAlpha(0.0f), bounds.getX(), bounds.getY() + bounds.getHeight() * 0.30f, false);
         g.setGradientFill(sheen);
         g.fillRect(bounds);
     }
@@ -162,10 +162,10 @@ void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds, bool gold
     g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, 1.0f);
     g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.50f));
     g.drawRoundedRectangle(bounds.reduced(1.5f), 5.0f, 1.0f);
-    // 1 px catch-light on the top edge and a shaded bottom edge: the
-    // moulded bevel of the artwork panels (drawn on integer lines).
-    g.setColour(juce::Colours::white.withAlpha(0.55f));
-    g.drawHorizontalLine(bounds.getY() + 1.0f, bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
+    // Shaded bottom edge: the moulded bevel of the artwork panels. The
+    // inner stroke above is the panel's single top catch-light (the
+    // artwork's edge is one crisp ~2 px line); a second stacked line here
+    // turned it into a thick soft stripe floating over the row badges.
     g.setColour(juce::Colours::black.withAlpha(0.40f));
     g.drawHorizontalLine(bounds.getBottom() - 2.0f, bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
     if (goldBottom)
@@ -204,9 +204,12 @@ void paintGlossRibbon(juce::Graphics& g, const juce::Path& ribbon, juce::Rectang
         g.fillPath(shadow);
     }
 
-    auto gradient = juce::ColourGradient(juce::Colour(0xffff3d5e), bounds.getTopLeft(),
-                                         juce::Colour(0xff8f0a26), bounds.getBottomLeft(), false);
-    gradient.addColour(0.45, juce::Colour(0xffe0113a));
+    // Colours sampled on the artwork's ribbons: essentially uniform deep
+    // crimson (about RGB 190,12,58) below a thin pale top edge — no broad
+    // pink wash down the face.
+    auto gradient = juce::ColourGradient(juce::Colour(0xffd60f3c), bounds.getTopLeft(),
+                                         juce::Colour(0xff960b2d), bounds.getBottomLeft(), false);
+    gradient.addColour(0.45, juce::Colour(0xffbe0e34));
     g.setGradientFill(gradient);
     g.fillPath(ribbon);
     g.setColour(juce::Colours::black.withAlpha(0.45f));
@@ -216,9 +219,12 @@ void paintGlossRibbon(juce::Graphics& g, const juce::Path& ribbon, juce::Rectang
         juce::Graphics::ScopedSaveState saved(g);
         g.reduceClipRegion(ribbon);
 
-        auto topGloss = juce::ColourGradient(juce::Colours::white.withAlpha(0.38f), bounds.getX(), bounds.getY(),
+        // Thin pale edge line only (~3 px, as sampled on the artwork):
+        // fading over 45% of the height washed the whole top of the
+        // ribbon pale pink and made it look pasted over the panel.
+        auto topGloss = juce::ColourGradient(juce::Colours::white.withAlpha(0.45f), bounds.getX(), bounds.getY(),
                                              juce::Colours::white.withAlpha(0.0f), bounds.getX(),
-                                             bounds.getY() + bounds.getHeight() * 0.45f, false);
+                                             bounds.getY() + 3.0f, false);
         g.setGradientFill(topGloss);
         g.fillRect(bounds);
 
@@ -233,9 +239,9 @@ void paintGlossRibbon(juce::Graphics& g, const juce::Path& ribbon, juce::Rectang
             g.setColour(juce::Colours::white.withAlpha(alpha));
             g.fillPath(p);
         };
-        streak(bounds.getWidth() * 0.10f, bounds.getWidth() * 0.30f, 0.10f);
-        streak(bounds.getWidth() * 0.16f, bounds.getWidth() * 0.20f, 0.16f);
-        streak(bounds.getWidth() * 0.22f, bounds.getWidth() * 0.10f, 0.22f);
+        streak(bounds.getWidth() * 0.10f, bounds.getWidth() * 0.30f, 0.05f);
+        streak(bounds.getWidth() * 0.16f, bounds.getWidth() * 0.20f, 0.08f);
+        streak(bounds.getWidth() * 0.22f, bounds.getWidth() * 0.10f, 0.12f);
     }
 
     g.setColour(juce::Colours::white.withAlpha(0.55f));
@@ -268,31 +274,35 @@ void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::St
 void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::String& text,
                   const juce::Font& font)
 {
-    // Geometry measured in the artwork: tab 24 px tall starting 4 px below
-    // the panel top, with a steep (~50 degree) diagonal right edge; the
-    // checker-flag swoosh sits beneath it, ~18 px tall at the left,
-    // tapering to a point around 55 px in. Label is strongly italic.
+    // Geometry measured in the artwork: the tab sits flush with the panel
+    // top — its pale edge line is the same line that runs across the panel
+    // (panel top +2/+3 px) — and the tab is 31 px tall with a ~45 degree
+    // diagonal right edge receding ~1 px per row. Starting the tab lower
+    // and shorter left it floating mid-panel like a pasted-on banner. The
+    // checker-flag swoosh sits beneath it, tapering to a point.
     const auto l = bounds.getX();
     const auto r = bounds.getRight();
-    const auto t = bounds.getY() + 2.0f;
-    const auto tabB = t + 22.0f;
-    const auto slantDx = 26.0f;
+    const auto t = bounds.getY() + 1.0f;
+    const auto tabB = t + 31.0f;
+    const auto slantDx = 17.0f;
     const juce::Rectangle<float> tab(l, t, r - l, tabB - t);
 
     juce::Path path;
-    path.startNewSubPath(l + 7.0f, t);
-    path.lineTo(r - 10.0f, t);
-    path.quadraticTo(r - 2.0f, t, r - 14.0f, t + 5.0f);
-    path.lineTo(r - 2.0f - slantDx, tabB - 5.0f);
-    path.quadraticTo(r - 2.0f - slantDx, tabB, r - 6.0f - slantDx, tabB);
-    path.lineTo(l + 7.0f, tabB);
+    path.startNewSubPath(l + 6.0f, t);
+    path.lineTo(r - 6.0f, t);
+    path.quadraticTo(r, t, r - 6.0f, t + 6.0f);
+    path.lineTo(r - 6.0f - slantDx, tabB - 6.0f);
+    path.quadraticTo(r - 6.0f - slantDx, tabB, r - 12.0f - slantDx, tabB);
+    path.lineTo(l + 6.0f, tabB);
     path.quadraticTo(l, tabB, l, tabB - 6.0f);
     path.lineTo(l, t + 6.0f);
-    path.quadraticTo(l, t, l + 7.0f, t);
+    path.quadraticTo(l, t, l + 6.0f, t);
     path.closeSubPath();
 
-    auto gradient = juce::ColourGradient(crimsonTop, tab.getTopLeft(), juce::Colour(0xffc21807), tab.getBottomLeft(), false);
-    gradient.addColour(0.55, juce::Colour(0xffd60f35));
+    // Crimson sampled down the artwork tab (right of the label): deep red
+    // just under the edge line, darkening to the bottom.
+    auto gradient = juce::ColourGradient(juce::Colour(0xffe61f52), tab.getTopLeft(), juce::Colour(0xff930b38), tab.getBottomLeft(), false);
+    gradient.addColour(0.45, juce::Colour(0xffc41545));
     g.setGradientFill(gradient);
     g.fillPath(path);
     g.setColour(juce::Colours::black.withAlpha(0.35f));
@@ -307,10 +317,13 @@ void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::
         sheen.lineTo(tab.getX() + tab.getWidth() * 0.08f, tab.getBottom());
         sheen.lineTo(tab.getX() - tab.getWidth() * 0.16f, tab.getBottom());
         sheen.closeSubPath();
-        g.setColour(juce::Colours::white.withAlpha(0.20f));
+        g.setColour(juce::Colours::white.withAlpha(0.10f));
         g.fillPath(sheen);
-        auto topGlow = juce::ColourGradient(juce::Colours::white.withAlpha(0.30f), tab.getX(), tab.getY(),
-                                            juce::Colours::white.withAlpha(0.0f), tab.getX(), tab.getY() + 7.0f, false);
+        // Thin pale edge line (~2-3 px, sampled): the artwork is deep red
+        // a few px below the top edge; a 7 px white wash made the badge's
+        // top third pale pink.
+        auto topGlow = juce::ColourGradient(juce::Colours::white.withAlpha(0.45f), tab.getX(), tab.getY(),
+                                            juce::Colours::white.withAlpha(0.0f), tab.getX(), tab.getY() + 3.0f, false);
         g.setGradientFill(topGlow);
         g.fillRect(tab);
     }
@@ -1659,10 +1672,10 @@ void R6SynthEditor::paint(juce::Graphics& g)
         // Dark channel before the FILTER panel (measured: OSC steel ends
         // ~497, gold edge ~499, channel 501-506, FILTER steel from ~510).
         drawRacingPanel(g, { 8.0f, y, 492.0f, static_cast<float>(rowPanelHeight) }, true);
-        drawOscBadge(g, { 8.0f, y + 2.0f, 104.0f, static_cast<float>(rowPanelHeight - 2) },
+        drawOscBadge(g, { 8.0f, y, 106.0f, static_cast<float>(rowPanelHeight) },
                      "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(17.5f));
         drawRacingPanel(g, { 508.0f, y, 434.0f, static_cast<float>(rowPanelHeight) }, true);
-        drawRibbon(g, { 510.0f, y + 2.0f, 150.0f, 17.0f },
+        drawRibbon(g, { 510.0f, y + 2.0f, 150.0f, 19.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
                    hardwareLookAndFeel.makeBoldFont(13.5f));
 
