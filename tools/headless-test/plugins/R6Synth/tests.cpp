@@ -110,8 +110,8 @@ void testEngine()
     assert(factorySettings.unison == 1);
     assert(factorySettings.masterDb == 0.0f);
     assert(factorySettings.glide == 0.0f);
-    assert(factorySettings.detune == 0.0f);
-    assert(factorySettings.spread == 0.0f);
+    assert(factorySettings.detune == 12.0f);
+    assert(factorySettings.spread == 0.5f);
     assert(factorySettings.activeRoutes == 4);
     for (const auto& route : factorySettings.routes)
         assert(route.source == 0 && route.destination == 0 && route.amount == 0.0f);
@@ -783,7 +783,7 @@ void testEngine()
     }
     assert(unisonDifference > 0.1 && stereoDifference > 0.1);
 
-    // Mono Unison forces at least two layers even with the Unison control at 1.
+    // Unison mode forces at least two layers even with the Unison control at 1.
     settings.voiceMode = 2; settings.unison = 1; settings.spread = 1;
     engine->prepare(48000, settings);
     engine->noteOn(1, 69, 1, settings);
@@ -793,31 +793,142 @@ void testEngine()
         monoUnisonStereoDifference += std::abs(left[static_cast<size_t>(i)] - right[static_cast<size_t>(i)]);
     assert(monoUnisonStereoDifference > 0.1);
 
-    // Evenly staggered initial phases cancel the first-sample phase-locked transient.
-    settings.voiceMode = 0; settings.unison = 2; settings.spread = 0;
+    // Zero-detune, zero-spread unison remains aligned and fully audible.
+    settings.voiceMode = 0; settings.unison = 4; settings.detune = 0; settings.spread = 0;
     settings.oscillators[0].waveform = 0; settings.oscillators[0].filterBypass = true;
     engine->prepare(48000, settings);
     engine->noteOn(1, 69, 1, settings);
-    engine->render(left.data(), nullptr, 0, 1);
-    const auto staggeredFirst = left[0];
-    settings.unison = 1;
-    engine->prepare(48000, settings);
-    engine->noteOn(1, 69, 1, settings);
-    engine->render(left.data(), nullptr, 0, 1);
-    const auto singleFirst = left[0];
-    assert(std::abs(staggeredFirst) < std::abs(singleFirst) * 0.1 + 1.0e-7);
+    engine->render(left.data(), right.data(), 0, length);
+    double zeroDetunePower = 0;
+    for (int i = 1024; i < length; ++i) zeroDetunePower += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)];
+    assert(zeroDetunePower > 1.0);
 
-    settings.voiceMode = 2; settings.unison = 1;
+    // Unison mode is polyphonic up to the configured voice limit.
+    settings.voiceMode = 2; settings.unison = 3; settings.polyphony = 4;
     engine->prepare(48000, settings);
-    engine->noteOn(1, 69, 1, settings);
-    engine->noteOn(1, 72, 1, settings);
-    engine->noteOff(1, 72);
-    engine->noteOff(1, 69);
+    engine->noteOn(1, 60, 1, settings);
+    engine->render(left.data(), right.data(), 0, 512);
+    engine->noteOn(1, 64, 1, settings);
+    engine->render(left.data(), right.data(), 0, 2048);
+    engine->noteOff(1, 60);
+    engine->render(left.data(), right.data(), 0, 4096);
+    double unisonChordPower = 0;
+    for (int i = 1024; i < 4096; ++i) unisonChordPower += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)];
+    assert(unisonChordPower > 0.1);
+    engine->noteOff(1, 64);
     engine->render(left.data(), right.data(), 0, length);
     assert(std::abs(left.back()) < 1.0e-6);
 
+    // Rapid retriggers preserve continuity in ADSR, AD, and AHDSR modes.
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        settings = {};
+        settings.voiceMode = 0;
+        settings.polyphony = 1;
+        settings.envelopeModes[0] = mode;
+        settings.envelopeHold[0] = 0.01f;
+        settings.envelope = { 0.002f, 0.02f, 0.7f, 0.03f };
+        settings.oscillators[0].waveform = 0;
+        settings.oscillators[0].level = 1;
+        settings.oscillators[0].filterBypass = true;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 60, 1, settings);
+        engine->render(left.data(), nullptr, 0, 256);
+        auto previous = left[255];
+        for (int retrigger = 0; retrigger < 8; ++retrigger)
+        {
+            engine->noteOn(1, 61 + retrigger, 1, settings);
+            engine->render(left.data(), nullptr, 0, 128);
+            assert(std::abs(left[0] - previous) < Sample(0.2));
+            previous = left[127];
+            for (int i = 1; i < 128; ++i)
+                assert(std::abs(left[static_cast<size_t>(i)] - left[static_cast<size_t>(i - 1)]) < Sample(0.2));
+        }
+    }
+
+    // Eight rapid notes with a four-voice limit steal voices without abrupt
+    // output steps or resetting active filter state.
+    settings = {};
+    settings.polyphony = 4;
+    settings.voiceMode = 0;
+    settings.envelope = { 0.001f, 0.005f, 1.0f, 0.05f };
+    settings.oscillators[0].waveform = 0;
+    settings.oscillators[0].level = 1;
+    settings.oscillators[0].cutoff = 1200;
+    settings.oscillators[0].resonance = 0.65f;
+    std::array<Sample, 256> stealAudio {};
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 60, 0.7f, settings);
+    engine->render(stealAudio.data(), nullptr, 0, static_cast<int>(stealAudio.size()));
+    auto previousSample = stealAudio.back();
+    Sample stealMaxStep = 0, stealPower = 0;
+    for (int note = 61; note < 68; ++note)
+    {
+        engine->noteOn(1, note, 0.45f + 0.05f * static_cast<float>(note % 4), settings);
+        engine->render(stealAudio.data(), nullptr, 0, static_cast<int>(stealAudio.size()));
+        stealMaxStep = std::max(stealMaxStep, std::abs(stealAudio[0] - previousSample));
+        for (size_t i = 1; i < stealAudio.size(); ++i)
+            stealMaxStep = std::max(stealMaxStep, std::abs(stealAudio[i] - stealAudio[i - 1]));
+        for (const auto sample : stealAudio)
+        {
+            assert(std::isfinite(sample));
+            stealPower += sample * sample;
+        }
+        previousSample = stealAudio.back();
+    }
+    assert(stealPower > Sample(1));
+    assert(stealMaxStep < Sample(0.2));
+
+    // A Square LFO routed to oscillator level is smoothed across its steps.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[0].waveform = 0;
+    settings.oscillators[0].level = 0.5f;
+    settings.oscillators[0].filterBypass = true;
+    settings.lfos[0].shape = 3;
+    settings.lfos[0].rate = 10.0f;
+    settings.routes[0] = { 1, 1, 1.0f };
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 60, 1, settings);
+    std::array<Sample, 24000> squareOutput {};
+    engine->render(squareOutput.data(), nullptr, 0, static_cast<int>(squareOutput.size()));
+    Sample maxStep = 0, squarePower = 0;
+    for (size_t i = 1; i < squareOutput.size(); ++i)
+    {
+        maxStep = std::max(maxStep, std::abs(squareOutput[i] - squareOutput[i - 1]));
+        squarePower += squareOutput[i] * squareOutput[i];
+    }
+    assert(squarePower > Sample(1));
+    assert(maxStep < Sample(0.12));
+
+    // Square-LFO pitch modulation uses a short ramp and remains click-free.
+    settings.routes = {};
+    settings.lfos[0].shape = 3;
+    settings.lfos[0].rate = 5.0f;
+    settings.oscillators[0].level = 1.0f;
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    std::array<Sample, 24000> pitchReference {};
+    engine->render(pitchReference.data(), nullptr, 0, static_cast<int>(pitchReference.size()));
+    settings.routes[0] = { 1, 19, 0.5f };
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 69, 1, settings);
+    std::array<Sample, 24000> pitchOutput {};
+    engine->render(pitchOutput.data(), nullptr, 0, static_cast<int>(pitchOutput.size()));
+    Sample pitchMaxStep = 0, pitchDifference = 0, pitchPower = 0;
+    for (size_t i = 1; i < pitchOutput.size(); ++i)
+    {
+        pitchMaxStep = std::max(pitchMaxStep, std::abs(pitchOutput[i] - pitchOutput[i - 1]));
+        pitchDifference += std::abs(pitchOutput[i] - pitchReference[i]);
+        pitchPower += pitchOutput[i] * pitchOutput[i];
+    }
+    assert(pitchDifference > Sample(10));
+    assert(pitchPower > Sample(1));
+    assert(pitchMaxStep < Sample(0.18));
+
     // Out-of-band pitches must not be silently retuned to the Nyquist limit.
     settings.voiceMode = 0; settings.unison = 1; settings.detune = 0; settings.spread = 0;
+    settings.routes = {}; settings.lfos = {};
     settings.oscillators[0].waveform = 0;
     for (auto& osc : settings.oscillators) { osc.level = 1; osc.octave = 4; }
     engine->prepare(44100, settings);
