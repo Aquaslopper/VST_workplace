@@ -19,6 +19,15 @@ bool finiteValue(double x) noexcept
     return (std::bit_cast<uint64_t>(x) & 0x7ff0000000000000ULL) != 0x7ff0000000000000ULL;
 }
 
+// AGENTS.md section 7 state sanitisation: magnitude guard for DSP state
+// (filter inputs, delay taps pushed back into feedback loops). The negated
+// range test also rejects NaN (both comparisons are false) and +/-Inf, and
+// does not rely on std::isnan/std::isinf, which /fp:fast can optimise away.
+double sanitizeState(double x) noexcept
+{
+    return (x >= -100.0 && x <= 100.0) ? x : 0.0;
+}
+
 double wrap01(double p) noexcept
 {
     p -= std::floor(p);
@@ -39,7 +48,8 @@ double nextBipolar(uint32_t& state) noexcept
     return static_cast<double>(xorshift32(state)) * (2.0 / 4294967296.0) - 1.0;
 }
 
-// Sub-audio LFO shapes (rates are below audio rate, so naive shapes are fine).
+// Sub-audio LFO shapes (rates are <= 20 Hz, so naive shapes are fine, and
+// the explicit phase is also published to the editor as lock-free telemetry).
 double lfoShape(int wave, double phase) noexcept
 {
     switch (wave)
@@ -79,40 +89,9 @@ double softClipShape(double x) noexcept
 } // namespace
 
 // ===========================================================================
-// Envelope
+// Envelopes: juce::ADSR per voice (ampA / ampB / filter env). Sample rate is
+// pushed in prepareToPlay(); parameters are refreshed per block in render().
 // ===========================================================================
-double PluginProcessor::Env::process(double dt, double aSec, double dSec, double sLevel, double rSec) noexcept
-{
-    switch (stage)
-    {
-        case EnvStage::Idle:
-            return 0.0;
-        case EnvStage::Attack:
-        {
-            level += dt / std::max(0.0001, aSec);
-            if (level >= 1.0) { level = 1.0; stage = EnvStage::Decay; }
-            return level;
-        }
-        case EnvStage::Decay:
-        {
-            const double k = 1.0 - std::exp(-4.60517 * dt / std::max(0.001, dSec));
-            level += (sLevel - level) * k;
-            if (std::abs(level - sLevel) < 1.0e-4) { level = sLevel; stage = EnvStage::Sustain; }
-            return level;
-        }
-        case EnvStage::Sustain:
-            level = sLevel;
-            return level;
-        case EnvStage::Release:
-        {
-            const double k = 1.0 - std::exp(-4.60517 * dt / std::max(0.001, rSec));
-            level -= level * k;
-            if (level < 1.0e-5) { level = 0.0; stage = EnvStage::Idle; }
-            return level;
-        }
-    }
-    return 0.0;
-}
 
 // ===========================================================================
 // Schroeder plate (4 damped combs + 2 allpasses, soft-clipped feedback)
@@ -125,6 +104,13 @@ void PluginProcessor::Schroeder::prepare(double sr, double maxSeconds, double ch
     const juce::dsp::ProcessSpec spec { sr, 64, 1 };
     for (auto& d : combs) { d.setMaximumDelayInSamples(maxS); d.prepare(spec); }
     for (auto& d : allpass) { d.setMaximumDelayInSamples(static_cast<int>(0.02 * sr) + 8); d.prepare(spec); }
+    reset();
+}
+
+void PluginProcessor::Schroeder::reset() noexcept
+{
+    for (auto& d : combs) d.reset();
+    for (auto& d : allpass) d.reset();
     lp.fill(0.0);
 }
 
@@ -146,11 +132,15 @@ double PluginProcessor::Schroeder::process(double x) noexcept
     double acc = 0.0;
     for (size_t i = 0; i < static_cast<size_t>(numComb); ++i)
     {
-        const double d = combs[i].popSample(0, combDelaySec[i] * sampleRate);
-        lp[i] += (d - lp[i]) * dampCoef;
+        // Sanitise the delay tap before it re-enters the loop (section 7):
+        // a poisoned tap must never circulate forever.
+        double d = sanitizeState(combs[i].popSample(0, combDelaySec[i] * sampleRate));
+        if (d == 0.0 && !finiteValue(lp[i]))
+            lp[i] = 0.0;
+        lp[i] = sanitizeState(lp[i] + (d - lp[i]) * dampCoef);
         // Soft clipper inside the feedback loop (blow-up protection).
         const double fb = std::tanh(lp[i]) * combGain[i];
-        combs[i].pushSample(0, x * 0.25 + fb);
+        combs[i].pushSample(0, sanitizeState(x * 0.25 + fb));
         acc += d;
     }
     acc *= 0.25;
@@ -274,6 +264,7 @@ PluginProcessor::PluginProcessor()
     {
         auto g = std::make_unique<Group>(gid, gname, "|");
         const Param w   = isB ? ob_wave   : oa_wave;
+        const Param wtb = isB ? ob_wt     : oa_wt;
         const Param mot = isB ? ob_motion : oa_motion;
         const Param sw  = isB ? ob_sweep  : oa_sweep;
         const Param ix  = isB ? ob_index  : oa_index;
@@ -292,6 +283,7 @@ PluginProcessor::PluginProcessor()
         auto attr = [](const char* unit, auto fmt) { return Attr().withLabel(unit).withStringFromValueFunction(fmt); };
 
         addC(*g, w, id("wave").c_str(), "Wave", { "Saw", "Pulse", "Wavetable" }, isB ? 2 : 0);
+        addC(*g, wtb, id("wt").c_str(), "WT Bank", { "Saw", "Square", "Pulse", "Triangle", "Formant", "Harmonic" }, 0);
         addF(*g, mot, id("motion").c_str(), "Motion", { 0.0f, 100.0f, 1.0f }, isB ? 20.0f : 25.0f, attr("%", pctFmt));
         addF(*g, sw, id("sweep").c_str(), "Sweeper", { 0.0f, 100.0f, 1.0f }, isB ? 40.0f : 50.0f, attr("%", pctFmt));
         addF(*g, ix, id("index").c_str(), "Index", { 0.0f, 100.0f, 1.0f }, 15.0f, attr("%", pctFmt));
@@ -368,29 +360,87 @@ PluginProcessor::PluginProcessor()
         addParameterGroup(std::move(g));
     }
 
-    // ---- Wavetable bank (built once, off the audio thread) ----
-    for (int fr = 0; fr < wtFrames; ++fr)
+    // ---- Built-in wavetable banks (generated once, off the audio thread) ----
+    // Six morphing sets of 16 frames; bank 0 (Saw) reproduces the original
+    // PR127 bank exactly (peak-normalising cancels its old norm division).
+    // Frames morph by harmonic count (Saw/Square/Pulse/Triangle), by pulse
+    // width (Pulse), by formant shift (Formant), or by emphasised harmonic
+    // (Harmonic). Every frame is peak-normalised to 0.95.
+    for (int bank = 0; bank < wtBankCount; ++bank)
     {
-        const int harmonics = 1 + fr * 4; // 1 .. 61
-        double norm = 0.0;
-        for (int k = 1; k <= harmonics; ++k)
-            norm += 1.0 / static_cast<double>(k);
-
-        double peak = 1.0e-9;
-        for (int s = 0; s < wtSize; ++s)
+        for (int fr = 0; fr < wtFrames; ++fr)
         {
-            const double t = static_cast<double>(s) / static_cast<double>(wtSize);
-            double acc = 0.0;
-            for (int k = 1; k <= harmonics; ++k)
-                acc += std::sin(kTwoPi * static_cast<double>(k) * t) / static_cast<double>(k);
-            acc /= norm;
-            peak = std::max(peak, std::abs(acc));
-            wavetable[static_cast<size_t>(fr * wtSize + s)] = static_cast<float>(acc);
+            const int harmonics = 1 + fr * 4; // 1 .. 61
+            const double frame01 = static_cast<double>(fr) / static_cast<double>(wtFrames - 1);
+            double peak = 1.0e-9;
+            for (int s = 0; s < wtSize; ++s)
+            {
+                const double ph = static_cast<double>(s) / static_cast<double>(wtSize);
+                double acc = 0.0;
+                for (int k = 1; k <= 61; ++k)
+                {
+                    double amp = 0.0;
+                    bool useCos = false;
+                    switch (bank)
+                    {
+                        case 1: // Square: odd harmonics
+                            if (k <= harmonics && (k % 2) == 1) amp = 1.0 / k;
+                            break;
+                        case 2: // Pulse: Fourier series, width 50% -> 20%
+                        {
+                            if (k <= harmonics)
+                            {
+                                const double pw = 0.5 - 0.3 * frame01;
+                                amp = (2.0 / (k * kPi)) * std::sin(k * kPi * pw);
+                                useCos = true;
+                            }
+                            break;
+                        }
+                        case 3: // Triangle: odd harmonics, alternating 1/k^2
+                            if (k <= harmonics && (k % 2) == 1)
+                            {
+                                const int oddIdx = (k - 1) / 2;
+                                amp = ((oddIdx % 2) == 0 ? 1.0 : -1.0) / (static_cast<double>(k) * k);
+                            }
+                            break;
+                        case 4: // Formant: saw harmonics through shifting formants
+                        {
+                            const double shift = 1.0 + 0.4 * frame01;
+                            const double c1 = 4.0 * shift, c2 = 11.0 * shift, c3 = 19.0 * shift;
+                            auto gauss = [](double x) { return std::exp(-x * x); };
+                            const double env = 0.3 + gauss((k - c1) / 2.0)
+                                                     + 0.7 * gauss((k - c2) / 3.5)
+                                                     + 0.5 * gauss((k - c3) / 5.0);
+                            amp = env / k;
+                            break;
+                        }
+                        case 5: // Harmonic: sine emphasising harmonic fr+1
+                        {
+                            const double d = static_cast<double>(k - (fr + 1));
+                            amp = std::exp(-0.5 * d * d);
+                            break;
+                        }
+                        default: // Saw (bank 0): all harmonics, as before
+                            if (k <= harmonics) amp = 1.0 / k;
+                            break;
+                    }
+                    if (amp != 0.0)
+                        acc += amp * (useCos ? std::cos(kTwoPi * k * ph) : std::sin(kTwoPi * k * ph));
+                }
+                peak = std::max(peak, std::abs(acc));
+                wavetableBanks[static_cast<size_t>(bank)][static_cast<size_t>(fr * wtSize + s)] = static_cast<float>(acc);
+            }
+            const float gain = static_cast<float>(0.95 / peak);
+            for (int s = 0; s < wtSize; ++s)
+                wavetableBanks[static_cast<size_t>(bank)][static_cast<size_t>(fr * wtSize + s)] *= gain;
         }
-        const float gain = static_cast<float>(0.95 / peak);
-        for (int s = 0; s < wtSize; ++s)
-            wavetable[static_cast<size_t>(fr * wtSize + s)] *= gain;
     }
+
+    // Shaper curve via juce::dsp::WaveShaper. The function reads the
+    // per-sample mirrors (shapeDrive/shapeCurve/shapeDrive01), which
+    // render() updates before each processSample() call. Set once here,
+    // off the audio thread; processSample() itself never allocates.
+    shaper.functionToUse = [this](double x) { return shapeSample(x); };
 
     jassert(p[paramCount - 1] != nullptr);
 }
@@ -431,15 +481,39 @@ void PluginProcessor::prepareToPlay(double sr, int samplesPerBlock)
     mainReverbL.prepare(sr, 0.12, 1.0);
     mainReverbR.prepare(sr, 0.12, 1.013);
 
-    smoothVolume.prepare(sr, 0.02);
-    smoothDrive.prepare(sr, 0.02);
-    smoothTone.prepare(sr, 0.02);
-    smoothVolume.target = juce::Decibels::decibelsToGain(f(m_volume));
-    smoothVolume.current = smoothVolume.target;
-    smoothDrive.target = 1.0 + std::pow(f(m_driveamt) * 0.01, 2.0) * 4.0;
-    smoothDrive.current = smoothDrive.target;
-    smoothTone.target = 1.0;
-    smoothTone.current = 1.0;
+    // Shaper tone tilt filters + envelopes (sample rate first, then params).
+    for (auto* filt : { &toneFilterL, &toneFilterR })
+    {
+        filt->prepare(spec);
+        filt->setType(juce::dsp::StateVariableTPTFilterType::lowpass);
+        filt->setResonance(kButterworthQ);
+        filt->reset();
+    }
+    shaper.prepare(spec);
+
+    for (auto& v : voiceList)
+    {
+        v.ampA.setSampleRate(sr);
+        v.ampB.setSampleRate(sr);
+        v.fenv.setSampleRate(sr);
+        v.ampA.setParameters({ static_cast<float>(f(oa_atk) * 0.001),
+                               static_cast<float>(f(oa_dec) * 0.001),
+                               static_cast<float>(f(oa_sus) * 0.01),
+                               static_cast<float>(f(oa_rel) * 0.001) });
+        v.ampB.setParameters({ static_cast<float>(f(ob_atk) * 0.001),
+                               static_cast<float>(f(ob_dec) * 0.001),
+                               static_cast<float>(f(ob_sus) * 0.01),
+                               static_cast<float>(f(ob_rel) * 0.001) });
+        v.fenv.setParameters({ static_cast<float>(f(fe_atk) * 0.001),
+                               static_cast<float>(f(fe_dec) * 0.001),
+                               static_cast<float>(f(fe_sus) * 0.01),
+                               static_cast<float>(f(fe_rel) * 0.001) });
+    }
+
+    smoothVolume.reset(sr, 0.02);
+    smoothDrive.reset(sr, 0.02);
+    smoothVolume.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(f(m_volume)));
+    smoothDrive.setCurrentAndTargetValue(1.0 + std::pow(f(m_driveamt) * 0.01, 2.0) * 4.0);
 
     reset();
 }
@@ -455,6 +529,20 @@ void PluginProcessor::reset()
         v.hardReset();
     for (auto& filt : filters)
         filt.reset();
+    toneFilterL.reset();
+    toneFilterR.reset();
+    // Delay-line history must not survive a reset / sample-rate change:
+    // stale (or poisoned) taps would otherwise ring into the next take.
+    fxChorusL.reset();
+    fxChorusR.reset();
+    fxDelayL.reset();
+    fxDelayR.reset();
+    fxReverbL.reset();
+    fxReverbR.reset();
+    mainReverbL.reset();
+    mainReverbR.reset();
+    smoothVolume.reset(sampleRate, 0.02);
+    smoothDrive.reset(sampleRate, 0.02);
     modA.reset();
     modC.reset();
     noteAge = 0;
@@ -464,7 +552,6 @@ void PluginProcessor::reset()
     pitchBendSemis = 0.0;
     midiModWheel = 0.0;
     envFollower = 0.0;
-    shLpL = shLpR = 0.0;
     shaperSeed = 0x2B992DDFu;
     shaperLevel.store(0.0f, std::memory_order_relaxed);
     activeVoices.store(0, std::memory_order_relaxed);
@@ -703,6 +790,16 @@ void PluginProcessor::updateVoiceAllocation() noexcept
 // ===========================================================================
 // Oscillator helpers
 // ===========================================================================
+// Deliberately not juce::dsp::Oscillator for the audio oscillators: JUCE
+// ships no Wavetable class, and Oscillator is a single fixed waveform (its
+// lookup table freezes one frame), so it cannot express this synth's
+// per-oscillator saw<->tri morph, variable pulse width, phase-distortion
+// index, or wavetable frame morph — and a lookup table alone would not
+// band-limit saw/pulse anyway (docs/juce-dsp-catalog.md). PolyBLEP saw/pulse
+// are the band-limited forms of those waveforms. Wavetable mode is a real
+// sampling function over a built-in bank (wavetableBanks, selected by
+// oa_wt/ob_wt): phase lookup with linear interpolation across samples and
+// across morph frames.
 double PluginProcessor::polyBlep(double t, double dt) noexcept
 {
     if (dt <= 0.0 || dt >= 0.5)
@@ -726,7 +823,7 @@ double PluginProcessor::lfoValue(const Lfo& lfo, int wave) const noexcept
 }
 
 double PluginProcessor::oscSample(int mode, double& phase, double freq, double sampleDt,
-                                 double pos, double pdIndex) const noexcept
+                                 double pos, double pdIndex, const float* wavetableBank) const noexcept
 {
     phase += freq * sampleDt;
     phase -= std::floor(phase);
@@ -766,14 +863,40 @@ double PluginProcessor::oscSample(int mode, double& phase, double freq, double s
             const int i1 = (i0 + 1) & (wtSize - 1);
             const auto read = [&](int frame, int a, int b)
             {
-                const double s0 = wavetable[static_cast<size_t>(frame * wtSize + a)];
-                const double s1 = wavetable[static_cast<size_t>(frame * wtSize + b)];
+                const double s0 = wavetableBank[static_cast<size_t>(frame * wtSize + a)];
+                const double s1 = wavetableBank[static_cast<size_t>(frame * wtSize + b)];
                 return s0 + (s1 - s0) * f;
             };
             const double a = read(f0, i0, i1);
             const double b = read(f1, i0, i1);
             return a + (b - a) * frac;
         }
+    }
+}
+
+// ===========================================================================
+// Shaper (explicit, user-selected curve — not a hidden limiter)
+// ===========================================================================
+// Invoked via juce::dsp::WaveShaper with shapeDrive/shapeCurve/shapeDrive01
+// already updated for this sample. Curves: 0 Sine fold, 1 Saturate (tanh),
+// 2 Clip (hard), 3 Wrap, 4 Noise blend. Selection/drive/mix are user
+// controls (sh_curve / sh_drive / sh_mix), so bounding here is the effect
+// itself; the dry path (sh_mix = 0) is untouched and full DAW headroom is
+// preserved up to the mandatory [-2, 2] safety guard at the output.
+double PluginProcessor::shapeSample(double x) noexcept
+{
+    const double y = x * shapeDrive;
+    switch (shapeCurve)
+    {
+        case 1: return std::tanh(y);
+        case 2: return juce::jlimit(-1.0, 1.0, y);
+        case 3: return 2.0 * std::abs(2.0 * (0.5 * (y + 1.0) - std::floor(0.5 * (y + 1.0) + 0.5))) - 1.0;
+        case 4: // noise blend scaled by drive
+        {
+            const double d = juce::jlimit(0.0, 1.0, shapeDrive01);
+            return juce::jlimit(-1.0, 1.0, x * (1.0 - 0.6 * d) + nextBipolar(shaperSeed) * 0.6 * d);
+        }
+        default: return std::sin(y);
     }
 }
 
@@ -894,8 +1017,8 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
     // Master
     const bool masterDriveOn = b(m_drive) && !b(m_bypass);
     const double masterDriveTarget = 1.0 + std::pow(f(m_driveamt) * 0.01, 2.0) * 4.0;
-    smoothDrive.target = masterDriveTarget;
-    smoothVolume.target = b(m_bypass) ? 1.0 : juce::Decibels::decibelsToGain(f(m_volume));
+    smoothDrive.setTargetValue(masterDriveTarget);
+    smoothVolume.setTargetValue(b(m_bypass) ? 1.0 : juce::Decibels::decibelsToGain(f(m_volume)));
     const bool softClipOn = b(m_softclip) && !b(m_bypass);
     const bool muted = b(m_mute);
 
@@ -907,6 +1030,44 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
         fxReverbL.setParams(fxFb, 0.3 + (fxTimeMs / 2000.0) * 7.7, 0.4);
         fxReverbR.setParams(fxFb, 0.3 + (fxTimeMs / 2000.0) * 7.7, 0.4);
     }
+
+    // Shaper tone cutoff for this block: map the old one-pole coefficient
+    // (0.05 .. 1.0) to the equivalent lowpass frequency, clamped below
+    // Nyquist per section 7. Set once per block, not per sample.
+    {
+        const double toneFreq = toneCoef >= 0.999
+            ? nyquistGuard
+            : juce::jlimit(20.0, nyquistGuard, toneCoef / (kTwoPi * (1.0 - toneCoef)) * sampleRate);
+        toneFilterL.setCutoffFrequency(toneFreq);
+        toneFilterR.setCutoffFrequency(toneFreq);
+    }
+
+    // Refresh every active voice's ADSR parameters for this block (plain
+    // struct assignment + rate maths in JUCE; no allocation or locking).
+    // Per-voice velocity->attack scaling (atkScale) is folded in here, and
+    // held notes keep tracking sustain/release automation block by block.
+    for (auto& v : voiceList)
+    {
+        if (! v.active)
+            continue;
+        v.ampA.setParameters({ static_cast<float>(atkA * v.atkScale),
+                               static_cast<float>(decA),
+                               static_cast<float>(susA),
+                               static_cast<float>(relA) });
+        v.ampB.setParameters({ static_cast<float>(atkB * v.atkScale),
+                               static_cast<float>(decB),
+                               static_cast<float>(susB),
+                               static_cast<float>(relB) });
+        v.fenv.setParameters({ static_cast<float>(feAtk),
+                               static_cast<float>(feDec),
+                               static_cast<float>(feSus),
+                               static_cast<float>(feRel) });
+    }
+
+    // Wavetable bank selection for this block (choice params are guaranteed
+    // in range; the clamp is belt-and-braces for the table index).
+    const float* wtBankA = wavetableBanks[static_cast<size_t>(juce::jlimit(0, wtBankCount - 1, c(oa_wt)))].data();
+    const float* wtBankB = wavetableBanks[static_cast<size_t>(juce::jlimit(0, wtBankCount - 1, c(ob_wt)))].data();
 
     // ---- Sample loop -------------------------------------------------------
     double meterPeak = 0.0;
@@ -940,10 +1101,10 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
                 v.freq = v.targetFreq;
             const double baseFreq = v.freq;
 
-            // Envelopes
-            const double envA = v.ampA.process(dt, atkA * v.atkScale, decA, susA, relA);
-            const double envB = v.ampB.process(dt, atkB * v.atkScale, decB, susB, relB);
-            const double envF = v.fenv.process(dt, feAtk, feDec, feSus, feRel);
+            // Envelopes (juce::ADSR; parameters refreshed above, once per block)
+            const double envA = v.ampA.getNextSample();
+            const double envB = v.ampB.getNextSample();
+            const double envF = v.fenv.getNextSample();
 
             // Sweep LFOs (per oscillator, per voice)
             v.sweepA = wrap01(v.sweepA + motAHz * dt);
@@ -959,12 +1120,12 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
             const double freqA = juce::jlimit(4.0, nyquistGuard, baseFreq * std::exp2(semisA * (1.0 / 12.0)));
             const double freqB = juce::jlimit(4.0, nyquistGuard, baseFreq * std::exp2(semisB * (1.0 / 12.0)));
 
-            const double sA = oscSample(waveA, v.phaseA, freqA, dt, posA, pdA);
-            const double sB = oscSample(waveB, v.phaseB, freqB, dt, posB, pdB);
+            const double sA = oscSample(waveA, v.phaseA, freqA, dt, posA, pdA, wtBankA);
+            const double sB = oscSample(waveB, v.phaseB, freqB, dt, posB, pdB, wtBankB);
 
             double velGain = 1.0 - velAmt * (1.0 - v.velocity);
             double oscMix = (sA * envA * volA + sB * envB * volB) * tremolo * velGain;
-            if (!finiteValue(oscMix)) oscMix = 0.0;
+            oscMix = sanitizeState(oscMix);
 
             // Filter: sub-block cutoff update, per-sample state.
             if (updateCutoff)
@@ -978,8 +1139,15 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
                 filters[vi].setCutoffFrequency(static_cast<double>(v.smCutoff));
             }
 
-            const double filtered = filters[vi].processSample(0, oscMix);
-            const double s = finiteValue(filtered) ? filtered : 0.0;
+            double filtered = filters[vi].processSample(0, oscMix);
+            if (! finiteValue(filtered))
+            {
+                // Never leave a poisoned SVF state in place: reset it so the
+                // voice recovers instead of staying silent forever (section 7).
+                filters[vi].reset();
+                filtered = 0.0;
+            }
+            const double s = filtered;
             sumL += s * v.panL;
             sumR += s * v.panR;
 
@@ -997,34 +1165,27 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
         if (shKbdOn) driveG *= kbdTrack;
         driveG = juce::jlimit(1.0, 40.0, driveG);
 
-        auto shape = [&](double x)
+        // Explicit shaper effect via juce::dsp::WaveShaper (see shapeSample).
+        shapeDrive = driveG;
+        shapeCurve = shCurve;
+        shapeDrive01 = shDrive01;
+        double wetL = sanitizeState(shaper.processSample(sumL));
+        double wetR = sanitizeState(shaper.processSample(sumR));
+
+        // Shaper tone: SVF lowpass (cutoff set per block above) blended
+        // with the wet signal; tone = 0 darkens, tone = 1 leaves it bright.
+        auto applyTone = [](juce::dsp::StateVariableTPTFilter<double>& filt, double wet, double blend)
         {
-            const double y = x * driveG;
-            double out = 0.0;
-            switch (shCurve)
+            double lp = filt.processSample(0, wet);
+            if (! finiteValue(lp))
             {
-                case 1: out = std::tanh(y); break;
-                case 2: out = juce::jlimit(-1.0, 1.0, y); break;
-                case 3: out = 2.0 * std::abs(2.0 * (0.5 * (y + 1.0) - std::floor(0.5 * (y + 1.0) + 0.5))) - 1.0; break;
-                case 4: // noise blend scaled by drive
-                {
-                    const double d = juce::jlimit(0.0, 1.0, shDrive01);
-                    out = juce::jlimit(-1.0, 1.0, x * (1.0 - 0.6 * d) + nextBipolar(shaperSeed) * 0.6 * d);
-                    break;
-                }
-                default: out = std::sin(y); break;
+                filt.reset();
+                lp = 0.0;
             }
-            return out;
+            return lp + (wet - lp) * blend;
         };
-
-        double wetL = shape(sumL);
-        double wetR = shape(sumR);
-
-        // Shaper tone (one-pole tilt).
-        shLpL += (wetL - shLpL) * toneCoef;
-        shLpR += (wetR - shLpR) * toneCoef;
-        wetL = shLpL + (wetL - shLpL) * shTone;
-        wetR = shLpR + (wetR - shLpR) * shTone;
+        wetL = applyTone(toneFilterL, wetL, shTone);
+        wetR = applyTone(toneFilterR, wetR, shTone);
 
         double outL = sumL + (wetL - sumL) * shMix;
         double outR = sumR + (wetR - sumR) * shMix;
@@ -1046,10 +1207,11 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
                                                base + std::sin(kTwoPi * fxPhase) * depth);
                 const double dR = juce::jlimit(2.0, static_cast<double>(fxChorusR.getMaximumDelayInSamples()) - 2.0,
                                                base + std::sin(kTwoPi * fxPhase + 1.5707963267948966) * depth);
-                const double rL = fxChorusL.popSample(0, dL);
-                const double rR = fxChorusR.popSample(0, dR);
-                fxChorusL.pushSample(0, outL + std::tanh(rL) * chorusFb);
-                fxChorusR.pushSample(0, outR + std::tanh(rR) * chorusFb);
+                const double rL = sanitizeState(fxChorusL.popSample(0, dL));
+                const double rR = sanitizeState(fxChorusR.popSample(0, dR));
+                // Soft-clipped regeneration inside the feedback loop (section 7).
+                fxChorusL.pushSample(0, sanitizeState(outL + std::tanh(rL) * chorusFb));
+                fxChorusR.pushSample(0, sanitizeState(outR + std::tanh(rR) * chorusFb));
                 wetFxL = rL;
                 wetFxR = rR;
             }
@@ -1058,10 +1220,11 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
                 // Stereo delay with soft-clipped feedback.
                 const double dS = juce::jlimit(2.0, static_cast<double>(fxDelayL.getMaximumDelayInSamples()) - 2.0,
                                                delaySec * sampleRate);
-                const double rL = fxDelayL.popSample(0, dS);
-                const double rR = fxDelayR.popSample(0, dS);
-                fxDelayL.pushSample(0, outL + std::tanh(rL) * delayFb);
-                fxDelayR.pushSample(0, outR + std::tanh(rR) * delayFb);
+                const double rL = sanitizeState(fxDelayL.popSample(0, dS));
+                const double rR = sanitizeState(fxDelayR.popSample(0, dS));
+                // Soft-clipped feedback (section 7 feedback-loop protection).
+                fxDelayL.pushSample(0, sanitizeState(outL + std::tanh(rL) * delayFb));
+                fxDelayR.pushSample(0, sanitizeState(outR + std::tanh(rR) * delayFb));
                 wetFxL = rL;
                 wetFxR = rR;
             }
@@ -1090,30 +1253,28 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
         outR += rvR * 0.16;
 
         // ---- Master --------------------------------------------------------
+        // Smoothed values advance exactly once per sample here (not per
+        // channel), including while bypassed, so ramps stay aligned.
+        // Master drive (m_drive/m_driveamt) and soft clip (m_softclip) are
+        // explicit user controls — when enabled they ARE the requested
+        // effect. Neither is applied hidden: with both off this path is a
+        // plain gain, preserving full floating-point DAW headroom.
+        const double smoothedDrive = smoothDrive.getNextValue();
+        const double smoothedVolume = smoothVolume.getNextValue();
         if (!b(m_bypass))
         {
-            if (masterDriveOn)
+            if (masterDriveOn && smoothedDrive > 1.001)
             {
-                const double g = smoothDrive.next();
-                if (g > 1.001)
-                {
-                    outL = std::tanh(outL * g);
-                    outR = std::tanh(outR * g);
-                }
+                outL = std::tanh(outL * smoothedDrive);
+                outR = std::tanh(outR * smoothedDrive);
             }
             if (softClipOn)
             {
                 outL = softClipShape(outL);
                 outR = softClipShape(outR);
             }
-            const double vol = smoothVolume.next();
-            outL *= vol;
-            outR *= vol;
-        }
-        else
-        {
-            smoothDrive.next();
-            smoothVolume.next();
+            outL *= smoothedVolume;
+            outR *= smoothedVolume;
         }
 
         if (muted)
@@ -1122,11 +1283,15 @@ void PluginProcessor::render(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer
             outR = 0.0;
         }
 
-        // Mandatory final per-sample safety clamp (±6 dBFS).
-        outL = juce::jlimit(-2.0, 2.0, outL);
-        outR = juce::jlimit(-2.0, 2.0, outR);
+        // Mandatory final per-sample safety clamp at [-2, 2] (+6 dBFS),
+        // AGENTS.md section 7. This is the ONLY unconditional output bound,
+        // and at +/-2.0 it preserves DAW headroom instead of brickwalling
+        // at 0 dBFS like a hidden tanh limiter would. Non-finite samples
+        // become silence rather than reaching the master bus.
         if (!finiteValue(outL)) outL = 0.0;
         if (!finiteValue(outR)) outR = 0.0;
+        outL = juce::jlimit(-2.0, 2.0, outL);
+        outR = juce::jlimit(-2.0, 2.0, outR);
 
         if (buffer.getNumChannels() == 1)
         {
@@ -1174,6 +1339,8 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
 void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    if (data == nullptr || sizeInBytes <= 0)
+        return;
     const auto xml = getXmlFromBinary(data, sizeInBytes);
     if (xml == nullptr || !xml->hasTagName("skadi"))
         return;

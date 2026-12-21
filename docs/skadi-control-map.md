@@ -79,7 +79,8 @@ its "filter" knob is the base filter cutoff).
 | Label | Type | Param ID (A / B) | Range / default | Effect | Verified |
 |---|---|---|---|---|---|
 | title ▲▼ stepper | stepper | `oa_wave` / `ob_wave` | Saw / Pulse / Wavetable, def Saw / Wavetable | wave mode (duplicate of the radio row, kept in sync) | [V] |
-| saw · pulse · wavetable | LED radio row | `oa_wave` / `ob_wave` | same param | selects PolyBLEP saw, PolyBLEP pulse, or additive wavetable bank | [V] |
+| saw · pulse · wavetable | LED radio row | `oa_wave` / `ob_wave` | same param | selects PolyBLEP saw, PolyBLEP pulse, or wavetable bank playback | [V] |
+| WT bank stepper (right of wave stepper) | stepper | `oa_wt` / `ob_wt` | Saw / Square / Pulse / Triangle / Formant / Harmonic, def Saw | built-in wavetable set used in Wavetable mode (16 morph frames each; JUCE has no Wavetable class or loader, so banks are generated, not loaded) | [T][V] |
 | motion | knob | `oa_motion` / `ob_motion` | 0…100 %, def 25 / 20 | sweep-LFO **rate** (0 = frozen, 100 % ≈ 8 Hz) | [T] |
 | Sweeper: | horizontal slider | `oa_sweep` / `ob_sweep` | 0…100 %, def 50 | base sweep position: wavetable brightness frame / pulse width / saw↔tri morph | [T] |
 | index (left) | knob | `oa_index` / `ob_index` | 0…100 %, def 15 | phase-distortion shape index (adds sidebands to the osc) | [T] |
@@ -159,3 +160,39 @@ its "filter" knob is the base filter cutoff).
 5. Both oscillators get identical control sets (the reference renders OSC A and
    OSC B rows inconsistently).
 6. MOD A/C are global LFOs; `env` retriggers them on any note-on.
+
+## DSP modernisation notes (JUCE primitives & AGENTS §7 audit)
+
+The engine uses native `juce::dsp` throughout — per-voice
+`StateVariableTPTFilter` (fixed Butterworth Q = 0.7071, cutoff clamped to
+`[20 Hz, 0.45·sr]`), `DelayLine` for chorus (Lagrange3rd taps), delay and the
+Schroeder combs/allpasses, `juce::ADSR` ×3 per voice (parameters refreshed
+per block, velocity→attack folded in), `juce::SmoothedValue` for master
+drive/volume, `juce::dsp::WaveShaper` for the SHAPER curve, and an SVF
+lowpass for the shaper tone tilt. Saw/pulse stay PolyBLEP; wavetable mode
+plays one of six generated 16-frame banks (Saw/Square/Pulse/Triangle/
+Formant/Harmonic, selected per oscillator by `oa_wt`/`ob_wt`, default Saw =
+the original bank): `dsp::Oscillator`'s single fixed waveform cannot express
+the morph / pulse-width / phase-distortion / wavetable-frame controls, and a
+lookup table alone is not band-limiting. JUCE ships no `Wavetable` class, so
+there is deliberately no user-file wavetable loading.
+
+Limiter audit (AGENTS.md §7 — no hidden output limiting):
+
+| Site | Kind | Verdict |
+|---|---|---|
+| SHAPER curves (`sh_curve`: Sine/Saturate/Clip/Wrap/Noise) | user-selected effect | explicit — keep |
+| Master drive `tanh` (`m_drive`, `m_driveamt`) | user control, default on | explicit — keep |
+| Master soft clip (`m_softclip`) | user control, default off | explicit — keep |
+| Comb / chorus / delay feedback `tanh` | inside feedback loops | §7-required protection — keep |
+| Final output clamp `[-2.0, +2.0]` | safety guard only | §7-mandatory — keep (not ±1.0) |
+| All other `jlimit`/`clamp` | control ranges (cutoff, freq, pan, …) | not signal limiters |
+
+State variables (filter inputs, delay taps, comb states, shaper output) are
+magnitude-sanitised (`-100..100`, NaN/Inf-safe under `/fp:fast`), a non-finite
+SVF state resets its filter instead of dying silently, and `reset()` clears
+every delay line, filter and envelope. All pre-existing parameter IDs,
+ranges, defaults and the flat `skadi` XML state format are unchanged, so
+saved projects load exactly as before (the two new `oa_wt`/`ob_wt` IDs simply
+default to the original Saw bank in older projects). `SkadiEditor`'s custom
+layout is preserved, plus one bank stepper beside each wave stepper.

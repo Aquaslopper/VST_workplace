@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 
 class PluginProcessor final : public juce::AudioProcessor
 {
@@ -51,6 +52,12 @@ public:
 
 private:
     // Fast indexable parameter table. IDs are stable for host automation.
+    // Deliberately NOT AudioProcessorValueTreeState: plain parameter groups
+    // keep the existing flat "skadi" XML state format bit-compatible with
+    // saved projects, and keep this plugin eligible for the partial headless
+    // harness (AGENTS.md section 5 forbids pulling APVTS into it). The cached
+    // AudioParameterFloat/Choice/Bool pointers below are the raw-parameter
+    // access path: their get()/getIndex() are lock-free atomic loads.
     enum Param
     {
         // Voice / global
@@ -75,26 +82,19 @@ private:
         m_drive, m_driveamt, m_volume, m_mute, m_softclip, m_bypass,
         // Reverb
         rv_size, rv_decay, rv_damp,
+        // Wavetable bank select (new IDs; all pre-existing IDs unchanged)
+        oa_wt, ob_wt,
         paramCount
     };
 
     static constexpr int maxVoices = 16;
     static constexpr int wtFrames = 16;
     static constexpr int wtSize = 1024;
+    static constexpr int wtBankCount = 6; // Saw, Square, Pulse, Triangle, Formant, Harmonic
 
-    enum class EnvStage { Idle, Attack, Decay, Sustain, Release };
-
-    struct Env
-    {
-        EnvStage stage = EnvStage::Idle;
-        double level = 0.0;
-
-        void reset() noexcept { stage = EnvStage::Idle; level = 0.0; }
-        void noteOn() noexcept { stage = EnvStage::Attack; }
-        void noteOff() noexcept { if (stage != EnvStage::Idle) stage = EnvStage::Release; }
-        bool isActive() const noexcept { return stage != EnvStage::Idle; }
-        double process(double dt, double aSec, double dSec, double sLevel, double rSec) noexcept;
-    };
+    // Envelopes are juce::ADSR (see Voice below): sample rate is pushed from
+    // prepareToPlay() and parameters are refreshed per block in render(), so
+    // held notes still track automation. No hand-rolled envelope state.
 
     struct Voice
     {
@@ -109,7 +109,7 @@ private:
         double smCutoff = 1500.0;
         double panL = 0.7071067811865476, panR = 0.7071067811865476;
         uint32_t noiseSeed = 0x9E3779B9u;
-        Env ampA, ampB, fenv;
+        juce::ADSR ampA, ampB, fenv;
 
         void hardReset() noexcept
         {
@@ -147,20 +147,9 @@ private:
         double channelScale = 1.0;
 
         void prepare(double sampleRate, double maxSeconds, double channelScale);
+        void reset() noexcept;
         void setParams(double size01, double decaySeconds, double damp01) noexcept;
         double process(double x) noexcept;
-    };
-
-    // One-pole smoother for audible parameter changes.
-    struct Smooth
-    {
-        double current = 0.0, target = 0.0, coef = 0.001;
-        void prepare(double sampleRate, double seconds) noexcept
-        {
-            coef = 1.0 - std::exp(-1.0 / std::max(1.0, seconds * sampleRate));
-            current = target;
-        }
-        double next() noexcept { current += (target - current) * coef; return current; }
     };
 
     template <typename Sample> void render(juce::AudioBuffer<Sample>&, juce::MidiBuffer&);
@@ -172,7 +161,10 @@ private:
     double lfoValue(const Lfo& lfo, int wave) const noexcept;
     static double polyBlep(double t, double dt) noexcept;
     double oscSample(int mode, double& phase, double freq, double sampleDt,
-                     double pos, double pdIndex) const noexcept;
+                     double pos, double pdIndex, const float* wavetableBank) const noexcept;
+    // Shaper curve, invoked through shaper (juce::dsp::WaveShaper) with the
+    // per-sample mirrors shapeDrive/shapeCurve/shapeDrive01 already updated.
+    double shapeSample(double x) noexcept;
 
     std::array<juce::RangedAudioParameter*, paramCount> p {};
     std::array<juce::AudioParameterFloat*, paramCount> flt {};
@@ -203,19 +195,30 @@ private:
     double fxPhase = 0.0;
     double chorusLfoPhase = 0.0;
 
-    // Wavetable bank (built once at construction, off the audio thread).
-    std::array<float, wtFrames * wtSize> wavetable {};
+    // Built-in wavetable banks (generated at construction, off the audio
+    // thread): [bank type][frame][sample]. JUCE ships no Wavetable class and
+    // dsp::Oscillator is a single fixed waveform, so there is no user-file
+    // loading; instead each oscillator selects one of these morphing sets.
+    std::array<std::array<float, wtFrames * wtSize>, wtBankCount> wavetableBanks {};
 
     // FX / reverb delay storage
-    juce::dsp::DelayLine<double> fxChorusL, fxChorusR;
+    // Modulated chorus taps use Lagrange3rd interpolation (compile-time
+    // DelayLine template argument); fixed delay / comb taps stay Linear.
+    juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd> fxChorusL, fxChorusR;
     juce::dsp::DelayLine<double> fxDelayL, fxDelayR;
     Schroeder fxReverbL, fxReverbR;    // used when fx_mode = Reverb
     Schroeder mainReverbL, mainReverbR; // always-on REVERB module
-    double shLpL = 0.0, shLpR = 0.0;   // shaper tone one-pole states
+    // Shaper tone tilt (StateVariableTPTFilter lowpass, blended with dry).
+    juce::dsp::StateVariableTPTFilter<double> toneFilterL, toneFilterR;
+    // Shaper curve (explicit user-selected effect, juce::dsp::WaveShaper).
+    juce::dsp::WaveShaper<double, std::function<double(double)>> shaper;
+    double shapeDrive = 1.0, shapeDrive01 = 0.0;
+    int shapeCurve = 0;
     uint32_t shaperSeed = 0x2B992DDFu;
 
-    // Smoothed controls
-    Smooth smoothVolume, smoothDrive, smoothTone;
+    // Smoothed controls (advanced once per sample in render()).
+    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smoothVolume { 1.0 };
+    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smoothDrive { 1.0 };
 
     // Lock-free UI transport & telemetry
     std::atomic<float> uiPitch { 0.0f }, uiMod { 0.0f };

@@ -983,6 +983,7 @@ void SkadiEditor::layoutAll()
 
     // ---- OSC A ----------------------------------------------------------
     placeStepper("oa_wave", { 606, 466, 36, 32 });
+    placeStepper("oa_wt",   { 650, 466, 36, 32 }); // wavetable bank select
     placeKnob   ("oa_motion", "motion", { 452, 506, 76, 74 });
     placeRadio  ("oa_wave", { "saw", "pulse", "wavetable" }, { 452, 588, 250, 20 }, false);
     placeKnob   ("oa_index",    "index", { 452, 616, 76, 74 });
@@ -1007,6 +1008,7 @@ void SkadiEditor::layoutAll()
 
     // ---- OSC B ----------------------------------------------------------
     placeStepper("ob_wave", { 606, 794, 36, 32 });
+    placeStepper("ob_wt",   { 650, 794, 36, 32 }); // wavetable bank select
     placeKnob   ("ob_motion", "motion", { 452, 834, 76, 74 });
     placeRadio  ("ob_wave", { "saw", "pulse", "wavetable" }, { 452, 916, 250, 20 }, false);
     placeKnob   ("ob_index",    "index", { 452, 944, 76, 74 });

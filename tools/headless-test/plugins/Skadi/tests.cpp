@@ -315,7 +315,7 @@ void testMetadataAndIds()
     if (! h.proc.hasEditor()) fail("hasEditor() != true");
     if (! h.proc.supportsDoublePrecisionProcessing()) fail("double precision not supported");
     if (h.proc.getTailLengthSeconds() < 1.0) fail("tail length too short");
-    if ((int) h.params.size() != 82) fail("expected 82 params, got " + std::to_string(h.params.size()));
+    if ((int) h.params.size() != 84) fail("expected 84 params, got " + std::to_string(h.params.size()));
 
     const char* required[] = {
         "polyphony", "portamento", "voices", "velocity", "atk", "gshift", "gmod",
@@ -331,7 +331,7 @@ void testMetadataAndIds()
         "sh_env", "sh_kbd", "sh_amt", "sh_drive", "sh_mix", "sh_curve", "sh_tone", "semi",
         "fx_mode", "fx_mix", "fx_time", "fx_feedback", "fx_pan", "fx_width",
         "m_drive", "m_driveamt", "m_volume", "m_mute", "m_softclip", "m_bypass",
-        "rv_size", "rv_decay", "rv_damp"
+        "rv_size", "rv_decay", "rv_damp", "oa_wt", "ob_wt"
     };
     for (const char* id : required)
         if (h.byId.find(id) == h.byId.end())
