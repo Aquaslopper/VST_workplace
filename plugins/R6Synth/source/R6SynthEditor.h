@@ -16,6 +16,8 @@ class RacingLookAndFeel final : public juce::LookAndFeel_V4
 public:
     explicit RacingLookAndFeel(HardwareLookAndFeel& hardwareToUse);
     juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+    void drawButtonText(juce::Graphics&, juce::TextButton&, bool shouldDrawButtonAsHighlighted,
+                        bool shouldDrawButtonAsDown) override;
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour& backgroundColour,
                               bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
     void drawComboBox(juce::Graphics&, int width, int height, bool isButtonDown,
@@ -133,6 +135,7 @@ private:
     std::array<std::array<Control, 5>, 4> envelopeControls;
     std::array<std::array<Control, 2>, r6::lfoCount> lfoControls;
     std::array<juce::Label, r6::lfoCount> lfoTitleLabels;
+    std::array<juce::Label, r6::lfoCount> lfoShapeLabels;
     std::array<juce::ComboBox, r6::lfoCount> lfoShapes;
     std::array<juce::TextButton, r6::lfoCount> lfoSyncs;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::lfoCount> lfoShapeAttachments;
