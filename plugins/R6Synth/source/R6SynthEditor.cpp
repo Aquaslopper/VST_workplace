@@ -660,7 +660,9 @@ juce::Label* RacingLookAndFeel::createSliderTextBox(juce::Slider& slider)
     const auto fontSize = juce::jlimit(9.5f, 12.0f, static_cast<float>(slider.getTextBoxHeight()) * 0.9f);
     label->setFont(slider.getProperties().contains("r6amount")
                        ? hardware.makeBoldFont(12.5f) // amount reads as a printed value, like the reference
-                       : hardware.makeMediumFont(fontSize));
+                       : slider.getProperties().contains("r6pitchbox")
+                           ? hardware.makeBoldFont(12.0f) // pitch readouts print bold, like the artwork
+                           : hardware.makeMediumFont(fontSize));
     return label;
 }
 
@@ -1080,7 +1082,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     // Only the pitch stack (Octave/Semitone/Fine) keeps a borderless value
     // readout under its knob, like the reference's numeric pitch displays.
     // Every other knob is box-free (value shown in the drag popup).
-    static constexpr int textWidths[] = { 38, 46, 44, 0, 0, 0, 0, 0, 0 };
+    static constexpr int textWidths[] = { 34, 34, 34, 0, 0, 0, 0, 0, 0 }; // pitch boxes are 34 px in the artwork
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
         for (int n = 0; n < 9; ++n)
@@ -1626,9 +1628,9 @@ void R6SynthEditor::resized()
         waveforms[static_cast<size_t>(i)].setBounds(108, y + 25, 120, 20);
         waveformGlyphs[static_cast<size_t>(i)]->setBounds(112, y + 29, 26, 13);
         // Pitch stack: label over a small dial with its value box below.
-        placeControl(oscillatorControls[static_cast<size_t>(i)][0], { 240, y + 5, 44, 40 });
-        placeControl(oscillatorControls[static_cast<size_t>(i)][1], { 287, y + 5, 44, 40 });
-        placeControl(oscillatorControls[static_cast<size_t>(i)][2], { 334, y + 5, 44, 40 });
+        placeControl(oscillatorControls[static_cast<size_t>(i)][0], { 240, y, 44, 41 });
+        placeControl(oscillatorControls[static_cast<size_t>(i)][1], { 287, y, 44, 41 });
+        placeControl(oscillatorControls[static_cast<size_t>(i)][2], { 334, y, 44, 41 });
         // Level (centre x 409) and Pan (centre x 464), knob centres at
         // panel +19 (measured in the artwork: rim centre y 159 on row 1).
         // Labels sit at +36 so the glyphs clear the panel's bottom line.
