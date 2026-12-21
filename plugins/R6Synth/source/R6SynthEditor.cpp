@@ -12,13 +12,15 @@ constexpr int width = 1170;
 constexpr int height = 659;
 constexpr int bannerHeight = 88;
 constexpr int rowTop = 126;
-constexpr int rowHeight = 51;
-constexpr int rowPanelHeight = 47;
+constexpr int rowHeight = 50;
+constexpr int rowPanelHeight = 46;
 constexpr int mixerX = 954;
 constexpr int mixerWidth = 208;
-constexpr int masterStripTop = 434;
-constexpr int bottomY = 482;
-constexpr int bottomHeight = 152;
+constexpr int masterStripTop = 426;
+constexpr int bottomY = 430;
+constexpr int bottomHeight = 204;
+constexpr int globalY = 486;
+constexpr int globalHeight = 148;
 constexpr int footerY = 638;
 
 const juce::Colour goldBright { 0xffffb400 };
@@ -162,7 +164,7 @@ void drawCheckers(juce::Graphics& g, juce::Rectangle<float> area)
 void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::String& text,
                 const juce::Font& font, bool checkersAtBottom)
 {
-    const auto slant = juce::jmin(14.0f, bounds.getWidth() * 0.16f);
+    const auto slant = juce::jmin(18.0f, bounds.getWidth() * 0.16f);
     juce::Path ribbon;
     ribbon.startNewSubPath(bounds.getX(), bounds.getY());
     ribbon.lineTo(bounds.getRight(), bounds.getY());
@@ -171,9 +173,13 @@ void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::St
     ribbon.closeSubPath();
 
     auto gradient = juce::ColourGradient(crimsonTop, bounds.getTopLeft(),
-                                         checkersAtBottom ? juce::Colour(0xffff7d1a) : crimsonBottom,
+                                         checkersAtBottom ? juce::Colour(0xffffc94d) : crimsonBottom,
                                          bounds.getBottomLeft(), false);
-    if (checkersAtBottom) gradient.addColour(0.55, juce::Colour(0xffd60f35));
+    if (checkersAtBottom)
+    {
+        gradient.addColour(0.55, juce::Colour(0xffd60f35));
+        gradient.addColour(0.80, juce::Colour(0xffff7d1a));
+    }
     g.setGradientFill(gradient);
     g.fillPath(ribbon);
     g.setColour(juce::Colours::white.withAlpha(0.38f));
@@ -183,7 +189,7 @@ void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::St
                    bounds.withTrimmedRight(slant * 0.6f).reduced(4.0f, 0.0f),
                    font, juce::Colours::white, juce::Justification::centred);
     if (checkersAtBottom)
-        drawCheckers(g, { bounds.getX() + 3.0f, bounds.getBottom() - 11.0f, 28.0f, 10.0f });
+        drawCheckers(g, { bounds.getX() + 4.0f, bounds.getBottom() - 13.0f, 42.0f, 12.0f });
 }
 
 void drawMeterColumn(juce::Graphics& g, juce::Rectangle<float> bounds, float level)
@@ -423,16 +429,27 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
     const auto angle = startAngle + position * (endAngle - startAngle);
     const auto arcRadius = outerRadius * 0.90f;
     const auto arcWidth = juce::jlimit(1.6f, outerRadius * 0.24f, 4.5f);
-    const auto toJuceAngle = [](float sliderAngle) { return static_cast<double>(sliderAngle) - juce::MathConstants<double>::halfPi; };
+
+    // Polyline arc (slider angle: 0 = top, clockwise positive), built from
+    // line segments so the stroke ends stay clean.
+    const auto arcPath = [&centre, arcRadius](float a0, float a1)
+    {
+        juce::Path path;
+        const auto steps = juce::jmax(2, juce::roundToInt(std::abs(a1 - a0) / 0.06f));
+        for (int i = 0; i <= steps; ++i)
+        {
+            const auto a = a0 + (a1 - a0) * (static_cast<float>(i) / static_cast<float>(steps));
+            const auto px = centre.x + arcRadius * std::sin(a);
+            const auto py = centre.y - arcRadius * std::cos(a);
+            if (i == 0) path.startNewSubPath(px, py); else path.lineTo(px, py);
+        }
+        return path;
+    };
 
     // Unfilled track groove.
-    {
-        juce::Path track;
-        track.addArc(centre.x - arcRadius, centre.y - arcRadius, arcRadius * 2.0f, arcRadius * 2.0f,
-                     toJuceAngle(startAngle), toJuceAngle(endAngle));
-        g.setColour(juce::Colour(0xff0a1526).withAlpha(0.85f));
-        g.strokePath(track, juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
+    g.setColour(juce::Colour(0xff0a1526).withAlpha(0.85f));
+    g.strokePath(arcPath(startAngle, endAngle),
+                 juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     // Blazing amber value arc (from centre for bipolar controls such as Pan).
     const bool bipolar = slider.getProperties().contains("r6bipolar");
@@ -441,25 +458,13 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
     const auto to = bipolar ? juce::jmax(arcStart, angle) : angle;
     if (std::abs(to - from) > 0.001f)
     {
-        juce::Path arc;
-        arc.addArc(centre.x - arcRadius, centre.y - arcRadius, arcRadius * 2.0f, arcRadius * 2.0f,
-                   toJuceAngle(from), toJuceAngle(to));
-        g.setColour(juce::Colour(0xffff8f00).withAlpha(0.30f));
-        g.strokePath(arc, juce::PathStrokeType(arcWidth * 2.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const auto arc = arcPath(from, to);
+        g.setColour(juce::Colour(0xffff8f00).withAlpha(0.22f));
+        g.strokePath(arc, juce::PathStrokeType(arcWidth * 1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour(goldBright);
         g.strokePath(arc, juce::PathStrokeType(arcWidth, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour(goldPale);
         g.strokePath(arc, juce::PathStrokeType(arcWidth * 0.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    }
-
-    // Silver endpoint ticks.
-    for (float tickAngle : { startAngle, endAngle })
-    {
-        const auto sinA = std::sin(tickAngle);
-        const auto cosA = -std::cos(tickAngle);
-        g.setColour(juce::Colour(0xffc7d2e4).withAlpha(0.8f));
-        g.drawLine(centre.x + (arcRadius - arcWidth * 0.9f) * sinA, centre.y + (arcRadius - arcWidth * 0.9f) * cosA,
-                   centre.x + (arcRadius + arcWidth * 0.9f) * sinA, centre.y + (arcRadius + arcWidth * 0.9f) * cosA, 1.2f);
     }
 
     const auto bodyRadius = outerRadius * 0.80f;
@@ -504,13 +509,13 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
     // Pointer line and centre cap.
     const auto sinP = std::sin(angle);
     const auto cosP = -std::cos(angle);
-    const auto pointerWidth = juce::jmax(1.3f, outerRadius * 0.07f);
+    const auto pointerWidth = juce::jmax(1.5f, outerRadius * 0.085f);
     g.setColour(juce::Colours::black.withAlpha(0.55f));
     g.drawLine(centre.x + faceRadius * 0.18f * sinP, centre.y + faceRadius * 0.18f * cosP + 0.8f,
-               centre.x + faceRadius * 0.78f * sinP, centre.y + faceRadius * 0.78f * cosP + 0.8f, pointerWidth + 0.5f);
+               centre.x + faceRadius * 0.62f * sinP, centre.y + faceRadius * 0.62f * cosP + 0.8f, pointerWidth + 0.5f);
     g.setColour(juce::Colour(0xfffff3d6));
     g.drawLine(centre.x + faceRadius * 0.18f * sinP, centre.y + faceRadius * 0.18f * cosP,
-               centre.x + faceRadius * 0.78f * sinP, centre.y + faceRadius * 0.78f * cosP, pointerWidth);
+               centre.x + faceRadius * 0.62f * sinP, centre.y + faceRadius * 0.62f * cosP, pointerWidth);
     g.setColour(juce::Colour(0xff9aa7ba));
     g.fillEllipse(centre.x - faceRadius * 0.12f, centre.y - faceRadius * 0.12f, faceRadius * 0.24f, faceRadius * 0.24f);
 }
@@ -986,7 +991,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     addAndMakeVisible(nextRoutePage);
     styleLabel(routePageLabel, "");
 
-    addControl(master, "master", "", nullptr, 0, true, false);
+    addControl(master, "master", "Level", nullptr, 0, true, false);
     master.slider.setNumDecimalPlacesToDisplay(1);
     master.slider.setTextValueSuffix(" dB");
     addControl(glideControl, "glide", "Glide", nullptr, 34, true);
@@ -1051,18 +1056,15 @@ void R6SynthEditor::styleLabel(juce::Label& label, const juce::String& text, juc
 void R6SynthEditor::addControl(Control& control, const juce::String& id, const juce::String& label, juce::Component* parent,
                                int textBoxWidth, bool labelAbove, bool showTextBox)
 {
-    juce::ignoreUnused(labelAbove);
+    juce::ignoreUnused(labelAbove, textBoxWidth, showTextBox);
     styleLabel(control.label, label, parent);
     control.label.setFont(hardwareLookAndFeel.makeMediumFont(10.0f));
     auto& owner = parent != nullptr ? *parent : static_cast<juce::Component&>(*this);
     control.slider.setSliderStyle(juce::Slider::RotaryVerticalDrag);
-    if (showTextBox)
-        control.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, textBoxWidth, 11);
-    else
-    {
-        control.slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-        control.slider.setPopupDisplayEnabled(true, true, this);
-    }
+    // No value box under the knob (concept shows knob + label only); the
+    // unit-formatted value appears in the drag popup instead.
+    control.slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    control.slider.setPopupDisplayEnabled(true, true, this);
     owner.addAndMakeVisible(control.slider);
     control.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.parameters, id, control.slider);
 }
@@ -1140,22 +1142,22 @@ void R6SynthEditor::paint(juce::Graphics& g)
     {
         const auto y = static_cast<float>(rowTop + i * rowHeight);
         drawRacingPanel(g, { 8.0f, y, 488.0f, static_cast<float>(rowPanelHeight) });
-        drawRibbon(g, { 10.0f, y + 2.0f, 84.0f, static_cast<float>(rowPanelHeight - 4) },
-                   "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(15.0f), true);
+        drawRibbon(g, { 10.0f, y + 2.0f, 118.0f, static_cast<float>(rowPanelHeight - 4) },
+                   "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(22.0f), true);
         drawRacingPanel(g, { 504.0f, y, 442.0f, static_cast<float>(rowPanelHeight) }, true);
-        drawRibbon(g, { 506.0f, y + 2.0f, 140.0f, 15.0f },
+        drawRibbon(g, { 506.0f, y + 2.0f, 148.0f, 15.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
-                   hardwareLookAndFeel.makeBoldFont(11.0f), false);
+                   hardwareLookAndFeel.makeBoldFont(12.0f), false);
     }
 
     drawRacingPanel(g, { static_cast<float>(mixerX), static_cast<float>(rowTop), static_cast<float>(mixerWidth),
-                         static_cast<float>(masterStripTop + 44 - rowTop) });
-    drawRibbon(g, { static_cast<float>(mixerX + 2), static_cast<float>(rowTop + 2), 104.0f, 17.0f },
-               "MIXER", hardwareLookAndFeel.makeBoldFont(12.0f), false);
-    g.setFont(hardwareLookAndFeel.makeMediumFont(11.0f));
+                         static_cast<float>(globalY - rowTop) });
+    drawRibbon(g, { static_cast<float>(mixerX + 2), static_cast<float>(rowTop + 2), 100.0f, 17.0f },
+               "MIXER", hardwareLookAndFeel.makeBoldFont(13.0f), false);
+    g.setFont(hardwareLookAndFeel.makeBoldFont(12.0f));
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
-        const auto y = rowTop + i * rowHeight;
+        const auto y = rowTop + i * rowHeight + (i == 0 ? 8 : 0);
         g.setColour(juce::Colour(0xffe8eef8));
         g.drawText("OSC " + juce::String(i + 1), mixerX + 10, y + 14, 52, 18, juce::Justification::centredLeft);
         g.setColour(juce::Colours::white.withAlpha(0.14f));
@@ -1167,21 +1169,18 @@ void R6SynthEditor::paint(juce::Graphics& g)
     g.setColour(juce::Colour(0xff7fd4ff).withAlpha(0.45f));
     g.drawHorizontalLine(static_cast<float>(masterStripTop), static_cast<float>(mixerX + 8),
                          static_cast<float>(mixerX + mixerWidth - 8));
-    drawSkewedText(g, "MASTER", { static_cast<float>(mixerX + 8), static_cast<float>(masterStripTop + 8), 64.0f, 14.0f },
-                   hardwareLookAndFeel.makeBoldFont(13.0f), juce::Colours::white, juce::Justification::centredLeft);
-    g.setColour(juce::Colour(0xff9db4d4));
-    g.setFont(hardwareLookAndFeel.makeMediumFont(8.5f));
-    g.drawText("Level", mixerX + 8, masterStripTop + 24, 64, 10, juce::Justification::centredLeft);
-    drawMeterColumn(g, { 1100.0f, static_cast<float>(masterStripTop + 6), 17.0f, 32.0f }, displayedPeakLeft);
-    drawMeterColumn(g, { 1121.0f, static_cast<float>(masterStripTop + 6), 17.0f, 32.0f }, displayedPeakRight);
+    drawSkewedText(g, "MASTER", { static_cast<float>(mixerX + 10), static_cast<float>(masterStripTop + 10), 96.0f, 18.0f },
+                   hardwareLookAndFeel.makeBoldFont(15.0f), juce::Colours::white, juce::Justification::centredLeft);
+    drawMeterColumn(g, { 1104.0f, static_cast<float>(masterStripTop + 6), 20.0f, 48.0f }, displayedPeakLeft);
+    drawMeterColumn(g, { 1128.0f, static_cast<float>(masterStripTop + 6), 20.0f, 48.0f }, displayedPeakRight);
 
     // Bottom command centre panels (Mod Matrix is always visible).
     drawRacingPanel(g, { 8.0f, static_cast<float>(bottomY), 362.0f, static_cast<float>(bottomHeight) });
     drawRibbon(g, { 10.0f, static_cast<float>(bottomY + 2), 132.0f, 19.0f },
                "MOD MATRIX", hardwareLookAndFeel.makeBoldFont(12.0f), false);
     drawRacingPanel(g, { 378.0f, static_cast<float>(bottomY), 452.0f, static_cast<float>(bottomHeight) });
-    drawRacingPanel(g, { 838.0f, static_cast<float>(bottomY), 324.0f, static_cast<float>(bottomHeight) });
-    drawRibbon(g, { 840.0f, static_cast<float>(bottomY + 2), 96.0f, 19.0f },
+    drawRacingPanel(g, { 838.0f, static_cast<float>(globalY), 324.0f, static_cast<float>(globalHeight) });
+    drawRibbon(g, { 840.0f, static_cast<float>(globalY + 2), 96.0f, 19.0f },
                "GLOBAL", hardwareLookAndFeel.makeBoldFont(12.0f), false);
 
     drawFooter(g, hardwareLookAndFeel);
@@ -1206,31 +1205,32 @@ void R6SynthEditor::resized()
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
         const int y = rowTop + i * rowHeight;
-        waveformLabels[static_cast<size_t>(i)].setBounds(100, y + 3, 108, 10);
-        waveforms[static_cast<size_t>(i)].setBounds(98, y + 15, 112, 20);
-        waveformGlyphs[static_cast<size_t>(i)]->setBounds(102, y + 18, 24, 14);
-        placeControl(oscillatorControls[static_cast<size_t>(i)][0], { 216, y + 2, 38, 45 });
-        placeControl(oscillatorControls[static_cast<size_t>(i)][1], { 260, y + 2, 42, 45 });
-        placeControl(oscillatorControls[static_cast<size_t>(i)][2], { 308, y + 2, 46, 45 });
-        placeControl(oscillatorControls[static_cast<size_t>(i)][3], { 362, y + 2, 54, 45 }, false);
-        placeControl(oscillatorControls[static_cast<size_t>(i)][4], { 424, y + 2, 54, 45 }, false);
+        const int mixerY = y + (i == 0 ? 8 : 0);
+        waveformLabels[static_cast<size_t>(i)].setBounds(136, y + 4, 114, 10);
+        waveforms[static_cast<size_t>(i)].setBounds(134, y + 16, 114, 20);
+        waveformGlyphs[static_cast<size_t>(i)]->setBounds(138, y + 19, 24, 14);
+        placeControl(oscillatorControls[static_cast<size_t>(i)][0], { 254, y + 2, 36, 42 });
+        placeControl(oscillatorControls[static_cast<size_t>(i)][1], { 294, y + 2, 40, 42 });
+        placeControl(oscillatorControls[static_cast<size_t>(i)][2], { 338, y + 2, 44, 42 });
+        placeControl(oscillatorControls[static_cast<size_t>(i)][3], { 386, y + 2, 52, 42 }, false);
+        placeControl(oscillatorControls[static_cast<size_t>(i)][4], { 444, y + 2, 50, 42 }, false);
         filterModes[static_cast<size_t>(i)].setBounds(510, y + 19, 124, 20);
         filterGlyphs[static_cast<size_t>(i)]->setBounds(514, y + 22, 24, 14);
         for (int n = 0; n < 4; ++n)
             placeControl(oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 5)],
-                         { 644 + n * 72, y + 2, 62, 45 }, false);
-        placeControl(mixerControls[static_cast<size_t>(i)], { 1026, y + 9, 44, 28 });
-        soloButtons[static_cast<size_t>(i)].setBounds(1076, y + 12, 24, 22);
-        muteButtons[static_cast<size_t>(i)].setBounds(1104, y + 12, 24, 22);
+                         { 644 + n * 72, y + 2, 62, 42 }, false);
+        placeControl(mixerControls[static_cast<size_t>(i)], { 1026, mixerY + 7, 44, 32 });
+        soloButtons[static_cast<size_t>(i)].setBounds(1076, mixerY + 12, 24, 22);
+        muteButtons[static_cast<size_t>(i)].setBounds(1104, mixerY + 12, 24, 22);
     }
-    placeControl(master, { 1030, masterStripTop + 3, 44, 36 });
+    placeControl(master, { 1020, masterStripTop + 4, 54, 52 }, false);
 
     // Mod Matrix header pager + add button, clear of the ribbon.
     previousRoutePage.setBounds(252, bottomY + 3, 20, 17);
     routePageLabel.setBounds(274, bottomY + 3, 48, 17);
     nextRoutePage.setBounds(324, bottomY + 3, 20, 17);
     addRoute.setBounds(346, bottomY + 3, 20, 17);
-    matrixPage.setBounds(16, bottomY + 28, 346, 118);
+    matrixPage.setBounds(16, bottomY + 28, 346, 164);
     routeSourceLabel.setBounds(0, 0, 88, 12);
     routeAmountLabel.setBounds(94, 0, 84, 12);
     routeDestinationLabel.setBounds(184, 0, 124, 12);
@@ -1238,10 +1238,10 @@ void R6SynthEditor::resized()
     sectionTabs[0].setBounds(386, bottomY + 3, 118, 19);
     sectionTabs[1].setBounds(508, bottomY + 3, 64, 19);
     sectionTabs[2].setBounds(576, bottomY + 3, 72, 19);
-    envelopePage.setBounds(384, bottomY + 26, 440, 122);
-    lfoPage.setBounds(384, bottomY + 26, 440, 122);
-    macroPage.setBounds(384, bottomY + 26, 440, 122);
-    envelopeGraph.setBounds(2, 28, 168, 90);
+    envelopePage.setBounds(384, bottomY + 26, 440, 168);
+    lfoPage.setBounds(384, bottomY + 26, 440, 168);
+    macroPage.setBounds(384, bottomY + 26, 440, 168);
+    envelopeGraph.setBounds(2, 28, 196, 132);
     for (int e = 0; e < 4; ++e)
     {
         envelopeTabs[static_cast<size_t>(e)].setBounds(2 + e * 50, 2, 46, 18);
@@ -1252,33 +1252,33 @@ void R6SynthEditor::resized()
 
     for (int l = 0; l < r6::lfoCount; ++l)
     {
-        const int y = 8 + l * 58;
-        lfoTitleLabels[static_cast<size_t>(l)].setBounds(2, y + 16, 44, 14);
-        placeControl(lfoControls[static_cast<size_t>(l)][0], { 52, y, 64, 54 });
-        placeControl(lfoControls[static_cast<size_t>(l)][1], { 122, y, 64, 54 });
-        lfoShapes[static_cast<size_t>(l)].setBounds(196, y + 16, 116, 22);
-        lfoGlyphs[static_cast<size_t>(l)]->setBounds(200, y + 20, 24, 14);
-        lfoSyncs[static_cast<size_t>(l)].setBounds(322, y + 16, 66, 22);
+        const int y = 14 + l * 80;
+        lfoTitleLabels[static_cast<size_t>(l)].setBounds(2, y + 20, 44, 14);
+        placeControl(lfoControls[static_cast<size_t>(l)][0], { 52, y, 64, 68 });
+        placeControl(lfoControls[static_cast<size_t>(l)][1], { 122, y, 64, 68 });
+        lfoShapes[static_cast<size_t>(l)].setBounds(196, y + 20, 116, 22);
+        lfoGlyphs[static_cast<size_t>(l)]->setBounds(200, y + 24, 24, 14);
+        lfoSyncs[static_cast<size_t>(l)].setBounds(322, y + 20, 66, 22);
     }
     for (int i = 0; i < r6::macroCount; ++i)
-        placeControl(macroControls[static_cast<size_t>(i)], { 44 + i * 92, 8, 76, 104 }, false);
+        placeControl(macroControls[static_cast<size_t>(i)], { 40 + i * 96, 30, 80, 132 }, false);
 
-    polyphonyLabel.setBounds(848, bottomY + 26, 54, 10);
-    polyphony.setBounds(846, bottomY + 38, 58, 20);
-    voiceModeLabel.setBounds(910, bottomY + 26, 70, 10);
-    voiceMode.setBounds(910, bottomY + 38, 74, 20);
-    bendLabel.setBounds(990, bottomY + 26, 64, 10);
-    bendBox.setBounds(990, bottomY + 38, 68, 20);
-    transposeLabel.setBounds(1060, bottomY + 26, 50, 10);
-    transposeBox.setBounds(1060, bottomY + 38, 52, 20);
-    placeControl(glideControl, { 1112, bottomY + 24, 40, 40 });
+    polyphonyLabel.setBounds(848, globalY + 18, 54, 10);
+    polyphony.setBounds(846, globalY + 30, 58, 20);
+    voiceModeLabel.setBounds(910, globalY + 18, 70, 10);
+    voiceMode.setBounds(910, globalY + 30, 74, 20);
+    bendLabel.setBounds(990, globalY + 18, 64, 10);
+    bendBox.setBounds(990, globalY + 30, 68, 20);
+    transposeLabel.setBounds(1060, globalY + 18, 50, 10);
+    transposeBox.setBounds(1060, globalY + 30, 52, 20);
+    placeControl(glideControl, { 1112, globalY + 16, 42, 52 });
 
-    glideModeLabel.setBounds(848, bottomY + 84, 104, 10);
-    glideMode.setBounds(848, bottomY + 96, 108, 20);
-    unisonLabel.setBounds(962, bottomY + 84, 56, 10);
-    unisonBox.setBounds(962, bottomY + 96, 60, 20);
-    placeControl(detuneControl, { 1028, bottomY + 84, 52, 52 });
-    placeControl(spreadControl, { 1086, bottomY + 84, 52, 52 });
+    glideModeLabel.setBounds(848, globalY + 66, 104, 10);
+    glideMode.setBounds(848, globalY + 78, 108, 20);
+    unisonLabel.setBounds(962, globalY + 66, 56, 10);
+    unisonBox.setBounds(962, globalY + 78, 60, 20);
+    placeControl(detuneControl, { 1028, globalY + 64, 54, 68 });
+    placeControl(spreadControl, { 1088, globalY + 64, 54, 68 });
 
     refreshRoutes();
 }
@@ -1351,10 +1351,10 @@ void R6SynthEditor::layoutEnvelopeControls()
     const bool showSustain = mode != 1;
     static constexpr int order[] = { 0, 1, 2, 3, 4 }; // Attack, Hold, Decay, Sustain, Release
     const int count = (showHold ? 1 : 0) + (showSustain ? 1 : 0) + 3;
-    const int cellWidth = count >= 5 ? 48 : count == 4 ? 56 : 64;
-    const int gap = count >= 5 ? 5 : 12;
+    const int cellWidth = count >= 5 ? 42 : count == 4 ? 50 : 64;
+    const int gap = count >= 5 ? 4 : count == 4 ? 10 : 12;
     const int totalWidth = count * cellWidth + (count - 1) * gap;
-    int x = 176 + (260 - totalWidth) / 2;
+    int x = 206 + (230 - totalWidth) / 2;
     for (int index : order)
     {
         auto& control = envelopeControls[static_cast<size_t>(selectedEnvelope)][static_cast<size_t>(index)];
@@ -1364,7 +1364,7 @@ void R6SynthEditor::layoutEnvelopeControls()
             control.slider.setVisible(false);
             continue;
         }
-        placeControl(control, { x, 28, cellWidth, 92 }, false);
+        placeControl(control, { x, 30, cellWidth, 128 }, false);
         control.label.setVisible(true);
         control.slider.setVisible(true);
         x += cellWidth + gap;
@@ -1390,12 +1390,12 @@ void R6SynthEditor::refreshRoutes()
     for (int i = 0; i < r6::routeCount; ++i)
     {
         const auto visible = i >= routePageOffset && i < routePageOffset + 4 && i < lastRouteCount;
-        const int y = 16 + (i - routePageOffset) * 24;
-        routeSources[static_cast<size_t>(i)].setBounds(0, y, 88, 20);
-        routeAmounts[static_cast<size_t>(i)].slider.setBounds(94, y, 84, 20);
+        const int y = 18 + (i - routePageOffset) * 36;
+        routeSources[static_cast<size_t>(i)].setBounds(0, y, 88, 24);
+        routeAmounts[static_cast<size_t>(i)].slider.setBounds(94, y, 84, 24);
         routeAmounts[static_cast<size_t>(i)].label.setVisible(false);
-        routeDestinations[static_cast<size_t>(i)].setBounds(184, y, 124, 20);
-        routeRemove[static_cast<size_t>(i)].setBounds(312, y, 18, 20);
+        routeDestinations[static_cast<size_t>(i)].setBounds(184, y, 124, 24);
+        routeRemove[static_cast<size_t>(i)].setBounds(312, y, 18, 24);
         routeSources[static_cast<size_t>(i)].setVisible(visible);
         routeDestinations[static_cast<size_t>(i)].setVisible(visible);
         routeAmounts[static_cast<size_t>(i)].slider.setVisible(visible);
