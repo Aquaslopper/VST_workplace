@@ -5,6 +5,28 @@
 #include <array>
 #include <memory>
 
+// Parameter controls reserve popup clicks for the host's parameter menu.
+template <typename Base>
+class R6ParameterControl : public Base
+{
+public:
+    using Base::Base;
+    std::function<void()> onParameterPopup;
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        popupClick = e.mods.isPopupMenu() && static_cast<bool>(onParameterPopup);
+        if (popupClick) { onParameterPopup(); return; }
+        Base::mouseDown(e);
+    }
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (!popupClick) Base::mouseUp(e);
+        popupClick = false;
+    }
+private:
+    bool popupClick = false;
+};
+
 // Racing-styled LookAndFeel for the R6 editor: amber value arcs on glossy
 // black knobs, beveled gradient buttons (active = blazing red), recessed
 // navy combo boxes with solid arrowheads and dark LCD slider readouts.
@@ -62,7 +84,7 @@ private:
     struct Control
     {
         juce::Label label;
-        juce::Slider slider;
+        R6ParameterControl<juce::Slider> slider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
     // labelAbove: name over the knob (osc/filter strips). labelAbove=false: name
@@ -70,6 +92,11 @@ private:
     void addControl(Control&, const juce::String& parameterId, const juce::String& label, juce::Component* parent = nullptr,
                     int textBoxWidth = 52, bool labelAbove = true, bool showTextBox = true);
     static void placeControl(Control&, juce::Rectangle<int> area, bool labelAbove = true);
+    template <typename T> void bindPopup(R6ParameterControl<T>& control, const juce::String& id)
+    {
+        control.onParameterPopup = [this, &control, id] { showParameterMenu(id, control); };
+    }
+    void showParameterMenu(const juce::String&, juce::Component&);
     void styleLabel(juce::Label&, const juce::String& text, juce::Component* parent = nullptr);
     void updateEnvelopeSelection();
     void layoutEnvelopeControls();
@@ -117,9 +144,6 @@ private:
 
     std::array<std::array<Control, 9>, r6::oscillatorCount> oscillatorControls;
     std::array<juce::Label, r6::oscillatorCount> waveformLabels;
-    // Micro stepper buttons (up/down) inside each pitch value box
-    // (Octave/Semitone/Fine): borderless hit areas over the painted arrows.
-    std::array<std::array<std::array<juce::TextButton, 2>, 3>, r6::oscillatorCount> pitchStepButtons;
     juce::Component envelopePage, lfoPage, macroPage, matrixPage;
     std::array<juce::TextButton, 3> sectionTabs;
     int selectedSection = 0;
@@ -134,38 +158,38 @@ private:
     int selectedEnvelope = 0;
     int lastEnvelopeMode = -1;
     juce::Label envelopeModeLabel;
-    std::array<juce::ComboBox, 4> envelopeModes;
+    std::array<R6ParameterControl<juce::ComboBox>, 4> envelopeModes;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, 4> envelopeModeAttachments;
     std::array<std::array<Control, 5>, 4> envelopeControls;
     std::array<std::array<Control, 2>, r6::lfoCount> lfoControls;
     std::array<juce::Label, r6::lfoCount> lfoTitleLabels;
     std::array<juce::Label, r6::lfoCount> lfoShapeLabels;
-    std::array<juce::ComboBox, r6::lfoCount> lfoShapes;
-    std::array<juce::TextButton, r6::lfoCount> lfoSyncs;
+    std::array<R6ParameterControl<juce::ComboBox>, r6::lfoCount> lfoShapes;
+    std::array<R6ParameterControl<juce::TextButton>, r6::lfoCount> lfoSyncs;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::lfoCount> lfoShapeAttachments;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, r6::lfoCount> lfoSyncAttachments;
     std::array<Control, r6::macroCount> macroControls;
     std::array<Control, r6::routeCount> routeAmounts;
-    std::array<juce::ComboBox, r6::routeCount> routeSources, routeDestinations;
+    std::array<R6ParameterControl<juce::ComboBox>, r6::routeCount> routeSources, routeDestinations;
     std::array<juce::TextButton, r6::routeCount> routeRemove;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::routeCount> routeSourceAttachments, routeDestinationAttachments;
-    juce::TextButton addRoute { "+" };
+    R6ParameterControl<juce::TextButton> addRoute { "+" };
     juce::TextButton previousRoutePage { "<" }, nextRoutePage { ">" };
     juce::Label routePageLabel, routeSourceLabel, routeAmountLabel, routeDestinationLabel;
     int lastRouteCount = -1;
     int routePageOffset = 0;
     std::array<Control, r6::oscillatorCount> mixerControls;
-    std::array<juce::ComboBox, r6::oscillatorCount> filterModes;
+    std::array<R6ParameterControl<juce::ComboBox>, r6::oscillatorCount> filterModes;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::oscillatorCount> filterModeAttachments;
-    std::array<juce::TextButton, r6::oscillatorCount> muteButtons, soloButtons;
+    std::array<R6ParameterControl<juce::TextButton>, r6::oscillatorCount> muteButtons, soloButtons;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, r6::oscillatorCount> muteAttachments, soloAttachments;
     float displayedPeakLeft = 0.0f, displayedPeakRight = 0.0f;
-    std::array<juce::ComboBox, r6::oscillatorCount> waveforms;
+    std::array<R6ParameterControl<juce::ComboBox>, r6::oscillatorCount> waveforms;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::oscillatorCount> waveformAttachments;
     std::array<std::unique_ptr<GlyphOverlay>, r6::oscillatorCount> waveformGlyphs, filterGlyphs;
     std::array<std::unique_ptr<GlyphOverlay>, r6::lfoCount> lfoGlyphs;
     Control master, glideControl, detuneControl, spreadControl;
-    juce::ComboBox voiceMode, glideMode, polyphony, transposeBox, bendBox, unisonBox;
+    R6ParameterControl<juce::ComboBox> voiceMode, glideMode, polyphony, transposeBox, bendBox, unisonBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> voiceModeAttachment, glideModeAttachment,
         polyphonyAttachment, transposeAttachment, bendAttachment, unisonAttachment;
     juce::Label polyphonyLabel, voiceModeLabel, bendLabel, transposeLabel, glideModeLabel, unisonLabel;

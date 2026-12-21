@@ -18,7 +18,11 @@ timeout 180s g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
 timeout 90s tools/headless-test/build/r6_test
 ```
 
-This does not test the VST3 wrapper, MIDI handling in the processor, APVTS,
+The suite includes an engine-side endpoint safety sweep for each parameter
+setting, in both float and double precision. It checks bounded, finite output,
+not the correctness of every parameter’s audible effect.
+
+This does not test parameter IDs or conversions in the processor, the VST3 wrapper, MIDI handling in the processor, APVTS,
 state restore, graphical editor, or real host behavior.
 
 ## Basic CPU timing

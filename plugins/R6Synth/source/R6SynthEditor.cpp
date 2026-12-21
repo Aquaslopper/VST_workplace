@@ -37,13 +37,10 @@ constexpr int masterStripTop = 389;
 constexpr int bottomY = 476;
 constexpr int bottomHeight = 140;
 constexpr int footerY = 625;
-// Pitch value boxes (Octave/Semitone/Fine), shared by paint(), resized() and
-// the stepper hit areas so the painted arrows always sit inside the boxes.
+// Pitch knob label positions shared by all oscillator rows.
 constexpr int pitchBoxX[3] = { 240, 287, 334 };
 constexpr int pitchBoxWidth = 44;
-constexpr int pitchBoxTopOffset = 25; // below the row panel top
 constexpr int pitchBoxHeight = 20;
-constexpr int pitchDragHeight = 15; // JUCE's TextBoxBelow minimum rotary space
 
 const juce::Colour goldBright { 0xffffb400 };
 const juce::Colour goldPale { 0xffffdf7e };
@@ -950,11 +947,6 @@ void RacingLookAndFeel::drawTextEditorOutline(juce::Graphics& g, int editorWidth
 void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sliderWidth, int sliderHeight,
                                          float position, float startAngle, float endAngle, juce::Slider& slider)
 {
-    // Pitch-stack sliders draw no knob at all: the artwork shows only the
-    // recessed value box (with its micro stepper arrows) for those.
-    if (slider.getProperties().contains("r6pitchknob"))
-        return;
-
     const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
                                                static_cast<float>(sliderWidth), static_cast<float>(sliderHeight));
     const auto centre = bounds.getCentre();
@@ -1358,31 +1350,25 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
 
     static constexpr const char* ids[] = { "octave", "semitone", "fine", "level", "pan", "cutoff", "resonance", "drive", "keytrack" };
     static constexpr const char* names[] = { "Octave", "Semitone", "Fine", "Level", "Pan", "Cutoff", "Resonance", "Drive", "Key Trk" };
-    // Only the pitch stack (Octave/Semitone/Fine) keeps a borderless value
-    // readout under its knob, like the reference's numeric pitch displays.
-    // Every other knob is box-free (value shown in the drag popup).
-    static constexpr int textWidths[] = { 44, 44, 44, 0, 0, 0, 0, 0, 0 }; // pitch boxes are 44 px wide in the artwork
     for (int i = 0; i < r6::oscillatorCount; ++i)
     {
         for (int n = 0; n < 9; ++n)
         {
             auto& control = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n)];
             addControl(control, "osc" + juce::String(i + 1) + "_" + ids[n], names[n], nullptr,
-                       textWidths[n], n < 3, n < 3);
+                       0, n < 3, false);
             auto& slider = control.slider;
             switch (n)
             {
                 case 0: case 1:
                     slider.setNumDecimalPlacesToDisplay(0);
                     slider.getProperties().set("r6bipolar", true);
-                    slider.getProperties().set("r6pitchknob", true); // no knob drawn: box + steppers only
                     break;
                 case 2:
                     slider.setNumDecimalPlacesToDisplay(2);
                     slider.textFromValueFunction = &formatDetune;
                     slider.valueFromTextFunction = &parseDetune;
                     slider.getProperties().set("r6bipolar", true);
-                    slider.getProperties().set("r6pitchknob", true);
                     break;
                 case 3:
                     slider.setNumDecimalPlacesToDisplay(0);
@@ -1410,26 +1396,6 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
             }
             refreshSliderText(slider);
         }
-        // Micro stepper buttons inside the pitch boxes (painted arrows at
-        // the box's right edge; these are their invisible hit areas).
-        for (int n = 0; n < 3; ++n)
-        {
-            const auto id = "osc" + juce::String(i + 1) + "_" + ids[n];
-            for (int arrow = 0; arrow < 2; ++arrow)
-            {
-                auto& button = pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][static_cast<size_t>(arrow)];
-                button.getProperties().set("r6bare", true);
-                button.onClick = [this, i, n, arrow, id]
-                {
-                    auto& slider = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n)].slider;
-                    const auto step = arrow == 0 ? 1.0f : -1.0f; // 1 octave / 1 semitone / 1 cent
-                    setParameter(id, juce::jlimit(static_cast<float>(slider.getMinimum()),
-                                                  static_cast<float>(slider.getMaximum()),
-                                                  static_cast<float>(slider.getValue()) + step));
-                };
-                addAndMakeVisible(button);
-            }
-        }
         styleLabel(waveformLabels[static_cast<size_t>(i)], "Waveform");
         waveformLabels[static_cast<size_t>(i)].setJustificationType(juce::Justification::centredLeft);
 
@@ -1441,6 +1407,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         waveformGlyphs[static_cast<size_t>(i)] = std::make_unique<GlyphOverlay>(GlyphOverlay::Kind::waveform, box);
         addAndMakeVisible(*waveformGlyphs[static_cast<size_t>(i)]);
         const auto prefix = "osc" + juce::String(i + 1) + "_";
+        bindPopup(box, prefix + "waveform");
         waveformAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
             processor.parameters, prefix + "waveform", box);
 
@@ -1451,6 +1418,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         addAndMakeVisible(mode);
         filterGlyphs[static_cast<size_t>(i)] = std::make_unique<GlyphOverlay>(GlyphOverlay::Kind::filterSlope, mode);
         addAndMakeVisible(*filterGlyphs[static_cast<size_t>(i)]);
+        bindPopup(mode, prefix + "filtermode");
         filterModeAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, prefix + "filtermode", mode);
 
         addControl(mixerControls[static_cast<size_t>(i)], prefix + "mixer", "", nullptr, 0, true, false);
@@ -1463,6 +1431,8 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         mute.getProperties().set("r6mute", true);
         mute.setClickingTogglesState(true); solo.setClickingTogglesState(true);
         addAndMakeVisible(mute); addAndMakeVisible(solo);
+        bindPopup(mute, prefix + "mute");
+        bindPopup(solo, prefix + "solo");
         muteAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.parameters, prefix + "mute", mute);
         soloAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.parameters, prefix + "solo", solo);
     }
@@ -1519,6 +1489,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         auto& mode = envelopeModes[static_cast<size_t>(e)];
         mode.addItemList(juce::StringArray { "ADSR", "AD", "AHDSR" }, 1);
         envelopePage.addAndMakeVisible(mode);
+        bindPopup(mode, e == 0 ? "envmode" : prefix + "mode");
         envelopeModeAttachments[static_cast<size_t>(e)] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
             processor.parameters, e == 0 ? "envmode" : prefix + "mode", mode);
     }
@@ -1548,11 +1519,13 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         lfoPage.addAndMakeVisible(shape);
         lfoGlyphs[static_cast<size_t>(l)] = std::make_unique<GlyphOverlay>(GlyphOverlay::Kind::lfoShape, shape);
         lfoPage.addAndMakeVisible(*lfoGlyphs[static_cast<size_t>(l)]);
+        bindPopup(shape, prefix + "shape");
         lfoShapeAttachments[static_cast<size_t>(l)] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, prefix + "shape", shape);
         auto& sync = lfoSyncs[static_cast<size_t>(l)];
         sync.setButtonText("Sync"); sync.setClickingTogglesState(true);
         sync.getProperties().set("r6amber", true);
         lfoPage.addAndMakeVisible(sync);
+        bindPopup(sync, prefix + "sync");
         lfoSyncAttachments[static_cast<size_t>(l)] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.parameters, prefix + "sync", sync);
     }
     for (int i = 0; i < r6::macroCount; ++i)
@@ -1577,6 +1550,8 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         source.addItemList(r6::modulationSources(), 1);
         destination.addItemList(r6::modulationDestinations(), 1);
         matrixPage.addAndMakeVisible(source); matrixPage.addAndMakeVisible(destination);
+        bindPopup(source, prefix + "source");
+        bindPopup(destination, prefix + "destination");
         routeSourceAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, prefix + "source", source);
         routeDestinationAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, prefix + "destination", destination);
         auto& amount = routeAmounts[static_cast<size_t>(i)];
@@ -1596,6 +1571,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         remove.onClick = [this, i] { removeRoute(i); };
         matrixPage.addAndMakeVisible(remove);
     }
+    bindPopup(addRoute, "modrows");
     addRoute.onClick = [this]
     {
         const auto count = static_cast<int>(processor.parameters.getRawParameterValue("modrows")->load());
@@ -1631,12 +1607,15 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     voiceMode.addItemList(juce::StringArray { "Poly", "Mono", "Unison" }, 1);
     glideMode.addItemList(juce::StringArray { "Portamento", "Always" }, 1);
     addAndMakeVisible(voiceMode); addAndMakeVisible(glideMode);
+    bindPopup(voiceMode, "voicemode");
     voiceModeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, "voicemode", voiceMode);
+    bindPopup(glideMode, "glidemode");
     glideModeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, "glidemode", glideMode);
 
     styleLabel(polyphonyLabel, "Polyphony");
     for (int voices = 1; voices <= 16; ++voices) polyphony.addItem(juce::String(voices), voices);
     addAndMakeVisible(polyphony);
+    bindPopup(polyphony, "polyphony");
     polyphonyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, "polyphony", polyphony);
 
     // Discrete Global values are dropdowns (as in the concept), not micro-knobs.
@@ -1650,14 +1629,17 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     transposeBox.getProperties().set("r6nochev", true); // the artwork's Transpose box has no chevron
     transposeBox.setJustificationType(juce::Justification::centred); // its value centres in the box
     addAndMakeVisible(transposeBox);
+    bindPopup(transposeBox, "transpose");
     transposeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, "transpose", transposeBox);
     for (int value = 0; value <= 24; ++value)
         bendBox.addItem(utf8("\xc2\xb1") + juce::String(value), value + 1); // plus-minus sign
     addAndMakeVisible(bendBox);
+    bindPopup(bendBox, "bendrange");
     bendAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, "bendrange", bendBox);
     for (int value = 1; value <= r6::maxUnison; ++value)
         unisonBox.addItem(juce::String(value), value);
     addAndMakeVisible(unisonBox);
+    bindPopup(unisonBox, "unison");
     unisonAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, "unison", unisonBox);
 
     setSection(0);
@@ -1667,6 +1649,30 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
 }
 
 R6SynthEditor::~R6SynthEditor() { setLookAndFeel(nullptr); }
+
+void R6SynthEditor::showParameterMenu(const juce::String& id, juce::Component& target)
+{
+    auto* parameter = processor.parameters.getParameter(id);
+    if (parameter == nullptr) return;
+    juce::PopupMenu menu;
+    if (auto* context = getHostContext())
+        if (auto hostMenu = context->getContextMenuForParameter(parameter))
+            menu = hostMenu->getEquivalentPopupMenu();
+    if (menu.getNumItems() > 0) menu.addSeparator();
+    const juce::Component::SafePointer<R6SynthEditor> safe(this);
+    menu.addItem("Reset to Default", [safe, id]
+    {
+        if (safe != nullptr)
+            if (auto* p = safe->processor.parameters.getParameter(id))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost(p->getDefaultValue());
+                p->endChangeGesture();
+            }
+    });
+    menu.setLookAndFeel(&lookAndFeel);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withMousePosition());
+}
 
 void R6SynthEditor::styleLabel(juce::Label& label, const juce::String& text, juce::Component* parent)
 {
@@ -1709,6 +1715,7 @@ void R6SynthEditor::addControl(Control& control, const juce::String& id, const j
         control.slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         control.slider.setPopupDisplayEnabled(true, true, this);
     }
+    bindPopup(control.slider, id);
     control.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(processor.parameters, id, control.slider);
 }
 
@@ -1889,27 +1896,6 @@ void R6SynthEditor::paint(juce::Graphics& g)
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
                    hardwareLookAndFeel.makeBoldFont(13.5f), 3.0f);
 
-        // Pitch value boxes: recessed dark wells (shadowed top edge, lit
-        // Pitch value boxes: clean recessed dark wells (shadowed top edge, lit
-        // bottom edge), no micro stepper arrows inside. The slider textboxes
-        // sit transparent over these wells.
-        for (int n = 0; n < 3; ++n)
-        {
-            const juce::Rectangle<float> box(static_cast<float>(pitchBoxX[n]),
-                                             y + static_cast<float>(pitchBoxTopOffset),
-                                             static_cast<float>(pitchBoxWidth),
-                                             static_cast<float>(pitchBoxHeight));
-            auto boxGradient = juce::ColourGradient(juce::Colour(0xff060d1c), box.getTopLeft(),
-                                                    juce::Colour(0xff142a47), box.getBottomLeft(), false);
-            g.setGradientFill(boxGradient);
-            g.fillRoundedRectangle(box, 3.0f);
-            g.setColour(juce::Colours::black.withAlpha(0.70f));
-            g.drawHorizontalLine(box.getY() + 1.0f, box.getX() + 3.0f, box.getRight() - 3.0f);
-            g.setColour(juce::Colours::white.withAlpha(0.28f));
-            g.drawHorizontalLine(box.getBottom() - 1.0f, box.getX() + 3.0f, box.getRight() - 3.0f);
-            g.setColour(inkOutline);
-            g.drawRoundedRectangle(box.reduced(0.5f), 3.0f, 1.0f);
-        }
     }
 
     // Mixer: one tall panel aligned with the six rows. Full-width crimson
@@ -2063,19 +2049,11 @@ void R6SynthEditor::resized()
         waveformLabels[static_cast<size_t>(i)].setBounds(108, y + 9, 120, 13);
         waveforms[static_cast<size_t>(i)].setBounds(108, y + 25, 120, 20);
         waveformGlyphs[static_cast<size_t>(i)]->setBounds(111, y + 28, 28, 15);
-        // Pitch stack: label over the recessed value box (the artwork draws
-        // no dial here). JUCE reserves 15 px above a TextBoxBelow. Including
-        // that invisible drag strip in the slider bounds leaves the full
-        // 20 px text box exactly inside the painted well, with dragging and
-        // inline editing both preserved.
         for (int n = 0; n < 3; ++n)
         {
             auto& control = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n)];
-            control.label.setBounds(pitchBoxX[n], y + 8, pitchBoxWidth, 12);
-            control.slider.setBounds(pitchBoxX[n], y + pitchBoxTopOffset - pitchDragHeight,
-                                     pitchBoxWidth, pitchBoxHeight + pitchDragHeight);
-            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][0].setBounds(0, 0, 0, 0);
-            pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(0, 0, 0, 0);
+            control.label.setBounds(pitchBoxX[n], y + 3, pitchBoxWidth, 12);
+            control.slider.setBounds(pitchBoxX[n] + (pitchBoxWidth - 26) / 2, y + 17, 26, 26);
         }
         // Level (centre x 409) and Pan (centre x 464), knob centres on the
         // panel midline (measured in the artwork: rim centre y 159 on row 1).
