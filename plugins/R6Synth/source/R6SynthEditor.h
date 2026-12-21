@@ -5,7 +5,49 @@
 #include <array>
 #include <memory>
 
-// Dedicated R6 editor. It exposes the controls implemented by the current engine.
+// Racing-styled LookAndFeel for the R6 editor: amber value arcs on glossy
+// black knobs, beveled gradient buttons (active = blazing red), recessed
+// navy combo boxes with solid arrowheads and dark LCD slider readouts.
+// HardwareLookAndFeel is final, so this derives from LookAndFeel_V4 and
+// delegates the shared Satoshi fonts to a HardwareLookAndFeel instance.
+// Implemented in R6SynthEditor.cpp.
+class RacingLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    explicit RacingLookAndFeel(HardwareLookAndFeel& hardwareToUse);
+    juce::Font getTextButtonFont(juce::TextButton&, int buttonHeight) override;
+    void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour& backgroundColour,
+                              bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
+    void drawComboBox(juce::Graphics&, int width, int height, bool isButtonDown,
+                      int buttonX, int buttonY, int buttonW, int buttonH, juce::ComboBox&) override;
+    juce::Font getComboBoxFont(juce::ComboBox&) override;
+    void positionComboBoxText(juce::ComboBox&, juce::Label&) override;
+    juce::Label* createSliderTextBox(juce::Slider&) override;
+    void fillTextEditorBackground(juce::Graphics&, int width, int height, juce::TextEditor&) override;
+    void drawTextEditorOutline(juce::Graphics&, int width, int height, juce::TextEditor&) override;
+    void drawRotarySlider(juce::Graphics&, int x, int y, int width, int height,
+                          float sliderPosProportional, float rotaryStartAngle,
+                          float rotaryEndAngle, juce::Slider&) override;
+    void drawLinearSlider(juce::Graphics&, int x, int y, int width, int height,
+                          float sliderPos, float minSliderPos, float maxSliderPos,
+                          juce::Slider::SliderStyle, juce::Slider&) override;
+    juce::Font getPopupMenuFont() override;
+    void drawPopupMenuBackground(juce::Graphics&, int width, int height) override;
+    void drawPopupMenuItem(juce::Graphics&, const juce::Rectangle<int>& area,
+                           bool isSeparator, bool isActive, bool isHighlighted,
+                           bool isTicked, bool hasSubMenu,
+                           const juce::String& text, const juce::String& shortcutKeyText,
+                           const juce::Drawable* icon, const juce::Colour* textColour) override;
+
+private:
+    HardwareLookAndFeel& hardware;
+};
+
+// Dedicated R6 editor. Restyled to the Ridge Racer concept in design/R6.png
+// (see design/Audit.md): beveled metallic-blue panels, slanted racing ribbons,
+// amber-arc knobs, an always-visible Mod Matrix, Master back in the Mixer,
+// a labelled Global dropdown grid and the checkered footer strip. All controls
+// keep their original APVTS attachments and parameter IDs.
 class R6SynthEditor final : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
@@ -21,8 +63,15 @@ private:
         juce::Slider slider;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
-    void addControl(Control&, const juce::String& parameterId, const juce::String& label, juce::Component* parent = nullptr);
+    // labelAbove: name over the knob (osc/filter strips). labelAbove=false: name
+    // under the knob (filter section in the concept, envelopes, macros).
+    void addControl(Control&, const juce::String& parameterId, const juce::String& label, juce::Component* parent = nullptr,
+                    int textBoxWidth = 52, bool labelAbove = true, bool showTextBox = true);
+    static void placeControl(Control&, juce::Rectangle<int> area, bool labelAbove = true);
+    void styleLabel(juce::Label&, const juce::String& text, juce::Component* parent = nullptr);
     void updateEnvelopeSelection();
+    void layoutEnvelopeControls();
+    void setSection(int index);
     void refreshRoutes();
     void removeRoute(int);
     void setParameter(const juce::String&, float);
@@ -34,13 +83,28 @@ private:
     void initialisePreset();
     void switchSlot(int);
     void updatePresetDisplay();
-    static void placeControl(Control&, juce::Rectangle<int>);
     void timerCallback() override;
 
+    // Small waveform / filter-curve glyph drawn inside a ComboBox. The combo's
+    // text is indented by the LookAndFeel (see positionComboBoxText) so the
+    // glyph and the item name never collide.
+    struct GlyphOverlay final : public juce::Component
+    {
+        enum class Kind { waveform, filterSlope, lfoShape };
+        GlyphOverlay(Kind kindToUse, juce::ComboBox& comboToUse) : kind(kindToUse), combo(comboToUse)
+        {
+            setInterceptsMouseClicks(false, false);
+        }
+        void paint(juce::Graphics&) override;
+        Kind kind;
+        juce::ComboBox& combo;
+    };
+
     R6SynthProcessor& processor;
-    HardwareLookAndFeel lookAndFeel;
+    HardwareLookAndFeel hardwareLookAndFeel;
+    RacingLookAndFeel lookAndFeel { hardwareLookAndFeel };
     juce::Image header;
-    juce::TextButton browseButton { "BROWSER" }, previousButton { "<" }, nextButton { ">" }, favoriteButton { "*" };
+    juce::TextButton browseButton { "BROWSER" }, previousButton { "<" }, nextButton { ">" }, favoriteButton;
     juce::TextButton saveButton { "SAVE" }, saveAsButton { "SAVE AS" }, initButton { "INIT" };
     juce::TextButton undoButton { "UNDO" }, redoButton { "REDO" }, compareButton { "A/B" }, slotA { "A" }, slotB { "B" };
     juce::Label presetName;
@@ -49,8 +113,10 @@ private:
     juce::File currentPresetFile;
 
     std::array<std::array<Control, 9>, r6::oscillatorCount> oscillatorControls;
+    std::array<juce::Label, r6::oscillatorCount> waveformLabels;
     juce::Component envelopePage, lfoPage, macroPage, matrixPage;
-    juce::TabbedComponent modulationTabs { juce::TabbedButtonBar::TabsAtTop };
+    std::array<juce::TextButton, 3> sectionTabs;
+    int selectedSection = 0;
     struct EnvelopeGraph final : public juce::Component
     {
         explicit EnvelopeGraph(R6SynthEditor& editor) : owner(editor) {}
@@ -60,10 +126,13 @@ private:
     EnvelopeGraph envelopeGraph { *this };
     std::array<juce::TextButton, 4> envelopeTabs;
     int selectedEnvelope = 0;
+    int lastEnvelopeMode = -1;
+    juce::Label envelopeModeLabel;
     std::array<juce::ComboBox, 4> envelopeModes;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, 4> envelopeModeAttachments;
     std::array<std::array<Control, 5>, 4> envelopeControls;
     std::array<std::array<Control, 2>, r6::lfoCount> lfoControls;
+    std::array<juce::Label, r6::lfoCount> lfoTitleLabels;
     std::array<juce::ComboBox, r6::lfoCount> lfoShapes;
     std::array<juce::TextButton, r6::lfoCount> lfoSyncs;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::lfoCount> lfoShapeAttachments;
@@ -74,20 +143,24 @@ private:
     std::array<juce::TextButton, r6::routeCount> routeRemove;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::routeCount> routeSourceAttachments, routeDestinationAttachments;
     juce::TextButton addRoute { "+" };
+    juce::TextButton previousRoutePage { "<" }, nextRoutePage { ">" };
+    juce::Label routePageLabel, routeSourceLabel, routeAmountLabel, routeDestinationLabel;
     int lastRouteCount = -1;
+    int routePageOffset = 0;
     std::array<Control, r6::oscillatorCount> mixerControls;
     std::array<juce::ComboBox, r6::oscillatorCount> filterModes;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::oscillatorCount> filterModeAttachments;
     std::array<juce::TextButton, r6::oscillatorCount> muteButtons, soloButtons;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, r6::oscillatorCount> muteAttachments, soloAttachments;
-    float displayedPeak = 0.0f;
+    float displayedPeakLeft = 0.0f, displayedPeakRight = 0.0f;
     std::array<juce::ComboBox, r6::oscillatorCount> waveforms;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, r6::oscillatorCount> waveformAttachments;
-    Control master, transposeControl, bendControl, glideControl, unisonControl, detuneControl, spreadControl;
-    juce::ComboBox voiceMode, glideMode;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> voiceModeAttachment, glideModeAttachment;
-    juce::Label polyphonyLabel;
-    juce::ComboBox polyphony;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> polyphonyAttachment;
+    std::array<std::unique_ptr<GlyphOverlay>, r6::oscillatorCount> waveformGlyphs, filterGlyphs;
+    std::array<std::unique_ptr<GlyphOverlay>, r6::lfoCount> lfoGlyphs;
+    Control master, glideControl, detuneControl, spreadControl;
+    juce::ComboBox voiceMode, glideMode, polyphony, transposeBox, bendBox, unisonBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> voiceModeAttachment, glideModeAttachment,
+        polyphonyAttachment, transposeAttachment, bendAttachment, unisonAttachment;
+    juce::Label polyphonyLabel, voiceModeLabel, bendLabel, transposeLabel, glideModeLabel, unisonLabel;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(R6SynthEditor)
 };
