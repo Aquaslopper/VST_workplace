@@ -309,19 +309,21 @@ void paintGlossRibbon(juce::Graphics& g, const juce::Path& ribbon, juce::Rectang
 }
 
 void drawRibbon(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::String& text,
-                const juce::Font& font)
+                const juce::Font& font, float leftSlant = 0.0f)
 {
     const auto slant = juce::jmin(14.0f, bounds.getWidth() * 0.16f);
     juce::Path ribbon;
-    ribbon.startNewSubPath(bounds.getX(), bounds.getY());
+    ribbon.startNewSubPath(bounds.getX() + leftSlant, bounds.getY());
     ribbon.lineTo(bounds.getRight(), bounds.getY());
     ribbon.lineTo(bounds.getRight() - slant, bounds.getBottom());
     ribbon.lineTo(bounds.getX(), bounds.getBottom());
     ribbon.closeSubPath();
+    if (leftSlant > 0.0f)
+        ribbon = ribbon.createPathWithRoundedCorners(4.0f);
 
     paintGlossRibbon(g, ribbon, bounds);
 
-    const auto textArea = bounds.withTrimmedRight(slant * 0.6f).reduced(4.0f, 0.0f);
+    const auto textArea = bounds.withTrimmedLeft(leftSlant).withTrimmedRight(slant * 0.6f).reduced(4.0f, 0.0f);
     drawSkewedText(g, text, textArea.translated(1.0f, 1.0f),
                    font, juce::Colours::black.withAlpha(0.50f), juce::Justification::centred);
     drawSkewedText(g, text, textArea,
@@ -1779,9 +1781,11 @@ void R6SynthEditor::paint(juce::Graphics& g)
         drawOscBadge(g, { 8.0f, y, 106.0f, static_cast<float>(rowPanelHeight) },
                      "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(17.5f));
         drawSlantedRacingPanel(g, { 502.0f, y, 440.0f, static_cast<float>(rowPanelHeight) }, 8.0f, 0.0f);
-        drawRibbon(g, { 510.0f, y + 2.0f, 150.0f, 19.0f },
+        // Follow the panel's left diagonal: the ribbon tucks four px inside
+        // its top edge and meets the panel edge flush at its lower-left tip.
+        drawRibbon(g, { 507.0f, y + 2.0f, 143.0f, 19.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
-                   hardwareLookAndFeel.makeBoldFont(13.5f));
+                   hardwareLookAndFeel.makeBoldFont(13.5f), 7.0f);
 
         // Pitch value boxes: recessed dark wells (shadowed top edge, lit
         // Pitch value boxes: clean recessed dark wells (shadowed top edge, lit
@@ -1918,9 +1922,11 @@ void R6SynthEditor::resized()
     favoriteButton.setBounds(348, 101, 29, 20);
     saveButton.setBounds(390, 100, 52, 22);
     saveAsButton.setBounds(446, 100, 66, 22);
-    initButton.setBounds(868, 100, 44, 22);
-    undoButton.setBounds(920, 100, 56, 22);
-    redoButton.setBounds(978, 100, 56, 22);
+    // Match the reference's compact INIT / UNDO / REDO group inside the
+    // right banner wing; the old INIT began before the wing's slanted edge.
+    initButton.setBounds(910, 100, 44, 22);
+    undoButton.setBounds(960, 100, 44, 22);
+    redoButton.setBounds(1004, 100, 40, 22);
     compareButton.setBounds(1044, 100, 40, 22);
     slotA.setBounds(1086, 100, 28, 22);
     slotB.setBounds(1116, 100, 28, 22);
@@ -1966,7 +1972,10 @@ void R6SynthEditor::resized()
         // inside the 508..942 panel so Key Trk never touches the border).
         auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
         cutoff.slider.setBounds(674, y + 0, 40, 40);
-        cutoff.label.setBounds(666, y + 38, 56, 10);
+        // The 40 px cutoff knob ends at y+40; place its label immediately
+        // below it (same 10 px height as the other filter labels), still
+        // finishing 2 px above the panel's bottom frame.
+        cutoff.label.setBounds(666, y + 40, 56, 10);
         static constexpr int filterCentres[] = { 762, 830, 896 };
         for (int n = 0; n < 3; ++n)
         {
@@ -1986,9 +1995,9 @@ void R6SynthEditor::resized()
     placeControl(master, { 1043, 392, 56, 62 }, false);
 
     // Mod Matrix header pager + add button, clear of the ribbon and right border.
-    previousRoutePage.setBounds(224, bottomY + 3, 20, 18);
-    routePageLabel.setBounds(246, bottomY + 3, 46, 18);
-    nextRoutePage.setBounds(294, bottomY + 3, 20, 18);
+    previousRoutePage.setBounds(270, bottomY + 3, 20, 18);
+    routePageLabel.setBounds(220, bottomY + 3, 46, 18);
+    nextRoutePage.setBounds(292, bottomY + 3, 20, 18);
     addRoute.setBounds(316, bottomY + 3, 20, 18);
     matrixPage.setBounds(16, bottomY + 27, 324, 106);
     routeSourceLabel.setBounds(2, 2, 92, 12);
@@ -2188,13 +2197,16 @@ void R6SynthEditor::refreshRoutes()
         routeAmounts[static_cast<size_t>(i)].slider.setVisible(visible);
         routeRemove[static_cast<size_t>(i)].setVisible(visible);
     }
+    const bool hasMultiplePages = lastRouteCount > 4;
+    const bool canGoPrevious = routePageOffset > 0;
+    const bool canGoNext = routePageOffset + 4 < lastRouteCount;
     routePageLabel.setText(juce::String(routePageOffset + 1) + "-" + juce::String(juce::jmin(lastRouteCount, routePageOffset + 4))
                                + " / " + juce::String(lastRouteCount), juce::dontSendNotification);
-    previousRoutePage.setVisible(false);
-    nextRoutePage.setVisible(false);
-    routePageLabel.setVisible(false);
-    previousRoutePage.setEnabled(false);
-    nextRoutePage.setEnabled(false);
+    previousRoutePage.setVisible(true);
+    nextRoutePage.setVisible(true);
+    routePageLabel.setVisible(hasMultiplePages);
+    previousRoutePage.setEnabled(canGoPrevious);
+    nextRoutePage.setEnabled(canGoNext);
     addRoute.setEnabled(lastRouteCount < r6::routeCount);
 }
 void R6SynthEditor::removeRoute(int index)
