@@ -183,7 +183,7 @@ class Engine
         std::array<Lfo, lfoCount> lfos;
         float pressure = 0.0f;
         int modulationCounter = 0;
-        juce::SmoothedValue<Sample> limitFade;
+        juce::SmoothedValue<Sample> retirementFade;
         bool retiring = false;
         int note = -1, channel = 0;
         float velocity = 0.0f;
@@ -224,8 +224,8 @@ public:
         {
             voice.note = -1;
             voice.retiring = false;
-            voice.limitFade.reset(rate, 0.005);
-            voice.limitFade.setCurrentAndTargetValue(Sample(1));
+            voice.retirementFade.reset(rate, 0.005);
+            voice.retirementFade.setCurrentAndTargetValue(Sample(1));
             voice.envelope.setSampleRate(rate);
             voice.envelope.reset();
             voice.envelope.setParameters(settings.envelope);
@@ -244,6 +244,7 @@ public:
             {
                 auto& lfo = voice.lfos[static_cast<size_t>(l)];
                 lfo.source.prepare(spec);
+                lfo.source.reset();
                 lfo.source.setFrequency(lfoRate(settings.lfos[static_cast<size_t>(l)], settings.bpm), true);
                 lfo.shape = settings.lfos[static_cast<size_t>(l)].shape;
                 lfo.elapsed = 0;
@@ -253,7 +254,8 @@ public:
                 auto& osc = voice.oscillators[static_cast<size_t>(i)];
                 const auto& s = settings.oscillators[static_cast<size_t>(i)];
                 osc.source.prepare(spec);
-                for (auto& extra : osc.extraSources) extra.prepare(spec);
+                osc.source.reset();
+                for (auto& extra : osc.extraSources) { extra.prepare(spec); extra.reset(); }
                 osc.syncPhase.reset(); osc.syncWrapped = false;
                 osc.layerRatio.fill(Sample(1));
                 osc.noise.setSeed(juce::int64(0x7266 + voiceIndex * oscillatorCount + i));
@@ -264,6 +266,7 @@ public:
                 osc.waveform = osc.previousWaveform = juce::jlimit(0, 5, s.waveform);
                 osc.band = osc.pendingBand = osc.bandDelay = 0;
                 osc.filter.prepare(filterSpec);
+                osc.filter.reset();
                 osc.filterSleeping = true;
                 osc.lastPitchMod = osc.lastCutoffMod = osc.lastDriveMod = 0.0f;
                 osc.appliedMode = osc.requestedMode = juce::jlimit(0, 1, s.filterMode);
@@ -358,7 +361,7 @@ public:
                 if (!settingsKnown || s.cutoff != old.cutoff || s.keyTrack != old.keyTrack)
                     setCutoff(osc, voice.note >= 0 ? voice.note : 60, s, osc.lastCutoffMod);
                 if (!settingsKnown || s.resonance != old.resonance)
-                    osc.filter.setResonance(static_cast<Sample>(s.resonance));
+                    osc.filter.setResonance(ladderResonance(s.resonance));
                 if (voice.note >= 0 && (!settingsKnown || s.octave != old.octave
                     || s.semitone != old.semitone || s.fine != old.fine
                     || settings.transpose != previousSettings.transpose || settings.pitchBendRange != previousSettings.pitchBendRange
@@ -379,7 +382,7 @@ public:
                     if (&voice != newest && voice.note >= 0 && voice.channel == channel && !voice.retiring)
                     {
                         voice.retiring = true;
-                        voice.limitFade.setTargetValue(Sample(0));
+                        voice.retirementFade.setTargetValue(Sample(0));
                     }
             }
         }
@@ -395,7 +398,7 @@ public:
                 if (voice.note >= 0 && !voice.retiring && (oldest == nullptr || voice.age < oldest->age))
                     oldest = &voice;
             oldest->retiring = true;
-            oldest->limitFade.setTargetValue(Sample(0));
+            oldest->retirementFade.setTargetValue(Sample(0));
             --playing;
         }
         previousSettings = settings;
@@ -454,13 +457,13 @@ public:
         if (playing >= polyphony || selected == nullptr) selected = oldest;
         jassert(selected != nullptr);
         selected->retiring = false;
-        selected->limitFade.setCurrentAndTargetValue(Sample(1));
+        selected->retirementFade.setCurrentAndTargetValue(Sample(1));
         if (settings.voiceMode != 0)
             for (auto& voice : voices)
                 if (&voice != selected && voice.note >= 0 && voice.channel == channel && !voice.retiring)
                 {
                     voice.retiring = true;
-                    voice.limitFade.setTargetValue(Sample(0));
+                    voice.retirementFade.setTargetValue(Sample(0));
                 }
         selected->note = note;
         selected->channel = channel;
@@ -631,7 +634,7 @@ public:
                 const bool updateModulation = (++voice.modulationCounter >= 32);
                 if (updateModulation) voice.modulationCounter = 0;
                 const auto env = static_cast<Sample>(envelopes[0] * voice.velocity)
-                               * voice.limitFade.getNextValue();
+                               * voice.retirementFade.getNextValue();
                 for (int index = 0; index < oscillatorCount; ++index)
                 {
                     auto& osc = voice.oscillators[static_cast<size_t>(index)];
@@ -734,15 +737,24 @@ public:
                     r += filtered[1] * gain * std::sin(angle);
                 }
                 if (!voice.envelope.isActive()
-                    || (voice.retiring && !voice.limitFade.isSmoothing())) voice.note = -1;
+                    || (voice.retiring && !voice.retirementFade.isSmoothing())) voice.note = -1;
             }
             const auto gain = master.getNextValue();
             if (right != nullptr)
             {
-                left[sample] = safe(l * gain);
-                right[sample] = safe(r * gain);
+                left[sample] = sanitize(l * gain);
+                right[sample] = sanitize(r * gain);
             }
-            else left[sample] = safe((l + r) * Sample(0.5) * gain);
+            else left[sample] = sanitize((l + r) * Sample(0.5) * gain);
+        }
+    }
+    void applyOutputSafetyGuard(Sample* left, Sample* right, int count) const noexcept
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            left[i] = juce::jlimit(Sample(-2), Sample(2), sanitize(left[i]));
+            if (right != nullptr)
+                right[i] = juce::jlimit(Sample(-2), Sample(2), sanitize(right[i]));
         }
     }
 private:
@@ -814,10 +826,18 @@ private:
         else
             return (std::bit_cast<std::uint64_t>(value) & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
     }
-    static Sample safe(Sample value) noexcept
+    static Sample sanitize(Sample value) noexcept
     {
-        if (!finite(value)) return Sample(0);
-        return juce::jlimit(Sample(-2), Sample(2), value);
+        return finite(value) ? value : Sample(0);
+    }
+    static Sample ladderResonance(float normalized) noexcept
+    {
+        constexpr double minimumQ = 0.7071067811865476;
+        const auto q = minimumQ * std::pow(8.0 / minimumQ,
+                                           std::clamp(static_cast<double>(normalized), 0.0, 1.0));
+        // LadderFilter takes normalized feedback, not Q. Convert the Q-shaped
+        // control to feedback and keep it strictly below self-oscillation.
+        return static_cast<Sample>(juce::jlimit(0.0, 0.95, 1.0 - 1.0 / q));
     }
     double frequencyFor(int note, int channel, const OscillatorSettings& s,
                         const Settings& global, float pitchMod) const noexcept

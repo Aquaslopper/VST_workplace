@@ -1,5 +1,6 @@
 // Standalone engine test with real JUCE DSP. Does not exercise the host wrapper or editor.
 #include "R6SynthEngine.h"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -20,6 +21,7 @@ void testEngine()
     for (auto x : left) assert(x == 0);
     engine->noteOn(1, 69, 1.0f, settings);
     engine->render(left.data(), right.data(), 0, length);
+    engine->applyOutputSafetyGuard(left.data(), right.data(), length);
     double energy = 0;
     for (auto x : left) { assert(std::isfinite(x) && x >= -2 && x <= 2); energy += x * x; }
     assert(energy > 1.0);
@@ -36,6 +38,10 @@ void testEngine()
     engine->update(settings);
     for (int i = 0; i < 20; ++i) engine->noteOn(1, 48 + i, 1.0f, settings);
     engine->render(left.data(), right.data(), 0, length);
+    Sample rawPeak = 0;
+    for (const auto x : left) rawPeak = std::max(rawPeak, std::abs(x));
+    assert(rawPeak > 1); // the engine keeps signal headroom; the wrapper guard is separate
+    engine->applyOutputSafetyGuard(left.data(), right.data(), length);
     for (auto x : left) assert(std::isfinite(x) && x >= -2 && x <= 2);
     engine->allNotesOff(1, true);
     engine->render(left.data(), nullptr, 0, length);
@@ -125,7 +131,9 @@ void testEngine()
         settings.polyphony = (i % 17) < 8 ? 8 : 16;
         engine->update(settings);
         const int count = i % 65; // includes zero samples
-        engine->render(left.data(), (i % 2) ? right.data() : nullptr, 0, count);
+        auto* rightOutput = (i % 2) ? right.data() : nullptr;
+        engine->render(left.data(), rightOutput, 0, count);
+        engine->applyOutputSafetyGuard(left.data(), rightOutput, count);
         for (int n = 0; n < count; ++n)
         {
             const auto x = left[static_cast<size_t>(n)];
@@ -143,6 +151,7 @@ void testEngine()
         engine->prepare(48000, settings);
         engine->noteOn(1, 69, 1, settings);
         engine->render(left.data(), nullptr, 0, length);
+        engine->applyOutputSafetyGuard(left.data(), nullptr, length);
         double power = 0;
         for (auto x : left) { assert(std::isfinite(x) && std::abs(x) <= 2); power += x * x; }
         assert(power > 0.01);
@@ -360,6 +369,7 @@ void testEngine()
         engine->prepare(48000, settings);
         engine->noteOn(1, 69, 1, settings);
         engine->render(left.data(), nullptr, 0, length);
+        engine->applyOutputSafetyGuard(left.data(), nullptr, length);
         double power = 0;
         for (auto x : left) power += x * x;
         assert(power > 0.01);
@@ -626,6 +636,7 @@ void testAllSettings()
     {
         engine->update(settings);
         engine->render(left, right, 0, 128);
+        engine->applyOutputSafetyGuard(left, right, 128);
         for (int i = 0; i < 128; ++i)
         {
             assert(std::isfinite(left[i]) && std::abs(left[i]) <= 2);

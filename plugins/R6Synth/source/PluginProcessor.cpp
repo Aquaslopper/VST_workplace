@@ -297,7 +297,8 @@ template <typename Sample>
 void R6SynthProcessor::process(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer& midi, r6::Engine<Sample>& engine)
 {
     buffer.clear();
-    if (getBus(false, 0) == nullptr || !getBus(false, 0)->isEnabled() || buffer.getNumChannels() == 0) return;
+    auto* outputBus = getBus(true, 0);
+    if (outputBus == nullptr || !outputBus->isEnabled() || buffer.getNumChannels() == 0) return;
     auto settings = snapshot();
     if (settings.lfos[0].sync || settings.lfos[1].sync)
         if (auto* playHead = getPlayHead())
@@ -332,6 +333,9 @@ void R6SynthProcessor::process(juce::AudioBuffer<Sample>& buffer, juce::MidiBuff
             engine.setAftertouch(channel, -1, metadata.data[1] / 127.0f);
     }
     engine.render(left, right, position, buffer.getNumSamples());
+    // The sole hard safety bound is at the completed plugin output. Internal
+    // voice mixing retains floating-point headroom up to this +6 dBFS guard.
+    engine.applyOutputSafetyGuard(left, right, buffer.getNumSamples());
     Sample blockPeakLeft = 0, blockPeakRight = 0;
     for (int i = 0; i < buffer.getNumSamples(); ++i)
     {
