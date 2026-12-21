@@ -33,7 +33,7 @@ struct Settings
 {
     std::array<OscillatorSettings, oscillatorCount> oscillators;
     float masterDb = -12.0f;
-    int polyphony = 16;
+    int polyphony = 4;
     int transpose = 0, pitchBendRange = 12;
     float glide = 0.0f; // seconds
     int glideMode = 0;  // 0 = overlapping notes, 1 = always
@@ -966,7 +966,7 @@ private:
     std::array<juce::SmoothedValue<Sample>, maxUnison> layerLeft, layerRight;
     Settings previousSettings;
     bool settingsKnown = false;
-    int polyphony = 16;
+    int polyphony = 4;
     double sampleRate = 44100.0;
     std::uint64_t ageCounter = 0;
 };

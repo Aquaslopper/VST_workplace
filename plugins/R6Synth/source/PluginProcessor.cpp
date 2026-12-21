@@ -210,7 +210,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "master", 1 }, "Master",
                      juce::NormalisableRange<float> { -60, 6, 0.1f }, -15,
                      juce::AudioParameterFloatAttributes().withLabel("dB")));
-    global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "polyphony", 1 }, "Polyphony", 1, 16, 16));
+    global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "polyphony", 1 }, "Polyphony", 1, 16, 4));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "transpose", 1 }, "Transpose", -24, 24, 0,
                   juce::AudioParameterIntAttributes().withLabel("st")));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "bendrange", 1 }, "Pitch Bend", 0, 24, 12));
@@ -300,7 +300,8 @@ template <typename Sample>
 void R6SynthProcessor::process(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer& midi, r6::Engine<Sample>& engine)
 {
     buffer.clear();
-    auto* outputBus = getBus(true, 0);
+    // AudioProcessor::getBus takes isInput: false selects this synth's output bus.
+    auto* outputBus = getBus(false, 0);
     if (outputBus == nullptr || !outputBus->isEnabled() || buffer.getNumChannels() == 0) return;
     auto settings = snapshot();
     if (settings.lfos[0].sync || settings.lfos[1].sync)

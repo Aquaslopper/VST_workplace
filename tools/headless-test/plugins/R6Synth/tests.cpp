@@ -19,6 +19,43 @@ void testEngine()
     std::vector<Sample> left(length), right(length);
     engine->render(left.data(), right.data(), 0, length);
     for (auto x : left) assert(x == 0);
+
+    // Mirror the processor's factory defaults and exercise a fresh MIDI note
+    // at the open-filter ceiling, including the 4-voice / Poly / Unison-1 defaults.
+    r6::Settings factorySettings;
+    assert(factorySettings.polyphony == 4);
+    assert(factorySettings.voiceMode == 0);
+    assert(factorySettings.unison == 1);
+    factorySettings.masterDb = -15.0f;
+    factorySettings.envelope = { 0.3f, 1.0f, 0.75f, 0.4f };
+    static constexpr int factoryWaveforms[] { 1, 2, 4, 1, 5, 0 };
+    for (int i = 0; i < r6::oscillatorCount; ++i)
+    {
+        auto& osc = factorySettings.oscillators[static_cast<size_t>(i)];
+        osc.waveform = factoryWaveforms[i];
+        osc.level = 0.7f;
+        osc.mixerLevel = 0.85f;
+        osc.cutoff = 20000.0f;
+    }
+    engine->prepare(48000, factorySettings);
+    engine->noteOn(1, 69, 1.0f, factorySettings);
+    engine->render(left.data(), right.data(), 0, length);
+    engine->applyOutputSafetyGuard(left.data(), right.data(), length);
+    bool audible = false;
+    for (int i = 0; i < length; ++i)
+    {
+        const auto leftSample = left[static_cast<size_t>(i)];
+        const auto rightSample = right[static_cast<size_t>(i)];
+        assert(std::isfinite(leftSample) && leftSample >= Sample(-2) && leftSample <= Sample(2));
+        assert(std::isfinite(rightSample) && rightSample >= Sample(-2) && rightSample <= Sample(2));
+        audible = audible || leftSample != Sample(0) || rightSample != Sample(0);
+    }
+    assert(audible);
+
+    settings = {};
+    settings.oscillators[0].level = 1.0f;
+    settings.envelope = { 0.001f, 0.01f, 1.0f, 0.01f };
+    engine->prepare(48000, settings);
     engine->noteOn(1, 69, 1.0f, settings);
     engine->render(left.data(), right.data(), 0, length);
     engine->applyOutputSafetyGuard(left.data(), right.data(), length);
