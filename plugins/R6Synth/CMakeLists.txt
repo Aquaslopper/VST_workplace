@@ -24,7 +24,7 @@ juce_add_plugin(R6Synth
 target_sources(R6Synth PRIVATE
     source/PluginProcessor.cpp source/PluginProcessor.h
     source/R6SynthEditor.cpp source/R6SynthEditor.h
-    source/R6SynthEngine.h source/BandlimitedWaveforms.h source/R6Parameters.h
+    source/R6SynthEngine.h source/BandlimitedWaveforms.h source/R6Parameters.h source/R6Presets.h
 )
 target_compile_definitions(R6Synth PUBLIC
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0

@@ -1,6 +1,7 @@
 #include "R6SynthEditor.h"
 #include "R6SynthArtwork.h"
 #include "R6Parameters.h"
+#include "R6Presets.h"
 
 #include <cmath>
 
@@ -1349,6 +1350,18 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
     slotB.onClick = [this] { switchSlot(1); };
     processor.initialiseComparison();
     updatePresetDisplay();
+    // Recover the factory-preset stepper position from a restored state:
+    // "Init" is the plain init patch (stock preset 0), any other stock name
+    // is matched directly. File presets keep -1 until a file is loaded.
+    {
+        const auto restoredName = processor.parameters.state.getProperty("presetName", "Init").toString();
+        if (restoredName == "Init")
+            currentStockPreset = 0;
+        else
+            for (int i = 0; i < static_cast<int>(r6::stockPresets().size()); ++i)
+                if (restoredName == r6::stockPresets()[static_cast<size_t>(i)].name)
+                    currentStockPreset = i;
+    }
 
     static constexpr const char* ids[] = { "octave", "semitone", "fine", "level", "pan", "cutoff", "resonance", "drive", "keytrack" };
     static constexpr const char* names[] = { "Octave", "Semitone", "Fine", "Level", "Pan", "Cutoff", "Resonance", "Drive", "Key Trk" };
@@ -2359,6 +2372,11 @@ void R6SynthEditor::showPresetBrowser()
 {
     juce::PopupMenu menu;
     menu.addItem(1, "Browse files...");
+    juce::PopupMenu factoryMenu;
+    const auto& presets = r6::stockPresets();
+    for (int i = 0; i < static_cast<int>(presets.size()); ++i)
+        factoryMenu.addItem(10000 + i, presets[static_cast<size_t>(i)].name);
+    menu.addSubMenu("Factory Presets", factoryMenu);
     juce::PopupMenu favoriteMenu;
     juce::Array<juce::File> files;
     const auto& properties = favorites->getAllProperties();
@@ -2377,6 +2395,7 @@ void R6SynthEditor::showPresetBrowser()
     {
         if (safe == nullptr) return;
         if (result == 1) safe->browsePreset();
+        else if (result >= 10000 && result - 10000 < static_cast<int>(r6::stockPresets().size())) safe->loadStockPreset(result - 10000);
         else if (result >= 100 && result - 100 < files.size()) safe->loadPreset(files[result - 100]);
     });
 }
@@ -2401,9 +2420,45 @@ void R6SynthEditor::loadPreset(const juce::File& file)
     juce::MemoryBlock data;
     if (!file.loadFileAsData(data) || !processor.restoreState(data.getData(), static_cast<int>(data.getSize()))) return;
     currentPresetFile = file;
+    currentStockPreset = -1;
     processor.parameters.state.setProperty("presetName", file.getFileNameWithoutExtension(), nullptr);
     processor.parameters.state.setProperty("favorite", favorites->getBoolValue(file.getFullPathName(),
                                            static_cast<bool>(processor.parameters.state.getProperty("favorite", true))), nullptr);
+    updatePresetDisplay();
+}
+void R6SynthEditor::loadStockPreset(int index)
+{
+    const auto& presets = r6::stockPresets();
+    if (index < 0 || index >= static_cast<int>(presets.size())) return;
+    const auto& preset = presets[static_cast<size_t>(index)];
+
+    // Stock values are sparse deltas from the factory defaults: reset every
+    // parameter first (exactly like INIT) so unlisted oscillators, envelopes
+    // and mod rows never leak through from the previous patch.
+    processor.undoManager.beginNewTransaction(preset.name);
+    for (auto* parameter : processor.getParameters())
+    {
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost(parameter->getDefaultValue());
+        parameter->endChangeGesture();
+    }
+
+    int highestRoute = 0;
+    for (const auto& [id, value] : preset.values)
+    {
+        jassert(processor.parameters.getParameter(id) != nullptr);
+        setParameter(id, value);
+        // "mod1_..." .. "mod8_...": make sure the row is active in the engine.
+        if (juce::String(id).startsWith("mod"))
+            highestRoute = juce::jmax(highestRoute, juce::String(id).substring(3, 4).getIntValue());
+    }
+    if (highestRoute > 0)
+        setParameter("modrows", static_cast<float>(juce::jmax(4, highestRoute)));
+
+    processor.parameters.state.setProperty("presetName", preset.name, nullptr);
+    processor.parameters.state.setProperty("favorite", false, nullptr);
+    currentPresetFile = juce::File();
+    currentStockPreset = index;
     updatePresetDisplay();
 }
 void R6SynthEditor::savePreset(bool saveAs)
@@ -2447,9 +2502,18 @@ void R6SynthEditor::savePreset(bool saveAs)
 }
 void R6SynthEditor::stepPreset(int direction)
 {
-    auto directory = currentPresetFile == juce::File()
-        ? juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("R6-Synth/Presets")
-        : currentPresetFile.getParentDirectory();
+    // With no file preset loaded, the stepper cycles the factory presets;
+    // once a file preset is loaded it steps through that file's folder.
+    if (currentPresetFile == juce::File())
+    {
+        const auto count = static_cast<int>(r6::stockPresets().size());
+        if (count == 0) return;
+        const int next = currentStockPreset < 0 ? (direction > 0 ? 0 : count - 1)
+                                                : (currentStockPreset + direction + count) % count;
+        loadStockPreset(next);
+        return;
+    }
+    auto directory = currentPresetFile.getParentDirectory();
     auto files = directory.findChildFiles(juce::File::findFiles, false, "*.r6preset");
     files.sort();
     if (files.isEmpty()) return;
@@ -2470,6 +2534,7 @@ void R6SynthEditor::initialisePreset()
     processor.parameters.state.setProperty("presetName", "Init", nullptr);
     processor.parameters.state.setProperty("favorite", false, nullptr);
     currentPresetFile = juce::File();
+    currentStockPreset = 0; // INIT is the same patch as stock preset 0
     updatePresetDisplay();
 }
 void R6SynthEditor::switchSlot(int next)
@@ -2477,6 +2542,7 @@ void R6SynthEditor::switchSlot(int next)
     if (processor.switchComparison(next))
     {
         currentPresetFile = juce::File();
+        currentStockPreset = -1;
         updatePresetDisplay();
     }
 }
