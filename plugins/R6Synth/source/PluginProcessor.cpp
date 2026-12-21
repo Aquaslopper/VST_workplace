@@ -103,8 +103,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
                 });
             group->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { oscId(i, id), 1 }, name, range, value, attributes));
         };
+        // Per-oscillator default waves follow the reference design preset
+        // (Saw / Pulse / Triangle / Saw / Noise / Sine top to bottom).
+        static constexpr int waveformDefaults[] = { 1, 2, 4, 1, 5, 0 };
         group->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { oscId(i, "waveform"), 1 }, "Waveform",
-                        juce::StringArray { "Sine", "Saw", "Pulse", "Square", "Triangle", "Noise" }, 0));
+                        juce::StringArray { "Sine", "Saw", "Pulse", "Square", "Triangle", "Noise" },
+                        waveformDefaults[juce::jlimit(0, 5, i)]));
         add("level", "Level", { 0, 100, 0.1f }, i == 0 ? 100.0f : 0.0f, "%");
         add("pan", "Pan", { -100, 100, 0.1f }, 0, "");
         add("octave", "Octave", { -4, 4, 1 }, 0, "");

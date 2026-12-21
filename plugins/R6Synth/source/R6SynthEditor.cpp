@@ -941,14 +941,12 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
                 case 0: case 1:
                     slider.setNumDecimalPlacesToDisplay(0);
                     slider.getProperties().set("r6bipolar", true);
-                    slider.getProperties().set("r6pitchbox", true);
                     break;
                 case 2:
                     slider.setNumDecimalPlacesToDisplay(2);
                     slider.textFromValueFunction = &formatDetune;
                     slider.valueFromTextFunction = &parseDetune;
                     slider.getProperties().set("r6bipolar", true);
-                    slider.getProperties().set("r6pitchbox", true);
                     break;
                 case 3:
                     slider.setNumDecimalPlacesToDisplay(0);
@@ -1229,7 +1227,13 @@ void R6SynthEditor::addControl(Control& control, const juce::String& id, const j
     owner.addAndMakeVisible(control.slider);
     control.slider.setSliderStyle(juce::Slider::RotaryVerticalDrag);
     if (showTextBox)
+    {
+        // Mark the slider BEFORE styling: setTextBoxStyle creates the label
+        // immediately, and createSliderTextBox reads "r6pitchbox" to decide
+        // between a dark recessed box and a borderless readout.
+        control.slider.getProperties().set("r6pitchbox", true);
         control.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, textBoxWidth, 13);
+    }
     else
     {
         control.slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
