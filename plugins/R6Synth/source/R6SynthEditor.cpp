@@ -1630,22 +1630,29 @@ void R6SynthEditor::paint(juce::Graphics& g)
     }
     } // fallback plate
 
-    // Preset-bar chassis with the artwork opening: a full panel behind the
-    // controls, with the reference scene redrawn over the middle (between
-    // the SAVE AS and INIT clusters) so the race car flows down into the
-    // bar, exactly as in the artwork. The panel's bottom rim stays
-    // continuous across the opening.
-    drawRacingPanel(g, { 8.0f, 95.0f, 1154.0f, 33.0f });
+    // Preset bar, built the way the artwork is: the banner scene runs in
+    // one piece from the banner (rows 0-94) down through the bar opening
+    // (rows 95-127 at native coordinates — car underbody, smoke, guardrail
+    // and road between the SAVE AS and INIT clusters), and panel material
+    // exists only behind the two control clusters. The previous version
+    // drew a full-width panel first and pasted a shaded rectangle over the
+    // middle: the strip hid the lower car and read as a dark beam bolted
+    // across the artwork, severing the scene at the bar's top edge.
     if (header.isValid())
     {
-        juce::Graphics::ScopedSaveState saved(g);
-        g.reduceClipRegion(juce::Rectangle<int>(556, 96, 318, 31));
-        g.drawImage(header, 0, 0, width, height, 0, 0, header.getWidth(), header.getHeight());
-        // Soft shadow under the banner's bottom edge, into the opening.
-        auto openingShade = juce::ColourGradient(juce::Colours::black.withAlpha(0.38f), 556.0f, 96.0f,
-                                                  juce::Colours::black.withAlpha(0.0f), 556.0f, 104.0f, false);
-        g.setGradientFill(openingShade);
-        g.fillRect(556, 96, 318, 8);
+        g.drawImage(header, 0, 95, width, 33, 0, 95, header.getWidth(), 33);
+        drawRacingPanel(g, { 8.0f, 95.0f, 540.0f, 33.0f });
+        drawRacingPanel(g, { 868.0f, 95.0f, 294.0f, 33.0f });
+        // The panel's bright bottom rim line (artwork row 129) stays
+        // continuous across the opening, under the scene.
+        g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.50f));
+        g.drawHorizontalLine(129.0f, 548.0f, 868.0f);
+        g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.32f));
+        g.drawHorizontalLine(130.0f, 548.0f, 868.0f);
+    }
+    else
+    {
+        drawRacingPanel(g, { 8.0f, 95.0f, 1154.0f, 33.0f });
     }
 
     // Compact recessed name display (star inside its right end).
