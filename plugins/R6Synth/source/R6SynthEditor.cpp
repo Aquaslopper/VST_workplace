@@ -13,6 +13,12 @@ namespace
 // from 1672x941 by 1170/1672 (= 0.6998).
 constexpr int width = 1170;
 constexpr int height = 659;
+// Window size: bigger than the native grid above. All layout coordinates
+// stay in the 1170x659 grid (measured 1:1 from the artwork); paint() and
+// the child components are scaled by uiScale to fill the window.
+constexpr int editorWidth = 1200;
+constexpr int editorHeight = 676;
+constexpr float uiScale = static_cast<float>(editorWidth) / static_cast<float>(width);
 constexpr int bannerHeight = 90;
 // Row grid re-measured on design/R6.png at native size: OSC badges sit at
 // y 142/200/258/316/371/424 and the Mod Matrix ribbon at 483, i.e. a 56 px
@@ -1500,7 +1506,7 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
 
     setSection(0);
     refreshRoutes();
-    setSize(width, height);
+    setSize(editorWidth, editorHeight);
     startTimerHz(30);
 }
 
@@ -1580,6 +1586,10 @@ void R6SynthEditor::placeControl(Control& control, juce::Rectangle<int> area, bo
 
 void R6SynthEditor::paint(juce::Graphics& g)
 {
+    // Everything below is drawn in the native 1170x659 grid, scaled into
+    // the larger editor window.
+    g.addTransform(juce::AffineTransform::scale(uiScale, uiScale));
+
     // Base plate: the supplied background artwork. Its banner scene flows
     // down into the toolbar opening (the road stays visible between the
     // button clusters) and the footer is baked into the plate. Fallback:
@@ -1815,6 +1825,21 @@ void R6SynthEditor::paint(juce::Graphics& g)
 
 void R6SynthEditor::resized()
 {
+    // Undo any scaling from a previous layout pass so every setBounds below
+    // works in native-grid coordinates (see the end of this function).
+    if (appliedUiScale != 1.0f)
+    {
+        for (auto* child : getChildren())
+        {
+            auto b = child->getBounds();
+            b.setPosition(juce::roundToInt(static_cast<float>(b.getX()) / appliedUiScale),
+                          juce::roundToInt(static_cast<float>(b.getY()) / appliedUiScale));
+            child->setBounds(b);
+            child->setTransform(juce::AffineTransform{});
+        }
+        appliedUiScale = 1.0f;
+    }
+
     // Preset bar: compact display with the star inside it, SAVE cluster tight
     // to its right, and one contiguous segmented A/B switch at the far right.
     browseButton.setBounds(14, 100, 86, 22);
@@ -1856,40 +1881,36 @@ void R6SynthEditor::resized()
             pitchStepButtons[static_cast<size_t>(i)][static_cast<size_t>(n)][1].setBounds(
                 pitchBoxX[n] + pitchBoxWidth - 10, boxY + 7, 10, 6);
         }
-        // Level (centre x 409) and Pan (centre x 464). Knobs and labels
-        // keep a few px of air from the panel lines and from each other
-        // (inner lines at about panel+1.5 and panel+51.5): the previous
-        // sizes started within 2 px of the top line and the label glyphs
-        // began ~1 px under the rim, so everything read as sitting on a
-        // line. Centres stay on the measured centre line (panel+21).
+        // Level (centre x 409) and Pan (centre x 464), knob centres on the
+        // panel midline (measured in the artwork: rim centre y 159 on row 1).
+        // Labels sit at +37 so the glyphs clear the panel's bottom line.
         auto& level = oscillatorControls[static_cast<size_t>(i)][3];
-        level.slider.setBounds(393, y + 5, 32, 32);
-        level.label.setBounds(385, y + 38, 48, 10);
+        level.slider.setBounds(391, y + 2, 36, 36);
+        level.label.setBounds(385, y + 37, 48, 10);
         auto& pan = oscillatorControls[static_cast<size_t>(i)][4];
-        pan.slider.setBounds(448, y + 5, 32, 32);
-        pan.label.setBounds(440, y + 38, 48, 10);
+        pan.slider.setBounds(446, y + 2, 36, 36);
+        pan.label.setBounds(440, y + 37, 48, 10);
 
         filterModes[static_cast<size_t>(i)].setBounds(527, y + 25, 105, 20);
         filterGlyphs[static_cast<size_t>(i)]->setBounds(530, y + 28, 28, 15);
-        // Filter knob centres x 694 / 770 / 843 / 905, all on panel+21.
-        // Cutoff keeps its larger hero rim but no longer overlaps the top
-        // line (previously at panel+0) or its label (rim bottom was
-        // panel+40, glyphs from ~+40).
+        // Filter knob centres x 694 / 770 / 843 / 905. Cutoff is the larger
+        // hero knob (40 px bounds, centre panel +20, matching the artwork's
+        // ~38 px rim); the three small knobs share the +20 centre line.
         auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
-        cutoff.slider.setBounds(677, y + 4, 34, 34);
+        cutoff.slider.setBounds(674, y + 0, 40, 40);
         cutoff.label.setBounds(666, y + 38, 56, 10);
         static constexpr int filterCentres[] = { 770, 843, 905 };
         for (int n = 0; n < 3; ++n)
         {
             auto& knob = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 6)];
-            knob.slider.setBounds(filterCentres[n] - 15, y + 6, 30, 30);
+            knob.slider.setBounds(filterCentres[n] - 16, y + 4, 32, 32);
             knob.label.setBounds(filterCentres[n] - 28, y + 38, 56, 10);
         }
 
         // Mixer channel rows on the artwork grid (knob centres measured at
         // y 186 + i*37; OSC 6 clears the master divider at 389).
         const int cy = 186 + i * 37;
-        placeControl(mixerControls[static_cast<size_t>(i)], { 1052, cy - 15, 30, 30 });
+        placeControl(mixerControls[static_cast<size_t>(i)], { 1051, cy - 16, 32, 32 });
         soloButtons[static_cast<size_t>(i)].setBounds(1100, cy - 9, 20, 18);
         muteButtons[static_cast<size_t>(i)].setBounds(1124, cy - 9, 20, 18);
     }
@@ -1964,6 +1985,21 @@ void R6SynthEditor::resized()
     detuneControl.slider.setBounds(1022, bottomY + 92, 32, 32);
     spreadControl.label.setBounds(1082, bottomY + 82, 40, 11);
     spreadControl.slider.setBounds(1089, bottomY + 92, 32, 32);
+
+    // Scale the direct children into the larger window: positions are
+    // multiplied by uiScale and each child carries a matching transform,
+    // so nested children (slider textboxes, page contents) scale along
+    // and hit-testing follows the transform. Sizes stay in native-grid
+    // units; the transform does the enlarging.
+    for (auto* child : getChildren())
+    {
+        auto b = child->getBounds();
+        b.setPosition(juce::roundToInt(static_cast<float>(b.getX()) * uiScale),
+                      juce::roundToInt(static_cast<float>(b.getY()) * uiScale));
+        child->setBounds(b);
+        child->setTransform(juce::AffineTransform::scale(uiScale, uiScale));
+    }
+    appliedUiScale = uiScale;
 
     refreshRoutes();
 }

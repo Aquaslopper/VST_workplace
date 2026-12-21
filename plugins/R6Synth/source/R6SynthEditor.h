@@ -107,6 +107,7 @@ private:
     RacingLookAndFeel lookAndFeel { hardwareLookAndFeel };
     juce::Image header;
     juce::Image backgroundPlate; // supplied background artwork (banner opening + footer baked in)
+    float appliedUiScale = 1.0f; // child scaling currently applied by resized()
     juce::TextButton browseButton { "BROWSER" }, previousButton { "<" }, nextButton { ">" }, favoriteButton;
     juce::TextButton saveButton { "SAVE" }, saveAsButton { "SAVE AS" }, initButton { "INIT" };
     juce::TextButton undoButton { "UNDO" }, redoButton { "REDO" }, compareButton { "A/B" }, slotA { "A" }, slotB { "B" };
