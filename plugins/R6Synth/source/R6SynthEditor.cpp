@@ -182,6 +182,58 @@ void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds)
     // under the panel rendered as a strange brown stripe between rows.
 }
 
+void drawSlantedRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds,
+                            float slantLeft, float slantRight)
+{
+    auto makePath = [bounds, slantLeft, slantRight] (float inset, float radius)
+    {
+        const auto b = bounds.reduced(inset);
+        const auto lTop = b.getX() + slantLeft;
+        const auto lBot = b.getX();
+        const auto rTop = b.getRight();
+        const auto rBot = b.getRight() - slantRight;
+        juce::Path p;
+        p.startNewSubPath(lTop, b.getY());
+        p.lineTo(rTop, b.getY());
+        p.lineTo(rBot, b.getBottom());
+        p.lineTo(lBot, b.getBottom());
+        p.closeSubPath();
+        return p.createPathWithRoundedCorners(radius);
+    };
+
+    const auto panelPath = makePath(0.0f, 6.0f);
+    for (int layer = 3; layer >= 1; --layer)
+    {
+        g.setColour(juce::Colours::black.withAlpha(0.13f / static_cast<float>(layer)));
+        juce::Path shadow = panelPath;
+        shadow.applyTransform(juce::AffineTransform::translation(
+            static_cast<float>(layer), static_cast<float>(layer) * 1.5f));
+        g.fillPath(shadow);
+    }
+
+    auto gradient = juce::ColourGradient(juce::Colour(0xff3d5a94), bounds.getTopLeft(),
+                                         juce::Colour(0xff13284c), bounds.getBottomLeft(), false);
+    gradient.addColour(0.45, juce::Colour(0xff27426f));
+    g.setGradientFill(gradient);
+    g.fillPath(panelPath);
+
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(panelPath);
+        auto sheen = juce::ColourGradient(juce::Colours::white.withAlpha(0.06f), bounds.getX(), bounds.getY(),
+                                          juce::Colours::white.withAlpha(0.0f), bounds.getX(), bounds.getY() + bounds.getHeight() * 0.30f, false);
+        g.setGradientFill(sheen);
+        g.fillRect(bounds);
+    }
+
+    g.setColour(inkOutline);
+    g.strokePath(makePath(0.5f, 6.0f), juce::PathStrokeType(1.0f));
+    g.setColour(juce::Colour(0xffa8c8ec).withAlpha(0.50f));
+    g.strokePath(makePath(1.5f, 5.0f), juce::PathStrokeType(1.0f));
+    g.setColour(juce::Colours::black.withAlpha(0.40f));
+    g.drawHorizontalLine(bounds.getBottom() - 2.0f, bounds.getX() + 7.0f, bounds.getRight() - slantRight - 7.0f);
+}
+
 void drawCheckers(juce::Graphics& g, juce::Rectangle<float> area)
 {
     const auto square = area.getHeight() / 2.0f;
@@ -1685,11 +1737,13 @@ void R6SynthEditor::paint(juce::Graphics& g)
         const auto y = static_cast<float>(rowTop + i * rowHeight);
         // Dark channel before the FILTER panel (measured: OSC steel ends
         // ~497, gold edge ~499, channel 501-506, FILTER steel from ~510).
-        drawRacingPanel(g, { 8.0f, y, 492.0f, static_cast<float>(rowPanelHeight) });
+        // OSC right edge and FILTER left edge share a parallel 10 px diagonal
+        // slant matching the racing ribbon angle.
+        drawSlantedRacingPanel(g, { 8.0f, y, 492.0f, static_cast<float>(rowPanelHeight) }, 0.0f, 10.0f);
         drawOscBadge(g, { 8.0f, y, 106.0f, static_cast<float>(rowPanelHeight) },
                      "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(17.5f));
-        drawRacingPanel(g, { 508.0f, y, 434.0f, static_cast<float>(rowPanelHeight) });
-        drawRibbon(g, { 510.0f, y + 2.0f, 150.0f, 19.0f },
+        drawSlantedRacingPanel(g, { 508.0f, y, 434.0f, static_cast<float>(rowPanelHeight) }, 10.0f, 0.0f);
+        drawRibbon(g, { 516.0f, y + 2.0f, 150.0f, 19.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
                    hardwareLookAndFeel.makeBoldFont(13.5f));
 
