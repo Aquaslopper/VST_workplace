@@ -20,7 +20,10 @@ constexpr int bannerHeight = 90;
 // every boundary a couple of px lower, compounding down the panel).
 constexpr int rowTop = 138;
 constexpr int rowHeight = 56;
-constexpr int rowPanelHeight = 48;
+// Row panel frame measured on the artwork: top line at panel+2, bottom
+// frame line at panel+52 (53 px tall). At 48 px the knob labels (ending
+// ~panel+47) sat right on the panel's bottom line.
+constexpr int rowPanelHeight = 53;
 constexpr int mixerX = 954;
 constexpr int mixerWidth = 208;
 // Master zone divider inside the mixer panel (channels end above it).
@@ -127,7 +130,7 @@ void drawSkewedText(juce::Graphics& g, const juce::String& text, juce::Rectangle
     g.drawFittedText(text, area.toNearestInt(), justification, 1);
 }
 
-void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds, bool goldBottom = false)
+void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds)
 {
     // Layered soft drop shadow toward the bottom-right (top-left key light),
     // integer offsets so the shadow edges stay crisp at native size.
@@ -168,11 +171,9 @@ void drawRacingPanel(juce::Graphics& g, juce::Rectangle<float> bounds, bool gold
     // turned it into a thick soft stripe floating over the row badges.
     g.setColour(juce::Colours::black.withAlpha(0.40f));
     g.drawHorizontalLine(bounds.getBottom() - 2.0f, bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
-    if (goldBottom)
-    {
-        g.setColour(juce::Colour(0xffc99b57).withAlpha(0.45f));
-    g.drawHorizontalLine(bounds.getBottom() + 1.0f, bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
-    }
+    // No line below the panel: the artwork's bottom frame is the steel
+    // inner stroke above, inside the frame. A gold line drawn in the gap
+    // under the panel rendered as a strange brown stripe between rows.
 }
 
 void drawCheckers(juce::Graphics& g, juce::Rectangle<float> area)
@@ -349,8 +350,8 @@ void drawOscBadge(juce::Graphics& g, juce::Rectangle<float> bounds, const juce::
         juce::Path swoosh;
         swoosh.startNewSubPath(l + 1.0f, tabB + 1.0f);
         swoosh.lineTo(l + 36.0f, tabB + 9.0f);
-        swoosh.lineTo(l + 30.0f, bounds.getBottom() - 1.0f);
-        swoosh.lineTo(l + 1.0f, bounds.getBottom() - 1.0f);
+        swoosh.lineTo(l + 30.0f, tabB + 15.0f);
+        swoosh.lineTo(l + 1.0f, tabB + 15.0f);
         swoosh.closeSubPath();
         auto swooshGradient = juce::ColourGradient(juce::Colour(0xffff8a1e), l, tabB,
                                                    juce::Colour(0xffd61236), l + 36.0f, tabB, false);
@@ -1678,10 +1679,10 @@ void R6SynthEditor::paint(juce::Graphics& g)
         const auto y = static_cast<float>(rowTop + i * rowHeight);
         // Dark channel before the FILTER panel (measured: OSC steel ends
         // ~497, gold edge ~499, channel 501-506, FILTER steel from ~510).
-        drawRacingPanel(g, { 8.0f, y, 492.0f, static_cast<float>(rowPanelHeight) }, true);
+        drawRacingPanel(g, { 8.0f, y, 492.0f, static_cast<float>(rowPanelHeight) });
         drawOscBadge(g, { 8.0f, y, 106.0f, static_cast<float>(rowPanelHeight) },
                      "OSC " + juce::String(i + 1), hardwareLookAndFeel.makeBoldFont(17.5f));
-        drawRacingPanel(g, { 508.0f, y, 434.0f, static_cast<float>(rowPanelHeight) }, true);
+        drawRacingPanel(g, { 508.0f, y, 434.0f, static_cast<float>(rowPanelHeight) });
         drawRibbon(g, { 510.0f, y + 2.0f, 150.0f, 19.0f },
                    "FILTER " + juce::String(i + 1) + " " + utf8("\xe2\x80\x93") + " LADDER",
                    hardwareLookAndFeel.makeBoldFont(13.5f));
