@@ -209,9 +209,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout R6SynthProcessor::makeLayout
     global->addChild(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID { "glidemode", 1 }, "Glide Mode", juce::StringArray { "Portamento", "Always" }, 0));
     global->addChild(std::make_unique<juce::AudioParameterInt>(juce::ParameterID { "unison", 1 }, "Unison", 1, r6::maxUnison, 1));
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "detune", 1 }, "Detune",
-                     juce::NormalisableRange<float> { 0, 50, 0.1f }, 0.0f, juce::AudioParameterFloatAttributes().withLabel("cent")));
+                     juce::NormalisableRange<float> { 0, 50, 0.1f }, 12.0f, juce::AudioParameterFloatAttributes().withLabel("cent")));
     global->addChild(std::make_unique<juce::AudioParameterFloat>(juce::ParameterID { "spread", 1 }, "Spread",
-                     juce::NormalisableRange<float> { 0, 100, 0.1f }, 0.0f, juce::AudioParameterFloatAttributes().withLabel("%")));
+                     juce::NormalisableRange<float> { 0, 100, 0.1f }, 50.0f, juce::AudioParameterFloatAttributes().withLabel("%")));
     layout.add(std::move(global));
     return layout;
 }

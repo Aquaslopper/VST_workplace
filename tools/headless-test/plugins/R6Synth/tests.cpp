@@ -110,8 +110,8 @@ void testEngine()
     assert(factorySettings.unison == 1);
     assert(factorySettings.masterDb == 0.0f);
     assert(factorySettings.glide == 0.0f);
-    assert(factorySettings.detune == 0.0f);
-    assert(factorySettings.spread == 0.0f);
+    assert(factorySettings.detune == 12.0f);
+    assert(factorySettings.spread == 0.5f);
     assert(factorySettings.activeRoutes == 4);
     for (const auto& route : factorySettings.routes)
         assert(route.source == 0 && route.destination == 0 && route.amount == 0.0f);
@@ -783,7 +783,7 @@ void testEngine()
     }
     assert(unisonDifference > 0.1 && stereoDifference > 0.1);
 
-    // Mono Unison forces at least two layers even with the Unison control at 1.
+    // Unison mode forces at least two layers even with the Unison control at 1.
     settings.voiceMode = 2; settings.unison = 1; settings.spread = 1;
     engine->prepare(48000, settings);
     engine->noteOn(1, 69, 1, settings);
@@ -793,28 +793,80 @@ void testEngine()
         monoUnisonStereoDifference += std::abs(left[static_cast<size_t>(i)] - right[static_cast<size_t>(i)]);
     assert(monoUnisonStereoDifference > 0.1);
 
-    // Evenly staggered initial phases cancel the first-sample phase-locked transient.
-    settings.voiceMode = 0; settings.unison = 2; settings.spread = 0;
+    // Zero-detune, zero-spread unison remains aligned and fully audible.
+    settings.voiceMode = 0; settings.unison = 4; settings.detune = 0; settings.spread = 0;
     settings.oscillators[0].waveform = 0; settings.oscillators[0].filterBypass = true;
     engine->prepare(48000, settings);
     engine->noteOn(1, 69, 1, settings);
-    engine->render(left.data(), nullptr, 0, 1);
-    const auto staggeredFirst = left[0];
-    settings.unison = 1;
-    engine->prepare(48000, settings);
-    engine->noteOn(1, 69, 1, settings);
-    engine->render(left.data(), nullptr, 0, 1);
-    const auto singleFirst = left[0];
-    assert(std::abs(staggeredFirst) < std::abs(singleFirst) * 0.1 + 1.0e-7);
+    engine->render(left.data(), right.data(), 0, length);
+    double zeroDetunePower = 0;
+    for (int i = 1024; i < length; ++i) zeroDetunePower += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)];
+    assert(zeroDetunePower > 1.0);
 
-    settings.voiceMode = 2; settings.unison = 1;
+    // Unison mode is polyphonic up to the configured voice limit.
+    settings.voiceMode = 2; settings.unison = 3; settings.polyphony = 4;
     engine->prepare(48000, settings);
-    engine->noteOn(1, 69, 1, settings);
-    engine->noteOn(1, 72, 1, settings);
-    engine->noteOff(1, 72);
-    engine->noteOff(1, 69);
+    engine->noteOn(1, 60, 1, settings);
+    engine->render(left.data(), right.data(), 0, 512);
+    engine->noteOn(1, 64, 1, settings);
+    engine->render(left.data(), right.data(), 0, 2048);
+    engine->noteOff(1, 60);
+    engine->render(left.data(), right.data(), 0, 4096);
+    double unisonChordPower = 0;
+    for (int i = 1024; i < 4096; ++i) unisonChordPower += left[static_cast<size_t>(i)] * left[static_cast<size_t>(i)];
+    assert(unisonChordPower > 0.1);
+    engine->noteOff(1, 64);
     engine->render(left.data(), right.data(), 0, length);
     assert(std::abs(left.back()) < 1.0e-6);
+
+    // Rapid retriggers preserve continuity in ADSR, AD, and AHDSR modes.
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        settings = {};
+        settings.voiceMode = 0;
+        settings.polyphony = 1;
+        settings.envelopeModes[0] = mode;
+        settings.envelopeHold[0] = 0.01f;
+        settings.envelope = { 0.002f, 0.02f, 0.7f, 0.03f };
+        settings.oscillators[0].waveform = 0;
+        settings.oscillators[0].level = 1;
+        settings.oscillators[0].filterBypass = true;
+        engine->prepare(48000, settings);
+        engine->noteOn(1, 60, 1, settings);
+        engine->render(left.data(), nullptr, 0, 256);
+        auto previous = left[255];
+        for (int retrigger = 0; retrigger < 8; ++retrigger)
+        {
+            engine->noteOn(1, 61 + retrigger, 1, settings);
+            engine->render(left.data(), nullptr, 0, 128);
+            assert(std::abs(left[0] - previous) < Sample(0.2));
+            previous = left[127];
+            for (int i = 1; i < 128; ++i)
+                assert(std::abs(left[static_cast<size_t>(i)] - left[static_cast<size_t>(i - 1)]) < Sample(0.2));
+        }
+    }
+
+    // A Square LFO routed to oscillator level is smoothed across its steps.
+    settings = {};
+    settings.envelope = { 0.001f, 0.001f, 1.0f, 0.01f };
+    settings.oscillators[0].waveform = 0;
+    settings.oscillators[0].level = 0.5f;
+    settings.oscillators[0].filterBypass = true;
+    settings.lfos[0].shape = 3;
+    settings.lfos[0].rate = 10.0f;
+    settings.routes[0] = { 1, 1, 1.0f };
+    engine->prepare(48000, settings);
+    engine->noteOn(1, 60, 1, settings);
+    std::array<Sample, 24000> squareOutput {};
+    engine->render(squareOutput.data(), nullptr, 0, static_cast<int>(squareOutput.size()));
+    Sample maxStep = 0, squarePower = 0;
+    for (size_t i = 1; i < squareOutput.size(); ++i)
+    {
+        maxStep = std::max(maxStep, std::abs(squareOutput[i] - squareOutput[i - 1]));
+        squarePower += squareOutput[i] * squareOutput[i];
+    }
+    assert(squarePower > Sample(1));
+    assert(maxStep < Sample(0.12));
 
     // Out-of-band pitches must not be silently retuned to the Nyquist limit.
     settings.voiceMode = 0; settings.unison = 1; settings.detune = 0; settings.spread = 0;
