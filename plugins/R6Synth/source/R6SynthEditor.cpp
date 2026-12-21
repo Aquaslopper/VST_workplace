@@ -1594,7 +1594,7 @@ void R6SynthEditor::addControl(Control& control, const juce::String& id, const j
         // immediately, and createSliderTextBox reads "r6pitchbox" to decide
         // between a dark recessed box and a borderless readout.
         control.slider.getProperties().set("r6pitchbox", true);
-        control.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, textBoxWidth, 13);
+        control.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, textBoxWidth, pitchBoxHeight);
     }
     else
     {
