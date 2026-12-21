@@ -493,6 +493,17 @@ void RacingLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& butt
         g.drawFittedText(button.getButtonText(), area, juce::Justification::centred, 1);
         return;
     }
+    if (button.getProperties().contains("r6bare"))
+    {
+        // Borderless header labels (UNDO / REDO): keep text crisp and legible
+        // on the dark steel bar even when the undo stack is empty.
+        g.setFont(hardware.makeBoldFont(12.0f));
+        g.setColour(button.isEnabled() ? juce::Colours::white
+                                       : juce::Colour(0xffeef4ff).withAlpha(0.72f));
+        g.drawFittedText(button.getButtonText(), button.getLocalBounds(),
+                         juce::Justification::centred, 1);
+        return;
+    }
     if (!button.getProperties().contains("r6tab"))
     {
         juce::LookAndFeel_V4::drawButtonText(g, button, shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
@@ -846,25 +857,8 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
         g.drawEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f, 1.0f);
     }
 
-    // Top-left specular highlight on the cap: in the artwork it is only a
-    // small, faint hotspot tucked at the top-left rim where the key light
-    // catches the dome — the cap stays dark elsewhere. Keep it small and
-    // faint (a large bright ellipse here washes the whole quadrant pale
-    // grey and swallows the pointer line).
-    {
-        juce::Graphics::ScopedSaveState saved(g);
-        juce::Path clip;
-        clip.addEllipse(centre.x - faceRadius, centre.y - faceRadius, faceRadius * 2.0f, faceRadius * 2.0f);
-        g.reduceClipRegion(clip);
-        const auto spotX = centre.x - faceRadius * 0.52f;
-        const auto spotY = centre.y - faceRadius * 0.60f;
-        auto glass = juce::ColourGradient(juce::Colours::white.withAlpha(0.16f), spotX, spotY,
-                                          juce::Colours::white.withAlpha(0.0f), spotX, spotY + faceRadius * 0.55f, false);
-        g.setGradientFill(glass);
-        g.fillEllipse(spotX - faceRadius * 0.31f, spotY - faceRadius * 0.17f, faceRadius * 0.62f, faceRadius * 0.34f);
-        g.setColour(juce::Colours::white.withAlpha(0.10f));
-        g.fillEllipse(spotX - faceRadius * 0.16f, spotY - faceRadius * 0.09f, faceRadius * 0.32f, faceRadius * 0.18f);
-    }
+    // Top-left specular highlight removed: the radial dome gradient on the cap
+    // already provides clean metallic shading without a bright white spot.
 
     // Thin gold value arc in the bezel track, from the minimum position to
     // the exact value. Drawn as a filled annulus sector (flat radial ends,
@@ -1893,13 +1887,12 @@ void R6SynthEditor::resized()
 
         filterModes[static_cast<size_t>(i)].setBounds(527, y + 25, 105, 20);
         filterGlyphs[static_cast<size_t>(i)]->setBounds(530, y + 28, 28, 15);
-        // Filter knob centres x 694 / 770 / 843 / 905. Cutoff is the larger
-        // hero knob (40 px bounds, centre panel +20, matching the artwork's
-        // ~38 px rim); the three small knobs share the +20 centre line.
+        // Filter knob centres x 694 / 762 / 830 / 896 (comfortable margin
+        // inside the 508..942 panel so Key Trk never touches the border).
         auto& cutoff = oscillatorControls[static_cast<size_t>(i)][5];
         cutoff.slider.setBounds(674, y + 0, 40, 40);
         cutoff.label.setBounds(666, y + 38, 56, 10);
-        static constexpr int filterCentres[] = { 770, 843, 905 };
+        static constexpr int filterCentres[] = { 762, 830, 896 };
         for (int n = 0; n < 3; ++n)
         {
             auto& knob = oscillatorControls[static_cast<size_t>(i)][static_cast<size_t>(n + 6)];
@@ -1917,11 +1910,11 @@ void R6SynthEditor::resized()
     // Master hero knob: centre (1070, 417), label centred underneath.
     placeControl(master, { 1043, 392, 56, 62 }, false);
 
-    // Mod Matrix header pager + add button, clear of the ribbon.
-    previousRoutePage.setBounds(232, bottomY + 2, 20, 18);
-    routePageLabel.setBounds(254, bottomY + 2, 48, 18);
-    nextRoutePage.setBounds(304, bottomY + 2, 20, 18);
-    addRoute.setBounds(326, bottomY + 2, 20, 18);
+    // Mod Matrix header pager + add button, clear of the ribbon and right border.
+    previousRoutePage.setBounds(224, bottomY + 3, 20, 18);
+    routePageLabel.setBounds(246, bottomY + 3, 46, 18);
+    nextRoutePage.setBounds(294, bottomY + 3, 20, 18);
+    addRoute.setBounds(316, bottomY + 3, 20, 18);
     matrixPage.setBounds(16, bottomY + 27, 324, 106);
     routeSourceLabel.setBounds(2, 2, 92, 12);
     routeAmountLabel.setBounds(100, 2, 60, 12);
@@ -1972,8 +1965,8 @@ void R6SynthEditor::resized()
     bendBox.setBounds(990, bottomY + 46, 48, 21);
     transposeLabel.setBounds(1054, bottomY + 28, 49, 13);
     transposeBox.setBounds(1054, bottomY + 46, 46, 21);
-    glideControl.label.setBounds(1113, bottomY + 28, 34, 13);
-    glideControl.slider.setBounds(1120, bottomY + 43, 26, 26);
+    glideControl.label.setBounds(1106, bottomY + 28, 36, 13);
+    glideControl.slider.setBounds(1111, bottomY + 43, 26, 26);
 
     glideModeLabel.setBounds(836, bottomY + 84, 88, 13);
     glideMode.setBounds(836, bottomY + 98, 88, 21);
