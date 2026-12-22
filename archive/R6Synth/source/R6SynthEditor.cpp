@@ -982,6 +982,22 @@ void RacingLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int sl
                       centre.y - r + static_cast<float>(layer) * 0.9f, r * 2.0f, r * 2.0f);
     }
 
+    // Mod Matrix amount: a plain black knob with a white dot as its pointer.
+    if (slider.getProperties().contains("r6amount"))
+    {
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff2b2e35), centre.x, centre.y - bodyRadius,
+                                               juce::Colour(0xff050608), centre.x, centre.y + bodyRadius, false));
+        g.fillEllipse(centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f);
+        g.setColour(juce::Colour(0xff8d99ae));
+        g.drawEllipse(centre.x - bodyRadius, centre.y - bodyRadius, bodyRadius * 2.0f, bodyRadius * 2.0f, 1.0f);
+
+        const auto dotRadius = bodyRadius * 0.2f;
+        const auto dot = centre.getPointOnCircumference(bodyRadius * 0.6f, angle);
+        g.setColour(juce::Colours::white);
+        g.fillEllipse(dot.x - dotRadius, dot.y - dotRadius, dotRadius * 2.0f, dotRadius * 2.0f);
+        return;
+    }
+
     // Metallic bezel: bright silver at the top-left falling to dark steel
     // at the bottom-right, with a dark keyline on the outer edge.
     {
@@ -1071,14 +1087,6 @@ void RacingLookAndFeel::drawLinearSlider(juce::Graphics& g, int x, int y, int sl
     if (style != juce::Slider::LinearHorizontal)
     {
         LookAndFeel_V4::drawLinearSlider(g, x, y, sliderWidth, sliderHeight, sliderPos, 0.0f, 0.0f, style, slider);
-        return;
-    }
-
-    if (slider.getProperties().contains("r6amount"))
-    {
-        // Mod Matrix amount: the signed numeric text is the whole control
-        // (drag or double-click to type) — no track, no thumb, as drawn in
-        // the reference artwork.
         return;
     }
 
@@ -1581,7 +1589,6 @@ R6SynthEditor::R6SynthEditor(R6SynthProcessor& p)
         routeDestinationAttachments[static_cast<size_t>(i)] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, prefix + "destination", destination);
         auto& amount = routeAmounts[static_cast<size_t>(i)];
         addControl(amount, prefix + "amount", "", &matrixPage);
-        amount.slider.setSliderStyle(juce::Slider::LinearHorizontal);
         amount.slider.getProperties().set("r6amount", true); // before setTextBoxStyle: the L&F reads it at creation
         // Textbox wide enough for the full signed value ("+0.50"): the old
         // 38 px box clipped every amount to "+0..".
@@ -2319,7 +2326,7 @@ void R6SynthEditor::refreshRoutes()
         const auto visible = i >= routePageOffset && i < routePageOffset + 4 && i < lastRouteCount;
         const int y = 19 + (i - routePageOffset) * 22;
         routeSources[static_cast<size_t>(i)].setBounds(2, y, 92, 18);
-        routeAmounts[static_cast<size_t>(i)].slider.setBounds(100, y, 60, 18);
+        routeAmounts[static_cast<size_t>(i)].slider.setBounds(100, y - 2, 60, 22);
         routeAmounts[static_cast<size_t>(i)].label.setVisible(false);
         routeDestinations[static_cast<size_t>(i)].setBounds(166, y, 124, 18);
         routeRemove[static_cast<size_t>(i)].setBounds(294, y, 20, 18);
