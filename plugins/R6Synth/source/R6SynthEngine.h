@@ -832,10 +832,12 @@ public:
                     if (drive > Sample(1))
                     {
                         const auto driveBlend = juce::jlimit(Sample(0), Sample(1), (drive - Sample(1)) * Sample(2));
+                        // §7: gain compensation for the user-facing per-oscillator Drive control
                         const auto compensation = Sample(1) / std::tanh(drive);
                         for (auto& channel : dry)
                         {
                             const auto amplified = channel * drive;
+                            // §7: saturation of the user-facing per-oscillator Drive control (bypassed at 0 dB), not on the master bus
                             const auto saturated = std::tanh(amplified) * compensation;
                             channel = amplified + (saturated - amplified) * driveBlend;
                         }
@@ -888,8 +890,10 @@ public:
     {
         for (int i = 0; i < count; ++i)
         {
+            // §7: mandatory final +/-2.0 (+6 dBFS) hearing and equipment safety guard
             left[i] = juce::jlimit(Sample(-2), Sample(2), sanitize(left[i]));
             if (right != nullptr)
+                // §7: mandatory final +/-2.0 (+6 dBFS) hearing and equipment safety guard
                 right[i] = juce::jlimit(Sample(-2), Sample(2), sanitize(right[i]));
         }
     }
