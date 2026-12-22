@@ -32,12 +32,20 @@ struct Binding
     int function = -1;
 };
 
+struct ClassScope
+{
+    std::string name;
+    std::size_t open = 0;
+    std::size_t close = 0;
+};
+
 struct Document
 {
     std::string path;
     Source source;
     std::vector<Function> functions;
     std::vector<Binding> bindings;
+    std::vector<ClassScope> classes;
 };
 
 bool identifierChar(char c)
@@ -108,6 +116,30 @@ bool controlKeyword(const std::string& name)
     return names.count(name) != 0;
 }
 
+std::size_t constructorBodyOpen(const std::string& code, std::size_t start)
+{
+    int parens = 0, brackets = 0;
+    for (auto i = start; i < code.size(); ++i)
+    {
+        if (code[i] == '(') ++parens;
+        else if (code[i] == ')' && parens > 0) --parens;
+        else if (code[i] == '[') ++brackets;
+        else if (code[i] == ']' && brackets > 0) --brackets;
+        else if (code[i] == '{' && parens == 0 && brackets == 0)
+        {
+            const auto end = blockClose(code, i);
+            if (end == std::string::npos) return std::string::npos;
+            auto next = end + 1;
+            while (next < code.size() && std::isspace(static_cast<unsigned char>(code[next]))) ++next;
+            if (next < code.size() && code[next] == ',') { i = end; continue; }
+            if (next < code.size() && code[next] == '{') return next;
+            return i;
+        }
+        else if (code[i] == ';' && parens == 0 && brackets == 0) return std::string::npos;
+    }
+    return std::string::npos;
+}
+
 std::size_t definitionOpen(const std::string& code, std::size_t position, std::size_t close)
 {
     auto before = position;
@@ -123,14 +155,19 @@ std::size_t definitionOpen(const std::string& code, std::size_t position, std::s
         while (before > 0 && identifierChar(code[before - 1])) --before;
         token = code.substr(before, tokenEnd - before);
     }
-    if (token.empty() || token == "return" || token == "throw" || token == "co_return" || token == "new") return std::string::npos;
+    if (token == "return" || token == "throw" || token == "co_return" || token == "new") return std::string::npos;
+    auto nameEnd = position;
+    while (nameEnd < code.size() && identifierChar(code[nameEnd])) ++nameEnd;
+    const auto name = code.substr(position, nameEnd - position);
+    const bool constructor = token.empty() || token == name || token == "explicit" || token == "constexpr" || token == "inline";
     auto after = close + 1;
     while (after < code.size())
     {
         while (after < code.size() && std::isspace(static_cast<unsigned char>(code[after]))) ++after;
         if (after == code.size()) break;
         if (code[after] == '{') return after;
-        if (code[after] == ';' || code[after] == ':' || code[after] == '=') return std::string::npos;
+        if (code[after] == ':') return constructor ? constructorBodyOpen(code, after + 1) : std::string::npos;
+        if (code[after] == ';' || code[after] == '=') return std::string::npos;
         auto end = after;
         while (end < code.size() && identifierChar(code[end])) ++end;
         const auto qualifier = code.substr(after, end - after);
@@ -240,11 +277,67 @@ std::vector<Binding> findBindings(const std::string& code, const std::vector<Fun
     return result;
 }
 
+std::vector<ClassScope> findClasses(const std::string& code)
+{
+    static const std::regex names(R"(\b(?:class|struct)\b(?:\s+([A-Za-z_]\w*))?)");
+    std::vector<ClassScope> result;
+    for (std::sregex_iterator it(code.begin(), code.end(), names), end; it != end; ++it)
+    {
+        const auto position = static_cast<std::size_t>((*it).position());
+        auto after = position + static_cast<std::size_t>((*it).length());
+        while (after < code.size() && std::isspace(static_cast<unsigned char>(code[after]))) ++after;
+        if (after < code.size() && code[after] == ';') continue;
+        while (after < code.size() && code[after] != '{' && code[after] != ';') ++after;
+        if (after == code.size() || code[after] != '{') continue;
+        const auto close = blockClose(code, after);
+        if (close != std::string::npos) result.push_back({ (*it)[1].matched ? (*it)[1].str() : std::string{}, after, close });
+    }
+    return result;
+}
+
+std::string classAt(const Document& doc, std::size_t position)
+{
+    const ClassScope* best = nullptr;
+    for (const auto& scope : doc.classes)
+        if (position > scope.open && position < scope.close && (best == nullptr || scope.close - scope.open < best->close - best->open)) best = &scope;
+    return best == nullptr ? std::string{} : best->name;
+}
+
+std::string functionOwner(const Document& doc, const Function& function)
+{
+    auto before = function.position;
+    while (before > 0 && std::isspace(static_cast<unsigned char>(doc.source.code[before - 1]))) --before;
+    if (before >= 2 && doc.source.code[before - 2] == ':' && doc.source.code[before - 1] == ':')
+    {
+        before -= 2;
+        auto end = before;
+        while (before > 0 && identifierChar(doc.source.code[before - 1])) --before;
+        return doc.source.code.substr(before, end - before);
+    }
+    return classAt(doc, function.position);
+}
+
+bool destructorFunction(const Document& doc, const Function& function)
+{
+    auto before = function.position;
+    while (before > 0 && std::isspace(static_cast<unsigned char>(doc.source.code[before - 1]))) --before;
+    return before > 0 && doc.source.code[before - 1] == '~';
+}
+
+bool initializationFunction(const Document& doc, const Function& function)
+{
+    if (destructorFunction(doc, function)) return false;
+    if (lower(function.name) == "preparetoplay") return true;
+    const auto owner = functionOwner(doc, function);
+    return !owner.empty() && function.name == owner;
+}
+
 Document document(const SafetyInput& input)
 {
     Document result;
     result.path = input.path;
     result.source = maskSource(input.text);
+    result.classes = findClasses(result.source.code);
     result.functions = findFunctions(result.source.code);
     result.bindings = findBindings(result.source.code, result.functions);
     return result;
@@ -622,23 +715,73 @@ bool saturationExpression(const std::string& expression, const std::vector<Docum
     return false;
 }
 
+std::string normalizedName(std::string name)
+{
+    if (name.size() > 2 && (name[0] == 'm' || name[0] == 's') && (name[1] == '_' || std::isupper(static_cast<unsigned char>(name[1])))) name.erase(0, name[1] == '_' ? 2 : 1);
+    name = lower(name);
+    name.erase(std::remove(name.begin(), name.end(), '_'), name.end());
+    return name;
+}
+
+bool configurationName(const std::string& name)
+{
+    const auto n = normalizedName(name);
+    if (n == "cutoff" || n == "frequency" || n == "resonance" || n == "q" || n == "gain" || n == "volume"
+        || n == "index" || n == "idx" || n == "count" || n == "size" || n == "length" || n == "position" || n == "pos"
+        || n == "offset" || n == "channel" || n == "channels" || n == "i" || n == "j" || n == "k") return true;
+    if (n.find("cutoff") != std::string::npos || n.find("frequency") != std::string::npos || n.find("resonance") != std::string::npos
+        || n.find("parameter") != std::string::npos || n.find("config") != std::string::npos || n.find("coefficient") != std::string::npos
+        || n.find("midi") != std::string::npos || n.find("index") != std::string::npos || n.find("indices") != std::string::npos || n.find("count") != std::string::npos
+        || n.find("length") != std::string::npos || n.find("position") != std::string::npos || n.find("offset") != std::string::npos
+        || n.find("size") != std::string::npos || n.find("mode") != std::string::npos || n.find("bypass") != std::string::npos
+        || n.find("envamt") != std::string::npos || n.find("keytrack") != std::string::npos || n.find("tempo") != std::string::npos) return true;
+    static const std::regex suffix(R"((?:idx|pos|ptr|pointer|gain|amount|coefficient|factor|time|ms|rate|q)$)");
+    if (std::regex_search(n, suffix) && (n.find("ring") != std::string::npos || n.find("circular") != std::string::npos
+        || n.find("line") != std::string::npos || n.find("delay") != std::string::npos || n.find("feedback") != std::string::npos
+        || n.find("prev") != std::string::npos || n.find("last") != std::string::npos || n.find("sample") != std::string::npos
+        || n.find("buffer") != std::string::npos || n.find("read") != std::string::npos || n.find("write") != std::string::npos
+        || n.find("filter") != std::string::npos || n.find("state") != std::string::npos || n.find("tap") != std::string::npos)) return true;
+    if (n.find("delay") != std::string::npos && ((n.size() >= 7 && n.compare(n.size() - 7, 7, "samples") == 0)
+        || (n.size() >= 5 && n.compare(n.size() - 5, 5, "times") == 0)) && n.find("buffer") == std::string::npos) return true;
+    return n == "readpointer" || n == "writepointer" || n == "readpos" || n == "writepos" || n == "readidx" || n == "writeidx";
+}
+
+bool cytomicStateName(const std::string& name)
+{
+    static const std::regex names(R"(^ic[12](?:eq)?(?:l|r|left|right)?$)");
+    return std::regex_match(normalizedName(name), names);
+}
+
+bool stateBufferName(const std::string& name)
+{
+    const auto n = normalizedName(name);
+    if (configurationName(n)) return false;
+    static const std::regex names(R"(^(?:(?:ring|circular)(?:buf(?:fer)?|data|samples?|history|memory|line)?(?:l|r|left|right)?|line(?:buf(?:fer)?|data|samples?|history|memory)?|(?:delay|feedback|comb|allpass|tape)line(?:l|r|left|right)?|(?:delay|feedback|comb|allpass|tape)(?:buf(?:fer)?|history|memory|state|tap|sample)(?:l|r|left|right)?|(?:prev|last)(?:samples?|out(?:put)?|input|in|value|state|memory|left|right|l|r|x|y|z)?(?:l|r|left|right)?|delayed)$)");
+    return std::regex_match(n, names);
+}
+
 bool stateName(const std::string& target)
 {
-    const auto n = lower(leaf(target));
-    return n.find("state") != std::string::npos || n.find("memory") != std::string::npos || n.find("delay") != std::string::npos
-        || n.find("feedback") != std::string::npos || n.find("history") != std::string::npos || n.find("comb") != std::string::npos
+    const auto n = normalizedName(leaf(target));
+    if (configurationName(n)) return false;
+    if (cytomicStateName(n) || stateBufferName(n)) return true;
+    if (n == "state" || n == "memory" || n == "history" || n == "delay" || n == "z1" || n == "z2" || n == "s1" || n == "s2" || n == "z" || n == "s") return true;
+    if (n.find("state") != std::string::npos && n.find("information") == std::string::npos && n.find("xml") == std::string::npos
+        && n.find("copystate") == std::string::npos && n.find("getstate") == std::string::npos && n.find("setstate") == std::string::npos) return true;
+    return n.find("memory") != std::string::npos || n.find("history") != std::string::npos || n.find("comb") != std::string::npos
         || n.find("allpass") != std::string::npos || n.find("apbuf") != std::string::npos || n.find("tankbuf") != std::string::npos
         || n.find("tap") != std::string::npos || n.find("envelope") != std::string::npos || n.find("filter") != std::string::npos
-        || n == "z1" || n == "z2" || n == "s1" || n == "s2" || n == "z" || n == "s";
+        || n.find("feedback") != std::string::npos;
 }
 
 bool stateTarget(const std::string& target)
 {
-    const auto n = lower(leaf(target));
-    if (n == "feedback" || n == "feedbackgain" || n == "feedbackamount" || n == "feedbackcoefficient" || n == "delaytime" || n == "delaysamples" || n == "delayms"
-        || n == "delay" || n == "s" || n.find("mode") != std::string::npos || n.find("bypass") != std::string::npos
-        || n.find("envamt") != std::string::npos || n.find("keytrack") != std::string::npos || n.find("hold") != std::string::npos
-        || n.find("attack") != std::string::npos || n.find("decay") != std::string::npos || n.find("sustain") != std::string::npos || n.find("release") != std::string::npos) return false;
+    const auto n = normalizedName(leaf(target));
+    if (configurationName(n) || n == "feedback" || n == "delay" || n == "s" || n == "inputbuffer" || n == "outputbuffer"
+        || n == "audiobuffer" || n == "parameterbuffer") return false;
+    if (n.find("hold") != std::string::npos || n.find("attack") != std::string::npos || n.find("decay") != std::string::npos
+        || n.find("sustain") != std::string::npos || n.find("release") != std::string::npos) return false;
+    if (cytomicStateName(n) || stateBufferName(n)) return true;
     return n == "state" || n == "memory" || n == "history" || n == "z1" || n == "z2" || n == "s1" || n == "s2"
         || n.find("state") != std::string::npos || n.find("memory") != std::string::npos || n.find("buffer") != std::string::npos
         || n.find("feedbacksample") != std::string::npos || n.find("comb") != std::string::npos || n.find("allpass") != std::string::npos
@@ -647,10 +790,16 @@ bool stateTarget(const std::string& target)
 
 bool feedbackReference(const std::string& expression)
 {
-    const auto n = lower(expression);
-    return n.find("feedback") != std::string::npos || n.find("popsample") != std::string::npos || n.find("readtape") != std::string::npos
-        || n.find("delaybuffer") != std::string::npos || n.find("comb") != std::string::npos || n.find("allpass") != std::string::npos
-        || n.find("tankbuf") != std::string::npos || n.find("apbuf") != std::string::npos;
+    static const std::regex identifiers(R"(\b[A-Za-z_]\w*\b)");
+    for (std::sregex_iterator it(expression.begin(), expression.end(), identifiers), end; it != end; ++it)
+    {
+        const auto n = normalizedName((*it)[0].str());
+        if (configurationName(n)) continue;
+        if (n == "feedback" || n == "feedbacksample" || n == "feedbackstate" || n == "popsample" || n == "readtape"
+            || n.find("comb") == 0 || n.find("allpass") == 0 || n.find("tankbuf") == 0 || n.find("apbuf") == 0
+            || cytomicStateName(n) || stateBufferName(n)) return true;
+    }
+    return false;
 }
 
 bool resetValue(const std::string& value)
@@ -693,6 +842,281 @@ bool recurrence(const std::string& expression, const std::string& target, const 
         if (token == "std" || token == "juce" || token == "Sample" || token == "SampleType") continue;
         for (const auto& value : bindingsFor(docs, file, function, token, position))
             if (recurrence(value, target, docs, file, function, position, depth + 1)) return true;
+    }
+    return false;
+}
+
+struct RawDspArray
+{
+    std::string name;
+    std::string type;
+    std::string owner;
+    std::size_t position = 0;
+    std::vector<std::string> dimensions;
+    bool initialized = false;
+};
+
+std::size_t skipSpace(const std::string& code, std::size_t position)
+{
+    while (position < code.size() && std::isspace(static_cast<unsigned char>(code[position]))) ++position;
+    return position;
+}
+
+std::size_t delimiterClose(const std::string& code, std::size_t open, char left, char right)
+{
+    int depth = 0;
+    for (auto i = open; i < code.size(); ++i)
+    {
+        if (code[i] == left) ++depth;
+        else if (code[i] == right && --depth == 0) return i;
+    }
+    return std::string::npos;
+}
+
+bool headerFile(const std::string& path)
+{
+    const auto extension = lower(fs::path(path).extension().string());
+    return extension == ".h" || extension == ".hh" || extension == ".hpp" || extension == ".hxx" || extension == ".inl" || extension == ".ipp";
+}
+
+bool arrayScope(const Document& doc, std::size_t position, std::string& owner)
+{
+    const auto& code = doc.source.code;
+    const auto line = lineAt(code, position);
+    if (line < doc.source.lines.size())
+    {
+        const auto prefix = trim(doc.source.lines[line]);
+        if (!prefix.empty() && prefix[0] == '#') return false;
+    }
+    int parens = 0, brackets = 0;
+    std::vector<std::size_t> braces;
+    for (std::size_t i = 0; i < position; ++i)
+    {
+        if (code[i] == '(') ++parens; else if (code[i] == ')' && parens > 0) --parens;
+        else if (code[i] == '[') ++brackets; else if (code[i] == ']' && brackets > 0) --brackets;
+        else if (code[i] == '{') braces.push_back(i);
+        else if (code[i] == '}' && !braces.empty()) braces.pop_back();
+    }
+    if (parens != 0 || brackets != 0) return false;
+    if (!braces.empty())
+    {
+        const auto top = braces.back();
+        for (const auto& scope : doc.classes)
+            if (scope.open == top) { owner = scope.name; return true; }
+        if (!headerFile(doc.path)) return false;
+        const auto boundary = code.find_last_of(";{}", top == 0 ? 0 : top - 1);
+        const auto start = boundary == std::string::npos ? 0 : boundary + 1;
+        const auto prefix = code.substr(start, top - start);
+        static const std::regex namespaceScope(R"(\bnamespace(?:\s+[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)?\s*$)");
+        if (std::regex_search(prefix, namespaceScope)) return true;
+        return false;
+    }
+    return headerFile(doc.path);
+}
+
+std::size_t declarationBoundary(const std::string& code, std::size_t position)
+{
+    int parens = 0, brackets = 0, braces = 0;
+    for (auto i = position; i < code.size(); ++i)
+    {
+        const char c = code[i];
+        if (c == '(') ++parens; else if (c == ')' && parens > 0) --parens;
+        else if (c == '[') ++brackets; else if (c == ']' && brackets > 0) --brackets;
+        else if (c == '{') ++braces; else if (c == '}' && braces > 0) --braces;
+        else if (c == '}' && braces == 0) return i;
+        else if (parens == 0 && brackets == 0 && braces == 0 && (c == ',' || c == ';')) return i;
+    }
+    return code.size();
+}
+
+bool dspArrayName(const std::string& name)
+{
+    const auto n = normalizedName(name);
+    if (configurationName(n) || n.find("parameter") != std::string::npos || n.find("config") != std::string::npos
+        || n.find("coefficient") != std::string::npos || n.find("midi") != std::string::npos || n.find("ui") == 0) return false;
+    if (cytomicStateName(n) || stateBufferName(n)) return true;
+    if (n == "delay" || n == "buffer" || n == "data" || n == "sample" || n == "samples" || n == "state" || n == "memory" || n == "history"
+        || n == "input" || n == "output" || n == "audio" || n == "signal" || n == "left" || n == "right"
+        || n == "z1" || n == "z2" || n == "s1" || n == "s2") return true;
+    if (n.find("buffer") != std::string::npos || n.find("history") != std::string::npos || n.find("memory") != std::string::npos
+        || n.find("comb") == 0 || n.find("allpass") == 0 || n.find("apbuf") == 0 || n.find("tankbuf") == 0) return true;
+    return n.find("sampledata") != std::string::npos || n.find("audiodata") != std::string::npos || n.find("signaldata") != std::string::npos;
+}
+
+std::vector<RawDspArray> rawDspArrays(const Document& doc)
+{
+    static const std::regex types(R"(\b(float|double|Sample|SampleType)\b)");
+    std::vector<RawDspArray> result;
+    const auto& code = doc.source.code;
+    for (std::sregex_iterator it(code.begin(), code.end(), types), end; it != end; ++it)
+    {
+        const auto type = (*it)[1].str();
+        const auto typePosition = static_cast<std::size_t>((*it).position());
+        std::string owner;
+        if (!arrayScope(doc, typePosition, owner)) continue;
+        auto position = skipSpace(code, typePosition + type.size());
+        while (position < code.size() && (code.compare(position, 5, "const") == 0 || code.compare(position, 8, "volatile") == 0))
+            position = skipSpace(code, position + (code.compare(position, 5, "const") == 0 ? 5 : 8));
+        while (position < code.size())
+        {
+            position = skipSpace(code, position);
+            if (position == code.size() || !(std::isalpha(static_cast<unsigned char>(code[position])) || code[position] == '_')) break;
+            const auto start = position;
+            while (position < code.size() && identifierChar(code[position])) ++position;
+            const auto name = code.substr(start, position - start);
+            position = skipSpace(code, position);
+            std::vector<std::string> dimensions;
+            while (position < code.size() && code[position] == '[')
+            {
+                const auto close = delimiterClose(code, position, '[', ']');
+                if (close == std::string::npos) break;
+                dimensions.push_back(trim(code.substr(position + 1, close - position - 1)));
+                position = skipSpace(code, close + 1);
+            }
+            if (dimensions.empty() || dimensions.front().empty()) break;
+            bool initialized = false;
+            if (position < code.size() && code[position] == '=') position = skipSpace(code, position + 1);
+            if (position < code.size() && code[position] == '{') initialized = true;
+            if (dspArrayName(name)) result.push_back({ name, type, owner, start, dimensions, initialized });
+            const auto boundary = declarationBoundary(code, position);
+            if (boundary == code.size() || code[boundary] != ',') break;
+            position = boundary + 1;
+        }
+    }
+    return result;
+}
+
+bool zeroInitializer(const std::string& expression)
+{
+    const auto value = literal(expression);
+    if (value && *value == 0.0) return true;
+    const auto clean = compact(expression);
+    return clean == "{}" || std::regex_match(clean, std::regex(R"((?:Sample|SampleType|T|FloatType|float|double)\s*\{\s*\})"));
+}
+
+bool arrayReference(const std::string& expression, const std::string& name)
+{
+    return containsIdentifier(expression, name);
+}
+
+bool arrayStart(const std::string& expression, const std::string& name)
+{
+    if (!arrayReference(expression, name)) return false;
+    const auto clean = compact(expression);
+    if (std::regex_search(clean, std::regex(R"(\b(?:begin|data)\s*\()", std::regex::icase))) return true;
+    if (clean.find('+') != std::string::npos) return std::regex_search(clean, std::regex(R"(\+\s*0(?:\.0*)?[fFlL]?(?:\)|$))"));
+    static const std::regex index(R"(\[\s*([^\]]+)\s*\])");
+    for (std::sregex_iterator it(clean.begin(), clean.end(), index), end; it != end; ++it)
+        if (!zeroInitializer((*it)[1].str())) return false;
+    return true;
+}
+
+bool sameExtent(const std::string& expression, const RawDspArray& array, bool bytes)
+{
+    const auto clean = compact(expression);
+    if (clean.empty()) return false;
+    for (const auto& dimension : array.dimensions) if (!dimension.empty() && clean == compact(dimension)) return true;
+    if (std::regex_search(clean, std::regex(R"(\b(?:size|end|extent|extent_v)\b)", std::regex::icase)) && arrayReference(expression, array.name)) return true;
+    if (std::regex_search(clean, std::regex(R"(sizeof\s*(?:\(\s*)?(?:this\s*->\s*)?[A-Za-z_]*\b)", std::regex::icase)) && arrayReference(expression, array.name))
+    {
+        if (bytes && clean.find('/') == std::string::npos) return true;
+        if (!bytes && clean.find('/') != std::string::npos && std::regex_search(clean, std::regex(R"(sizeof\s*\(?\s*(?:float|double|Sample|SampleType|[A-Za-z_]\w*\s*\[)\b)", std::regex::icase))) return true;
+    }
+    if (bytes && std::regex_search(clean, std::regex(R"(sizeof\s*\(?\s*(?:float|double|Sample|SampleType)\b)", std::regex::icase)))
+    {
+        for (const auto& dimension : array.dimensions) if (!dimension.empty() && clean.find(compact(dimension)) != std::string::npos) return true;
+        if (std::regex_search(clean, std::regex(R"((?:size|count|capacity|length|numSamples|numElements)$)", std::regex::icase))
+            && !std::regex_search(clean, std::regex(R"(half|partial|offset|start)", std::regex::icase))) return true;
+    }
+    const auto numeric = literal(expression);
+    if (numeric && *numeric >= 0)
+    {
+        double extent = 1.0;
+        for (const auto& dimension : array.dimensions)
+        {
+            const auto value = literal(dimension);
+            if (!value) return false;
+            extent *= *value;
+        }
+        if (!bytes) return *numeric == extent;
+        if (array.type == "float") return *numeric == extent * sizeof(float);
+        if (array.type == "double") return *numeric == extent * sizeof(double);
+        return *numeric == extent * sizeof(float) || *numeric == extent * sizeof(double);
+    }
+    if (!bytes && arrayReference(expression, array.name))
+    {
+        if (std::regex_search(clean, std::regex(R"(\+\s*1(?:\)|$))"))) return false;
+        return clean.find('+') != std::string::npos || clean.find('[') != std::string::npos;
+    }
+    if (!bytes && std::regex_match(clean, std::regex(R"((?:[A-Za-z_]\w*)?(?:size|count|capacity|length|numSamples|numElements))", std::regex::icase))
+        && !std::regex_search(clean, std::regex(R"(half|partial|offset|start)", std::regex::icase))) return true;
+    return false;
+}
+
+bool arrayEnd(const std::string& expression, const RawDspArray& array)
+{
+    if (!arrayReference(expression, array.name)) return false;
+    const auto clean = compact(expression);
+    if (std::regex_search(clean, std::regex(R"(\bend\s*\()", std::regex::icase))) return true;
+    const auto plus = clean.find('+');
+    if (plus != std::string::npos) return sameExtent(clean.substr(plus + 1), array, false);
+    static const std::regex index(R"(\[\s*([^\]]+)\s*\])");
+    std::smatch match;
+    std::string last;
+    for (std::sregex_iterator it(clean.begin(), clean.end(), index), end; it != end; ++it) last = (*it)[1].str();
+    if (!last.empty()) return sameExtent(last, array, false);
+    return false;
+}
+
+bool constructorBraceInitialization(const Document& doc, const Function& function, const RawDspArray& array)
+{
+    const auto& code = doc.source.code;
+    const auto open = callOpen(code, function.position + function.name.size());
+    if (open == std::string::npos) return false;
+    const auto close = callClose(code, open);
+    if (close == std::string::npos || close >= function.open) return false;
+    const auto initializer = code.substr(close + 1, function.open - close - 1);
+    const auto names = std::regex(R"((?:[:,])\s*)" + array.name + R"(\s*\{)");
+    return std::regex_search(initializer, names);
+}
+
+bool arrayInitialized(const std::vector<Document>& docs, const RawDspArray& array)
+{
+    if (array.initialized) return true;
+    for (std::size_t other = 0; other < docs.size(); ++other)
+    {
+        const auto& doc = docs[other];
+        for (const auto& function : doc.functions)
+        {
+            if (!initializationFunction(doc, function)) continue;
+            const auto owner = functionOwner(doc, function);
+            if (!array.owner.empty() && owner != array.owner) continue;
+            if (function.name == owner && constructorBraceInitialization(doc, function, array)) return true;
+            const auto body = doc.source.code.substr(function.open + 1, function.close - function.open - 1);
+            for (const auto& call : findCalls(body))
+            {
+                const auto name = lower(call.name);
+                if (name == "clear")
+                {
+                    if (call.receiver.empty() && call.args.empty() && owner == array.owner) return true;
+                    if (normalizedName(leaf(call.receiver)) == "this" && call.args.empty() && owner == array.owner) return true;
+                    if (arrayReference(call.receiver, array.name) && call.args.empty()) return true;
+                    if (!call.args.empty() && arrayReference(call.args[0], array.name)) return true;
+                }
+                if (!call.receiver.empty()) continue;
+                if (name == "fill" && call.args.size() >= 2)
+                {
+                    const auto& value = call.args.back();
+                    if (!zeroInitializer(value)) continue;
+                    if (call.args.size() == 2 && arrayReference(call.args[0], array.name) && arrayStart(call.args[0], array.name)) return true;
+                    if (call.args.size() == 3 && arrayStart(call.args[0], array.name) && arrayEnd(call.args[1], array)) return true;
+                }
+                if (name == "fill_n" && call.args.size() == 3 && arrayStart(call.args[0], array.name)
+                    && zeroInitializer(call.args[2]) && (sameExtent(call.args[1], array, false) || arrayReference(call.args[1], array.name))) return true;
+                if (name == "memset" && call.args.size() == 3 && arrayStart(call.args[0], array.name)
+                    && zeroInitializer(call.args[1]) && sameExtent(call.args[2], array, true)) return true;
+            }
+        }
     }
     return false;
 }
@@ -936,12 +1360,24 @@ bool sanitizerFunction(const std::string& name, const std::vector<Document>& doc
     return false;
 }
 
+bool sanitizerTarget(const std::string& expression)
+{
+    static const std::regex names(R"(\b[A-Za-z_]\w*\b)");
+    for (std::sregex_iterator it(expression.begin(), expression.end(), names), end; it != end; ++it)
+    {
+        const auto n = normalizedName((*it)[0].str());
+        if (configurationName(n)) continue;
+        if (stateName(n) || n == "output" || n == "sample" || n == "filtered") return true;
+    }
+    return false;
+}
+
 bool stateSanitizerUse(const Document& doc, const std::vector<Document>& docs)
 {
-    static const std::regex directRange(R"(!\s*\(\s*([A-Za-z_]\w*)[^;{}]*(?:>=|>)\s*-\d+(?:\.\d*)?[^;{}]*(?:<=|<)\s*\d+(?:\.\d*)?\s*\))");
+    static const std::regex directRange(R"(!\s*\(\s*([A-Za-z_]\w*(?:\s*(?:\.|->)\s*[A-Za-z_]\w*)*(?:\s*\[[^\]]+\])?)[^;{}]*(?:>=|>)\s*-\d+(?:\.\d*)?[^;{}]*(?:<=|<)\s*\d+(?:\.\d*)?\s*\))");
     std::smatch range;
-    if (std::regex_search(doc.source.code, range, directRange) && stateName(range[1].str())) return true;
-    if (stateSanitizer(doc.source.code) && std::regex_search(doc.source.code, std::regex(R"(\b(?:state|memory|output|sample|filtered|delay|envelope|z1|z2)\b)", std::regex::icase))
+    if (std::regex_search(doc.source.code, range, directRange) && sanitizerTarget(range[1].str())) return true;
+    if (stateSanitizer(doc.source.code) && sanitizerTarget(doc.source.code)
         && (doc.source.code.find("reset") != std::string::npos || doc.source.code.find("= 0") != std::string::npos || doc.source.code.find("= {}") != std::string::npos)) return true;
     for (const auto& call : findCalls(doc.source.code))
     {
@@ -949,10 +1385,7 @@ bool stateSanitizerUse(const Document& doc, const std::vector<Document>& docs)
         const auto n = lower(call.name);
         if (n.find("finite") != std::string::npos || n.find("saniti") != std::string::npos || n.find("safe") != std::string::npos)
         {
-            const auto arg = lower(call.args[0]);
-            if (arg.find("state") != std::string::npos || arg.find("memory") != std::string::npos || arg.find("output") != std::string::npos
-                || arg.find("sample") != std::string::npos || arg.find("filtered") != std::string::npos || arg.find("delay") != std::string::npos
-                || arg.find("envelope") != std::string::npos || arg.find("z1") != std::string::npos || arg.find("z2") != std::string::npos)
+            if (sanitizerTarget(call.args[0]))
             {
                 std::set<std::string> seen;
                 if (sanitizerFunction(call.name, docs, seen)) return true;
@@ -977,12 +1410,97 @@ bool stateSanitizerUse(const Document& doc, const std::vector<Document>& docs)
     return false;
 }
 
+bool classNamePosition(const Document& doc, std::size_t position)
+{
+    auto before = position;
+    while (before > 0 && std::isspace(static_cast<unsigned char>(doc.source.code[before - 1]))) --before;
+    auto start = before;
+    while (start > 0 && identifierChar(doc.source.code[start - 1])) --start;
+    const auto token = doc.source.code.substr(start, before - start);
+    return token == "class" || token == "struct" || token == "enum" || token == "namespace";
+}
+
+bool arrayDeclarationPosition(const Document& doc, std::size_t position)
+{
+    auto before = position;
+    while (before > 0 && std::isspace(static_cast<unsigned char>(doc.source.code[before - 1]))) --before;
+    auto start = before;
+    while (start > 0 && identifierChar(doc.source.code[start - 1])) --start;
+    auto token = doc.source.code.substr(start, before - start);
+    if (token == "const" || token == "volatile")
+    {
+        before = start;
+        while (before > 0 && std::isspace(static_cast<unsigned char>(doc.source.code[before - 1]))) --before;
+        start = before;
+        while (start > 0 && identifierChar(doc.source.code[start - 1])) --start;
+        token = doc.source.code.substr(start, before - start);
+    }
+    if (token == "float" || token == "double" || token == "Sample" || token == "SampleType") return true;
+    const auto boundary = doc.source.code.find_last_of(";{}", position == 0 ? 0 : position - 1);
+    const auto from = boundary == std::string::npos ? 0 : boundary + 1;
+    const auto prefix = doc.source.code.substr(from, position - from);
+    static const std::regex declaration(R"(\b(?:float|double|Sample|SampleType)\s+(?:const\s+|volatile\s+)?(?:[A-Za-z_]\w*\s*\[[^\]]*\]\s*,\s*)+$)");
+    return std::regex_search(prefix, declaration);
+}
+
+bool processingPosition(const Document& doc, std::size_t position)
+{
+    const auto index = functionAt(doc.functions, position);
+    if (index < 0) return false;
+    const auto& function = doc.functions[static_cast<std::size_t>(index)];
+    const auto name = lower(function.name);
+    return !initializationFunction(doc, function) && !destructorFunction(doc, function) && !isUiFunction(name)
+        && name != "clear" && name != "reset" && !arrayDeclarationPosition(doc, position);
+}
+
+bool ambiguousIndexUse(const Document& doc, const std::string& name, std::size_t position)
+{
+    if (name != "prev" && name != "last" && name != "line" && name != "ring" && name != "circular") return false;
+    for (const auto& binding : doc.bindings)
+    {
+        if (normalizedName(leaf(binding.target)) != name || binding.position > position || position > binding.position + binding.target.size() + 1) continue;
+        if (resetValue(binding.value)) return true;
+        if (containsIdentifier(binding.value, name) && (binding.value.find('*') != std::string::npos || binding.value.find('/') != std::string::npos)) return false;
+        static const std::regex names(R"(\b[A-Za-z_]\w*\b)");
+        bool saw = false, configOnly = true;
+        for (std::sregex_iterator it(binding.value.begin(), binding.value.end(), names), end; it != end; ++it)
+        {
+            const auto token = normalizedName((*it)[0].str());
+            if (token == name) continue;
+            saw = true;
+            if (!configurationName(token)) { configOnly = false; break; }
+        }
+        if (configOnly && (saw || containsIdentifier(binding.value, name))) return true;
+    }
+    return false;
+}
+
 bool explicitFeedback(const Document& doc)
 {
-    const auto code = lower(doc.source.code);
-    return code.find("feedback") != std::string::npos || code.find("comb") != std::string::npos || code.find("allpass") != std::string::npos
-        || code.find("apbuf") != std::string::npos || code.find("tankbuf") != std::string::npos || code.find("delaybuffer") != std::string::npos
-        || code.find("tapebuffer") != std::string::npos;
+    static const std::regex names(R"(\b[A-Za-z_]\w*\b)");
+    for (std::sregex_iterator it(doc.source.code.begin(), doc.source.code.end(), names), end; it != end; ++it)
+    {
+        const auto position = static_cast<std::size_t>((*it).position());
+        if (classNamePosition(doc, position) || arrayDeclarationPosition(doc, position)) continue;
+        const auto n = normalizedName((*it)[0].str());
+        if (configurationName(n)) continue;
+        if (n == "feedback")
+        {
+            if (std::regex_search(doc.source.code, std::regex(R"(\b(?:pushSample|push|write)\s*\()", std::regex::icase))) return true;
+            for (const auto& binding : doc.bindings)
+                if (normalizedName(leaf(binding.target)) == "feedback" && containsIdentifier(binding.value, "feedback")) return true;
+            continue;
+        }
+        if (n.find("comb") == 0 || n.find("allpass") == 0 || n.find("apbuf") == 0 || n.find("tankbuf") == 0
+            || n.find("feedbackstate") == 0 || n.find("feedbacksample") == 0 || n.find("feedbackbuffer") == 0 || n.find("feedbackline") == 0
+            || n == "delaybuffer" || n == "tapebuffer")
+        {
+            if (processingPosition(doc, position)) return true;
+            for (const auto& binding : doc.bindings)
+                if (normalizedName(leaf(binding.target)) == n && !resetValue(binding.value)) return true;
+        }
+    }
+    return false;
 }
 
 bool nontransparentDsp(const Document& doc)
@@ -992,16 +1510,52 @@ bool nontransparentDsp(const Document& doc)
 
 bool statefulDsp(const Document& doc)
 {
-    return explicitFeedback(doc) || std::regex_search(doc.source.code, std::regex(R"(\b(?:filter|biquad|envelope|delay|reverb|state|Filter|Envelope|DelayLine|Reverb|LadderFilter|StateVariableTPTFilter)\b)", std::regex::icase))
-        || std::regex_search(doc.source.code, std::regex(R"(\b(?:filterState|delayState|feedbackState|lpMemory|filterMemory|envelopeState|biquadState)\b)", std::regex::icase))
-        || std::regex_search(doc.source.code, std::regex(R"(\b(?:setCutoffFrequency(?:Hz)?|setResonance|setQ|setQuality)\b)"));
+    if (explicitFeedback(doc)) return true;
+    static const std::regex names(R"(\b[A-Za-z_]\w*\b)");
+    for (std::sregex_iterator it(doc.source.code.begin(), doc.source.code.end(), names), end; it != end; ++it)
+    {
+        const auto position = static_cast<std::size_t>((*it).position());
+        if (classNamePosition(doc, position) || arrayDeclarationPosition(doc, position)) continue;
+        const auto n = normalizedName((*it)[0].str());
+        if (configurationName(n)) continue;
+        if (n == "filter" || n == "biquad" || n == "envelope" || n == "delay" || n == "reverb" || n == "state"
+            || n == "delayline" || n == "ladderfilter" || n == "statevariabletptfilter" || n == "setcutofffrequency" || n == "setcutofffrequencyhz"
+            || n == "setresonance" || n == "setq" || n == "setquality")
+        {
+            if (processingPosition(doc, position) || (n.find("set") == 0 && functionAt(doc.functions, position) >= 0)) return true;
+        }
+        if (cytomicStateName(n) || stateBufferName(n) || n == "filterstate" || n == "delaystate" || n == "feedbackstate"
+            || n == "lpmemory" || n == "filtermemory" || n == "envelopestate" || n == "biquadstate")
+        {
+            if (ambiguousIndexUse(doc, n, position)) continue;
+            if (processingPosition(doc, position)) return true;
+            for (const auto& binding : doc.bindings)
+                if (normalizedName(leaf(binding.target)) == n && !resetValue(binding.value)) return true;
+        }
+    }
+    return false;
 }
 
 std::size_t firstDspPosition(const Document& doc)
 {
     static const std::regex dsp(R"(\b(?:setCutoffFrequency(?:Hz)?|setResonance|setQ|setQuality|feedback|delayBuffer|tapeBuffer|comb|allpass|apBuf|tankBuf|filter|biquad|envelope|tanh|tanhf|fastTanh|softClip|saturate|Limiter|WaveShaper)\b)", std::regex::icase);
     std::smatch match;
-    return std::regex_search(doc.source.code, match, dsp) ? static_cast<std::size_t>(match.position()) : 0;
+    std::size_t result = std::string::npos;
+    for (std::sregex_iterator it(doc.source.code.begin(), doc.source.code.end(), dsp), end; it != end; ++it)
+    {
+        const auto position = static_cast<std::size_t>((*it).position());
+        if (classNamePosition(doc, position) || arrayDeclarationPosition(doc, position)) continue;
+        result = std::min(result, position);
+    }
+    static const std::regex names(R"(\b[A-Za-z_]\w*\b)");
+    for (std::sregex_iterator it(doc.source.code.begin(), doc.source.code.end(), names), end; it != end; ++it)
+    {
+        const auto position = static_cast<std::size_t>((*it).position());
+        if (classNamePosition(doc, position) || arrayDeclarationPosition(doc, position) || !processingPosition(doc, position)) continue;
+        const auto n = normalizedName((*it)[0].str());
+        if ((cytomicStateName(n) || stateBufferName(n)) && !ambiguousIndexUse(doc, n, position)) result = std::min(result, position);
+    }
+    return result == std::string::npos ? 0 : result;
 }
 
 std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
@@ -1013,9 +1567,14 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
     auto add = [&](std::size_t file, std::size_t position, const std::string& code, const std::string& message)
     {
         const auto line = lineAt(docs[file].source.code, position) + 1;
-        const auto key = std::to_string(file) + ":" + std::to_string(line) + ":" + code;
+        const auto key = std::to_string(file) + ":" + std::to_string(line) + ":" + code + (code == "init" ? ":" + std::to_string(position) : std::string{});
         if (reported.insert(key).second) findings.push_back({ file, line, code, message });
     };
+
+    for (std::size_t file = 0; file < docs.size(); ++file)
+        for (const auto& array : rawDspArrays(docs[file]))
+            if (!arrayInitialized(docs, array))
+                add(file, array.position, "init", "raw DSP array '" + array.name + "' is not initialized; add brace initialization ({}), or zero the entire array with std::fill, std::memset or clear() in its constructor or prepareToPlay().");
 
     bool transparent = false;
     for (const auto& doc : docs) transparent = transparent || transparentMarker(doc);

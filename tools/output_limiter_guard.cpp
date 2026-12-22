@@ -743,10 +743,10 @@ int selfTest()
     expect("annotated master saturation is not authorization", "// " + marker + "\noutput[i] = std::tanh(sample);", 1);
     expect("explicitly requested master control", "// §7: user-requested saturation control\noutput[i] = std::tanh(sample);", 0);
 
-    auto safety = [&](const std::string& label, const std::string& code, const std::set<std::string>& expected)
+    auto safety = [&](const std::string& label, const std::string& code, const std::set<std::string>& expected, const std::string& path = "fixture.cpp")
     {
         std::set<std::string> actual;
-        for (const auto& finding : scanSafety({ { "fixture.cpp", code } })) actual.insert(finding.code);
+        for (const auto& finding : scanSafety({ { path, code } })) actual.insert(finding.code);
         if (actual != expected)
         {
             std::cerr << "FAIL: " << label << " (expected";
@@ -789,12 +789,57 @@ int selfTest()
     safety("feedback with JUCE waveshaper", "void run() { delay.pushSample(0, waveShaper.processSample(input + delayed * feedback)); }" + safeState, {});
     safety("state recurrence without saturation", "void run() { state = input + state * feedback; }" + safeState, { "feedback" });
     safety("state recurrence with saturation", "void run() { state = std::tanh(input + state * feedback); }" + safeState, {});
+    safety("Cytomic ic1eq recurrence without saturation", "void run() { ic1eq = input + ic1eq * gain; }" + safeState, { "feedback" });
+    safety("Cytomic ic2eq cross-state recurrence", "void run() { ic1eq = input + ic2eq * gain; }" + safeState, { "feedback" });
+    safety("Cytomic ic1 and ic2 states with saturation", "void run() { ic1 = std::tanh(input + ic2 * gain); ic2 = std::tanh(input + ic1 * gain); }" + safeState, {});
+    safety("ring buffer indexed feedback without saturation", "void run() { ringBuf[idx] = input + ringBuf[(idx + 1) % size] * gain; }" + safeState, { "feedback" });
+    safety("ring buffer indexed feedback with saturation", "void run() { ringBuf[idx] = std::tanh(input + ringBuf[(idx + 1) % size] * gain); }" + safeState, {});
+    safety("circular buffer and delay line feedback", "void run() { circularBuffer[idx] = input + delayLine[idx] * gain; }" + safeState, { "feedback" });
+    safety("previous sample and last output feedback", "void run() { prevSample = input + lastOut * gain; }" + safeState, { "feedback" });
+    safety("line and ring indices are not audio state", "void run() { lineCount = idx; ringIndex = idx; circularIndex = idx; delayTime = input; cutoff = input; sampleIndex = idx; prev = idx; last = lastIndex; }", {});
+    safety("feedback configuration is not state", "void run() { feedbackGain = input; filterMode = idx; prevIndex = idx; lastPosition = idx; }", {});
+    safety("ring state without sanitizer", "void run() { ringBuf[idx] = input; }", { "state" });
+    safety("Cytomic state without sanitizer", "void run() { ic1eq = input; }", { "state" });
+    safety("Cytomic state sanitizer", "void run() { if (!(ic1eq >= -100.0 && ic1eq <= 100.0)) ic1eq = 0.0; }", {});
+    safety("ring state sanitizer", "void run() { if (!(std::abs(ringBuf[idx]) <= 100)) ringBuf[idx] = 0.0; }", {});
     safety("allpass recurrence through locals", "void run() { const auto bufVal = apBuf[i][idx]; const auto v = input - gain * bufVal; apBuf[i][idx] = v; }" + safeState, { "feedback" });
     safety("missing state sanitizer", "void run() { filter.process(context); }", { "state" });
     safety("isfinite alone is insufficient", "void run() { if (!std::isfinite(state)) state = 0.0; filter.process(context); }", { "state" });
     safety("abs alone does not catch NaN", "void run() { if (std::abs(state) > 100.0) state = 0.0; filter.process(context); }", { "state" });
     safety("bitwise state sanitizer", "bool finiteValue(float value) { return (std::bit_cast<uint32_t>(value) & 0x7f800000u) != 0x7f800000u; } void run() { if (!finiteValue(state)) state = 0.0; filter.process(context); }", {});
     safety("magnitude state sanitizer", "void run() { if (!(state >= -100.0 && state <= 100.0)) state = 0.0; filter.process(context); }", {});
+    safety("uninitialized raw delay buffer", "class DSP { float delayBuffer[1024]; };", { "init" }, "fixture.h");
+    safety("brace-initialized raw delay buffer", "class DSP { float delayBuffer[1024] {}; };", {}, "fixture.h");
+    safety("equals-brace-initialized raw delay buffer", "class DSP { float delayBuffer[1024] = {}; };", {}, "fixture.h");
+    safety("header-scope raw delay buffer", "float delayBuffer[1024];", { "init" }, "fixture.h");
+    safety("raw delay buffer in source class", "class DSP { float delayBuffer[1024]; };", { "init" });
+    safety("local raw delay buffer is not a member", "void run() { float delayBuffer[1024]; }", {});
+    safety("raw configuration arrays are not DSP history", "class DSP { float cutoff[8]; float lineCount[8]; float ringIndex[8]; float delayTimes[8]; };", {}, "fixture.h");
+    safety("raw integer history is not floating point", "class DSP { int delayBuffer[1024]; };", {}, "fixture.h");
+    safety("raw double and Sample arrays", "class DSP { double circularBuffer[8]; Sample ringBuf[8]; SampleType prevSample[8]; };", { "init" }, "fixture.h");
+    safety("std::fill in constructor", "class DSP { float delayBuffer[1024]; DSP() { std::fill(std::begin(delayBuffer), std::end(delayBuffer), 0.0f); } };", {}, "fixture.h");
+    safety("std::fill with array end pointer", "class DSP { float delayBuffer[1024]; DSP() { std::fill(delayBuffer, delayBuffer + 1024, 0.0f); } };", {}, "fixture.h");
+    safety("std::fill_n in prepareToPlay", "class DSP { float delayBuffer[1024]; void prepareToPlay() { std::fill_n(delayBuffer, 1024, 0.0f); } };", {}, "fixture.h");
+    safety("std::fill_n with sizeof count", "class DSP { float delayBuffer[1024]; void prepareToPlay() { std::fill_n(delayBuffer, sizeof(delayBuffer) / sizeof(float), 0.0f); } };", {}, "fixture.h");
+    safety("std::fill with named extent", "class DSP { float delayBuffer[1024]; DSP() { std::fill(delayBuffer, delayBuffer + kDelayBufferSize, 0.0f); } };", {}, "fixture.h");
+    safety("std::memset in prepareToPlay", "class DSP { float delayBuffer[1024]; void prepareToPlay() { std::memset(delayBuffer, 0, sizeof(delayBuffer)); } };", {}, "fixture.h");
+    safety("std::memset without sizeof parentheses", "class DSP { float delayBuffer[1024]; void prepareToPlay() { std::memset(delayBuffer, 0, sizeof delayBuffer); } };", {}, "fixture.h");
+    safety("clear in constructor", "class DSP { float delayBuffer[1024]; DSP() { clear(); } };", {}, "fixture.h");
+    safety("clear receiver in prepareToPlay", "class DSP { float delayBuffer[1024]; void prepareToPlay() { delayBuffer.clear(); } };", {}, "fixture.h");
+    safety("brace initializer list in constructor", "class DSP { float delayBuffer[1024]; DSP() : delayBuffer{} {} };", {}, "fixture.h");
+    safety("constructor initializer list before body", "class DSP { int value; float delayBuffer[1024]; DSP() : value{1}, delayBuffer{} { value = 2; } };", {}, "fixture.h");
+    safety("out-of-class constructor initializer", "class DSP { float delayBuffer[1024]; DSP(); }; DSP::DSP() : delayBuffer{} {}", {}, "fixture.h");
+    safety("wrong class cannot initialize array", "class DSP { float delayBuffer[1024]; }; class Other { Other() { std::memset(delayBuffer, 0, sizeof(delayBuffer)); } };", { "init" }, "fixture.h");
+    safety("destructor cannot initialize array", "class DSP { float delayBuffer[1024]; ~DSP() { std::memset(delayBuffer, 0, sizeof(delayBuffer)); } };", { "init" }, "fixture.h");
+    safety("ordinary function cannot initialize array", "class DSP { float delayBuffer[1024]; void reset() { std::memset(delayBuffer, 0, sizeof(delayBuffer)); } };", { "init" }, "fixture.h");
+    safety("nonzero fill cannot initialize array", "class DSP { float delayBuffer[1024]; DSP() { std::fill(delayBuffer, delayBuffer + 1024, 1.0f); } };", { "init" }, "fixture.h");
+    safety("partial fill cannot initialize array", "class DSP { float delayBuffer[1024]; DSP() { std::fill(delayBuffer, delayBuffer + 1, 0.0f); } };", { "init" }, "fixture.h");
+    safety("partial memset cannot initialize array", "class DSP { float delayBuffer[1024]; DSP() { std::memset(delayBuffer, 0, 1); } };", { "init" }, "fixture.h");
+    safety("unrelated array cannot initialize buffer", "class DSP { float delayBuffer[1024]; float other[1024]; DSP() { std::memset(other, 0, sizeof(other)); } };", { "init" }, "fixture.h");
+    const std::vector<SafetyInput> splitInitialization { { "fixture.h", "class DSP { float delayBuffer[1024]; void prepareToPlay(); };" }, { "fixture.cpp", "void DSP::prepareToPlay() { std::memset(delayBuffer, 0, sizeof(delayBuffer)); }" } };
+    if (!scanSafety(splitInitialization).empty()) { std::cerr << "FAIL: header array initialized in source prepareToPlay\n"; ++failures; }
+    const auto multiple = scanSafety({ { "fixture.h", "class DSP { double circularBuffer[8]; Sample ringBuf[8]; SampleType prevSample[8]; };" } });
+    if (multiple.size() != 3) { std::cerr << "FAIL: each raw DSP array reports init (expected 3, got " << multiple.size() << ")\n"; ++failures; }
     safety("R6 final helper placement (6c230dc)", "void applyOutputSafetyGuard(float* left, float* right, int count) { for (int i=0;i<count;++i) left[i] = juce::jlimit(Sample(-2), Sample(2), left[i]); } void process(Buffer& buffer) { engine.render(buffer); applyOutputSafetyGuard(left, right, count); } void PluginProcessor::processBlock(Buffer& buffer) { process(buffer); }", {});
     safety("Prophet5 feedback-only saturation (5a662b6)", "void run() { feedbackState = std::tanh(input + feedbackState * feedback); }" + safeState, {});
     const std::string historicalFailure = R"(juce::dsp::LadderFilter<float> filter;
