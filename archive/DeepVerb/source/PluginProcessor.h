@@ -1,8 +1,8 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 #include <array>
-#include <cstdint>
 
 class PluginProcessor final : public juce::AudioProcessor
 {
@@ -42,47 +42,22 @@ private:
     static constexpr int numFdnLines = 8;
     static constexpr int numInputDiffusers = 4;
     static constexpr int numTankDiffusers = 4;
-    static constexpr int numErTaps = 8;
+    static constexpr int filterUpdateInterval = 16;
     static constexpr double maxPreDelaySeconds = 0.52;
 
-    struct Biquad
+    using Delay = juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::Linear>;
+    using Smoothed = juce::SmoothedValue<double>;
+
+    // Exponential glide for delay times, so Room Size and Pre-Delay moves bend smoothly
+    struct Glide
     {
-        double a0 = 1.0, a1 = 0.0, a2 = 0.0, b1 = 0.0, b2 = 0.0;
-        double s1 = 0.0, s2 = 0.0;
+        double current = 0.0;
+        double target = 0.0;
 
-        void reset() noexcept { s1 = 0.0; s2 = 0.0; }
-
-        void setLowpass(double freq, double q, double sampleRate) noexcept;
-        void setHighpass(double freq, double q, double sampleRate) noexcept;
-        void setFirstOrderAllpass(double freq, double sampleRate) noexcept;
-
-        double process(double x) noexcept
+        double next(double coef) noexcept
         {
-            const double y = x * a0 + s1;
-            s1 = x * a1 - y * b1 + s2;
-            s2 = x * a2 - y * b2;
-            return y;
-        }
-    };
-
-    struct LR4Crossover
-    {
-        Biquad lp1, lp2, hp1, hp2;
-
-        void reset() noexcept
-        {
-            lp1.reset();
-            lp2.reset();
-            hp1.reset();
-            hp2.reset();
-        }
-
-        void setFrequency(double freq, double sampleRate) noexcept;
-
-        void process(double x, double& lowOut, double& highOut) noexcept
-        {
-            lowOut = lp2.process(lp1.process(x));
-            highOut = hp2.process(hp1.process(x));
+            current += (target - current) * coef;
+            return current;
         }
     };
 
@@ -90,6 +65,8 @@ private:
     void processAudio(juce::AudioBuffer<SampleType>& buffer);
 
     void resetReverbState();
+    void updateParameterTargets();
+    void updateToneFilters();
 
     // Parameters: Space
     juce::AudioParameterFloat* preDelayParam = nullptr;
@@ -115,59 +92,35 @@ private:
     juce::AudioParameterFloat* wetParam = nullptr;
     juce::AudioParameterFloat* volParam = nullptr;
 
-    // Pre-allocated delay buffers
-    juce::AudioBuffer<double> preDelayBuffer;
-    int preDelayBufferSize = 0;
-    int preDelayWritePos = 0;
-    double currentPreDelaySamples = 0.0;
+    // Delay networks (allocated in prepareToPlay)
+    Delay preDelayLine;
+    Delay earlyReflections;
+    Delay inputDiffusers; // Channel = stage * 2 + side
+    Delay tankDiffusers;
+    Delay tank;
 
-    juce::AudioBuffer<double> erBuffer;
-    int erBufferSize = 0;
-    int erWritePos = 0;
+    // Filters, envelope & modulation
+    juce::dsp::FirstOrderTPTFilter<double> tankDamping;
+    std::array<juce::dsp::FirstOrderTPTFilter<double>, 4> dispersion; // L1, L2, R1, R2
+    juce::dsp::StateVariableTPTFilter<double> wetLowCut;
+    juce::dsp::StateVariableTPTFilter<double> wetHighCut;
+    juce::dsp::LinkwitzRileyFilter<double> duckingSplit;
+    juce::dsp::LinkwitzRileyFilter<double> lowMonoSplit;
+    juce::dsp::BallisticsFilter<double> duckingEnvelope;
+    std::array<juce::dsp::Oscillator<double>, numFdnLines> lfos;
 
-    juce::AudioBuffer<double> diffuserBuffers[numInputDiffusers];
-    int diffuserBufferSize = 0;
-    int diffuserWritePos = 0;
-    std::array<double, numInputDiffusers> currentDiffuserDelays {};
+    // Delay-time glides
+    double glideCoef = 0.001;
+    Glide preDelayGlide, earlyGlide, diffuserGlide, tankDiffuserGlide, tankGlide;
 
-    juce::AudioBuffer<double> tankDiffBuffer;
-    int tankDiffBufferSize = 0;
-    int tankDiffWritePos = 0;
-    std::array<double, numTankDiffusers> currentTankDiffDelays {};
+    // Control smoothing
+    Smoothed dryLevel, wetLevel, earlyLevel, widthAmount, sidechainAmount, duckingAmount, diffusionAmount, outputGain;
+    Smoothed dampingHz, dampingMix, lowCutHz, highCutHz, lowMonoHz, lowMonoMix;
+    std::array<Smoothed, numFdnLines> decayGains;
 
-    juce::AudioBuffer<double> fdnBuffer;
-    int fdnBufferSize = 0;
-    int fdnWritePos = 0;
-    std::array<double, numFdnLines> currentFdnDelaySamples {};
-    std::array<double, numFdnLines> fdnDampState {};
-    std::array<double, 4> lfoPhases {};
-
-    // Gold-plate L/R low-mid dispersion allpasses
-    Biquad dispL1, dispL2, dispR1, dispR2;
-
-    // Output tone, crossover & sidechain state
-    std::array<Biquad, maxChannels> wetLowCut {};
-    std::array<Biquad, maxChannels> wetHighCut {};
-    std::array<LR4Crossover, maxChannels> split500Hz {};
-    std::array<LR4Crossover, maxChannels> splitLowMono {};
-    double scEnvelope = 0.0;
-
-    // Parameter smoothing & sample rate state
     double currentSampleRate = 44100.0;
-    double delaySmoothCoef = 0.001;
-    bool stateInitialized = false;
-
-    double dryA = 1.0;
-    double wetA = 0.35;
-    double erA = 0.35;
-    double widthA = 1.0;
-    double sidechainA = 0.40;
-    double duckingA = 0.60;
-    double diffusionA = 0.78;
-    double volGainA = 1.0;
-
-    uint32_t fpdL = 17;
-    uint32_t fpdR = 19;
+    bool prepared = false;
+    bool snapToTargets = true;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
 };
