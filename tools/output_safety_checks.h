@@ -953,7 +953,7 @@ std::vector<RawDspArray> rawDspArrays(const Document& doc)
         const auto type = (*it)[1].str();
         const auto typePosition = static_cast<std::size_t>((*it).position());
         std::string owner;
-        if (!arrayScope(doc, typePosition, owner)) continue;
+        bool scopeChecked = false, allowedScope = false;
         auto position = skipSpace(code, typePosition + type.size());
         while (position < code.size() && (code.compare(position, 5, "const") == 0 || code.compare(position, 8, "volatile") == 0))
             position = skipSpace(code, position + (code.compare(position, 5, "const") == 0 ? 5 : 8));
@@ -973,7 +973,17 @@ std::vector<RawDspArray> rawDspArrays(const Document& doc)
                 dimensions.push_back(trim(code.substr(position + 1, close - position - 1)));
                 position = skipSpace(code, close + 1);
             }
-            if (dimensions.empty() || dimensions.front().empty()) break;
+            if (dimensions.empty())
+            {
+                if (position < code.size() && code[position] == '(') break;
+                const auto boundary = declarationBoundary(code, position);
+                if (boundary == code.size() || code[boundary] != ',') break;
+                position = boundary + 1;
+                continue;
+            }
+            if (dimensions.front().empty()) break;
+            if (!scopeChecked) { allowedScope = arrayScope(doc, typePosition, owner); scopeChecked = true; }
+            if (!allowedScope) break;
             bool initialized = false;
             if (position < code.size() && code[position] == '=') position = skipSpace(code, position + 1);
             if (position < code.size() && code[position] == '{') initialized = true;

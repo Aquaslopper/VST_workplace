@@ -817,6 +817,7 @@ int selfTest()
     safety("raw configuration arrays are not DSP history", "class DSP { float cutoff[8]; float lineCount[8]; float ringIndex[8]; float delayTimes[8]; };", {}, "fixture.h");
     safety("raw integer history is not floating point", "class DSP { int delayBuffer[1024]; };", {}, "fixture.h");
     safety("raw double and Sample arrays", "class DSP { double circularBuffer[8]; Sample ringBuf[8]; SampleType prevSample[8]; };", { "init" }, "fixture.h");
+    safety("raw array after another declarator", "class DSP { float value, delayBuffer[1024]; };", { "init" }, "fixture.h");
     safety("std::fill in constructor", "class DSP { float delayBuffer[1024]; DSP() { std::fill(std::begin(delayBuffer), std::end(delayBuffer), 0.0f); } };", {}, "fixture.h");
     safety("std::fill with array end pointer", "class DSP { float delayBuffer[1024]; DSP() { std::fill(delayBuffer, delayBuffer + 1024, 0.0f); } };", {}, "fixture.h");
     safety("std::fill_n in prepareToPlay", "class DSP { float delayBuffer[1024]; void prepareToPlay() { std::fill_n(delayBuffer, 1024, 0.0f); } };", {}, "fixture.h");
