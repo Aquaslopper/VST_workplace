@@ -58,8 +58,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
-    // Sync is created first so the Time / Offset strings can react to it, but
-    // added at its panel position (the layout order is the host param order).
     auto syncParam = std::make_unique<BoolParam> (juce::ParameterID {"sync", 1}, "Sync", false);
     const auto* syncRaw = syncParam.get();
 
@@ -340,9 +338,9 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
             bypassMix = 1.0f;
             for (int ch = 0; ch < mainOutput.getNumChannels(); ++ch)
             {
-                // §7: channel index clamped to the available input channels on the bypass copy path
+     
                 const auto* in = mainInput.getReadPointer (
-                    juce::jmin (ch, mainInput.getNumChannels() - 1)); // §7: clamp channel index before bus read
+                    juce::jmin (ch, mainInput.getNumChannels() - 1)); /
                 auto* out = mainOutput.getWritePointer (ch);
                 for (int i = 0; i < numSamples; ++i)
                     out[i] = in[i];
@@ -426,8 +424,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
         }
     }
 
-    // §7: final hard safety clamp at +/-2.0 dBFS on every channel the bus
-    // leaves the plugin with (covers bypass, engine and cleared channels).
+
     using SampleBits = std::conditional_t<std::is_same_v<Sample, float>, std::uint32_t, std::uint64_t>;
     constexpr SampleBits exponentMask = std::is_same_v<Sample, float>
         ? static_cast<SampleBits> (0x7f800000u)
@@ -437,10 +434,10 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
         auto* out = buffer.getWritePointer (ch);
         for (int i = 0; i < numSamples; ++i)
         {
-            // Bitwise exponent test remains valid in optimized /fp:fast builds.
+            
             const auto bits = std::bit_cast<SampleBits> (out[i]);
             if ((bits & exponentMask) == exponentMask)
-                out[i] = Sample (0); // §7: discard NaN/Inf before applying the final bound
+                out[i] = Sample (0); 
             else
                 out[i] = static_cast<Sample> (std::clamp (static_cast<double> (out[i]), -2.0, 2.0)); // §7: final output-safety bound
         }
