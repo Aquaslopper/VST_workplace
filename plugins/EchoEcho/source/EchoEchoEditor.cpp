@@ -122,10 +122,6 @@ public:
         addAndMakeVisible (nameLabel);
 
         slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        // AudioProcessorParameter::getValue() and setValueNotifyingHost() use
-        // normalized 0..1 values. Leaving JUCE's default 0..10 slider range
-        // made every custom knob change ten times too fast and drove parameters
-        // to their limits after only a short drag.
         slider.setRange (0.0, 1.0, 0.0);
         slider.setMouseDragSensitivity (250);
         slider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
@@ -215,9 +211,6 @@ private:
 
     void updateLabelText()
     {
-        // Read the live slider position rather than the parameter's cached
-        // current-value text. This keeps the on-control readout moving with
-        // every drag update, including hosts that defer parameter callbacks.
         const auto text = (isHovered || isDragging)
             ? param.getText (static_cast<float> (slider.getValue()), 0)
             : label;
@@ -237,9 +230,7 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EchoControl)
 };
 
-//==============================================================================
-// Vertical detent switch: recessed slot with a ball at the selected detent
-// plus the detent names down the right side (Mode / Type).
+
 class EchoEchoEditor::DetentSwitch final : public juce::Slider,
                                            private juce::AudioProcessorParameter::Listener
 {
@@ -375,8 +366,6 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DetentSwitch)
 };
 
-//==============================================================================
-// Momentary Trig button - writes 1 only while held and only in Triggered mode.
 class EchoEchoEditor::TrigButton final : public juce::Button,
                                          private juce::AudioProcessorParameter::Listener
 {
@@ -453,8 +442,7 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrigButton)
 };
 
-//==============================================================================
-// Small latch square with its caption (Keep Pitch / Sync / Ping-Pong / Diffusion).
+
 class EchoEchoEditor::MiniLatch final : public juce::Button,
                                         private juce::AudioProcessorParameter::Listener
 {
@@ -553,8 +541,6 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MiniLatch)
 };
 
-//==============================================================================
-// Header bypass toggle lever.
 class EchoEchoEditor::BypassLever final : public juce::Button,
                                           private juce::AudioProcessorParameter::Listener
 {
@@ -601,7 +587,7 @@ public:
         {
             setToggleState (param.getValue() >= 0.5f, juce::dontSendNotification);
             repaint();
-            editor.repaint (114, 25, 50, 40); // On/Off captions live in the editor paint
+            editor.repaint (114, 25, 50, 40); 
         }
     }
 
@@ -688,9 +674,6 @@ EchoEchoEditor::EchoEchoEditor (PluginProcessor& processor)
 
     panKnob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     panKnob.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-    // Unlike EchoControl knobs, Pan uses an APVTS attachment, so use JUCE's
-    // value popup to keep its actual L/C/R parameter value visible on hover
-    // and while dragging.
     panKnob.setPopupDisplayEnabled (true, true, this);
     panKnob.setDoubleClickReturnValue (true, 0.0);
     panKnob.setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -759,9 +742,6 @@ void EchoEchoEditor::placeEcho (const char* id, const juce::String& label,
 void EchoEchoEditor::resized()
 {
     BasePluginEditor::resized();
-
-    // The base lays the preset bar at y=8; the original device centres the
-    // patch strip lower in the header band (y 29..55).
     for (auto* child : getChildren())
         if (child->getHeight() == 26 && child->getY() == 8)
             child->setTopLeftPosition (child->getX(), 29);
@@ -1023,7 +1003,7 @@ void EchoEchoEditor::paint (juce::Graphics& g)
     g.setColour (Col::accent);
     g.drawRoundedRectangle (172.5f, 37.5f, 68.0f, 17.0f, 3.0f, 1.4f);
     g.setFont (hardware().makeBoldFont (12.0f));
-    g.drawText ("THE", 173, 37, 67, 18, juce::Justification::centred, false);
+    g.drawText ("ECHO", 173, 37, 67, 18, juce::Justification::centred, false);
 
     g.setColour (Col::wordmark);
     g.setFont (hardware().makeBoldFont (36.0f));
