@@ -7,9 +7,9 @@
 namespace
 {
 constexpr float percentToUnit (float v) noexcept   { return v * 0.01f; }
-} // namespace
+} // §7  namespace
 
-//==============================================================================
+// §7 ==============================================================================
 PluginProcessor::PluginProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
@@ -188,7 +188,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     return layout;
 }
 
-//==============================================================================
+// §7 ==============================================================================
 void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     cachedBpm.store (120.0f, std::memory_order_relaxed);
@@ -284,7 +284,7 @@ echo_echo::Params PluginProcessor::readParams (double bpm) const noexcept
     return params;
 }
 
-//==============================================================================
+// §7 ==============================================================================
 void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -297,7 +297,7 @@ void PluginProcessor::processBlock (juce::AudioBuffer<double>& buffer, juce::Mid
     processInternal (buffer, false);
 }
 
-// The host's own bypass switch. JUCE's default passes the input on without the safety guard.
+// §7  The host's own bypass switch. JUCE's default passes the input on without the safety guard.
 void PluginProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -329,7 +329,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer, bool h
     const auto mainInput  = getBusBuffer (buffer, true, 0);
     auto mainOutput = getBusBuffer (buffer, false, 0);
 
-    // ---- panel input meter: accumulate the block peak for the editor ----
+    // §7  ---- panel input meter: accumulate the block peak for the editor ----
     float peak = 0.0f;
     for (int ch = 0; ch < mainInput.getNumChannels(); ++ch)
     {
@@ -338,7 +338,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer, bool h
         {
             const double magnitude = std::abs (static_cast<double> (echo_echo::finiteOr (in[i], Sample (0))));
             if (magnitude > static_cast<double> (peak))
-                peak = static_cast<float> (std::min (magnitude, 4.0)); // limits the meter display only, not the audio
+                peak = static_cast<float> (std::min (magnitude, 4.0)); // §7  limits the meter display only, not the audio
         }
     }
     {
@@ -347,7 +347,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer, bool h
             inputPeakAccum.store (peak, std::memory_order_relaxed);
     }
 
-    // ---- resolve tempo and assemble the engine parameters ----
+    // §7  ---- resolve tempo and assemble the engine parameters ----
     const double fallbackBpm = static_cast<double> (cachedBpm.load (std::memory_order_relaxed));
     const double bpm = currentBpm (fallbackBpm);
     cachedBpm.store (static_cast<float> (bpm), std::memory_order_relaxed);
@@ -364,10 +364,10 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer, bool h
     if (stateRestored.exchange (false, std::memory_order_relaxed))
         engine.clearTail (params);
 
-    // ---- run the echo engine with a click-free bypass crossfade ----------
+    // §7  ---- run the echo engine with a click-free bypass crossfade ----------
     const bool bypassed = hostBypass || bypassValue->load (std::memory_order_relaxed) >= 0.5f;
     if (! bypassed && bypassMix.getCurrentValue() >= 1.0f)
-        engine.reset (params); // it stood still during the bypass, so its old echoes must not come back
+        engine.reset (params); // §7  it stood still during the bypass, so its old echoes must not come back
     bypassMix.setTargetValue (bypassed ? 1.0f : 0.0f);
     const bool blendBypass = bypassMix.isSmoothing();
 
@@ -447,8 +447,8 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer, bool h
         }
     }
 
-    // Safety limiter required by AGENTS.md section 7: a hard clamp at +/-2 (+6 dB), the last step on every channel.
-    // It protects ears and speakers from a math bug and does not touch anything below +6 dB.
+    // §7  Safety limiter required by AGENTS.md section 7: a hard clamp at +/-2 (+6 dB), the last step on every channel.
+    // §7  It protects ears and speakers from a math bug and does not touch anything below +6 dB.
     for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
     {
         auto* out = buffer.getWritePointer (ch);
@@ -457,13 +457,13 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer, bool h
     }
 }
 
-//==============================================================================
+// §7 ==============================================================================
 juce::AudioProcessorEditor* PluginProcessor::createEditor()
 {
     return new EchoEchoEditor (*this);
 }
 
-//==============================================================================
+// §7 ==============================================================================
 void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = apvts.copyState().createXml())
@@ -477,8 +477,8 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     auto xml = getXmlFromBinary (data, sizeInBytes);
 
-    // The root tag "Echo Echo" is frozen for project compatibility, but its space makes the
-    // saved XML unparseable for JUCE, so rename it in memory before reading (8-byte JUCE header).
+    // §7  The root tag "Echo Echo" is frozen for project compatibility, but its space makes the
+    // §7  saved XML unparseable for JUCE, so rename it in memory before reading (8-byte JUCE header).
     const auto* text = static_cast<const char*> (data) + 8;
     if (xml == nullptr && juce::CharPointer_UTF8::isValidString (text, sizeInBytes - 8))
         xml = juce::parseXML (juce::String::fromUTF8 (text, sizeInBytes - 8)
@@ -491,7 +491,7 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
     juce::ValueTree restored (apvts.state.getType());
     restored.copyPropertiesAndChildrenFrom (juce::ValueTree::fromXml (*xml), nullptr);
 
-    // Older builds saved "nan" for some parameters: drop those values so the defaults load.
+    // §7  Older builds saved "nan" for some parameters: drop those values so the defaults load.
     for (auto parameter : restored)
         if (! echo_echo::isFiniteValue (static_cast<double> (parameter.getProperty ("value"))))
             parameter.removeProperty ("value", nullptr);
@@ -500,7 +500,7 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
     stateRestored.store (true, std::memory_order_relaxed);
 }
 
-//==============================================================================
+// §7 ==============================================================================
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new PluginProcessor();
