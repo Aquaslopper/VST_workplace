@@ -19,12 +19,9 @@ namespace fs = std::filesystem;
 
 namespace
 {
-constexpr const char* sectionMarker = "\xC2\xA7" "7";
-
 struct Source
 {
     std::string code;
-    std::vector<std::string> comments;
     std::vector<std::string> lines;
 };
 
@@ -62,16 +59,9 @@ Source maskSource(const std::string& input)
 {
     Source result;
     result.code = input;
-    result.comments.resize(1);
-    std::size_t line = 0;
     auto blank = [&](std::size_t i)
     {
-        if (result.code[i] == '\n')
-        {
-            ++line;
-            if (line == result.comments.size()) result.comments.emplace_back();
-        }
-        else if (result.code[i] != '\r') result.code[i] = ' ';
+        if (result.code[i] != '\n' && result.code[i] != '\r') result.code[i] = ' ';
     };
 
     for (std::size_t i = 0; i < input.size();)
@@ -79,20 +69,12 @@ Source maskSource(const std::string& input)
         if (input[i] == '/' && i + 1 < input.size() && input[i + 1] == '/')
         {
             blank(i++); blank(i++);
-            while (i < input.size() && input[i] != '\n')
-            {
-                result.comments[line] += input[i];
-                blank(i++);
-            }
+            while (i < input.size() && input[i] != '\n') blank(i++);
         }
         else if (input[i] == '/' && i + 1 < input.size() && input[i + 1] == '*')
         {
             blank(i++); blank(i++);
-            while (i < input.size() && !(input[i] == '*' && i + 1 < input.size() && input[i + 1] == '/'))
-            {
-                if (input[i] != '\n') result.comments[line] += input[i];
-                blank(i++);
-            }
+            while (i < input.size() && !(input[i] == '*' && i + 1 < input.size() && input[i + 1] == '/')) blank(i++);
             if (i < input.size()) { blank(i++); blank(i++); }
         }
         else if (input[i] == 'R' && i + 1 < input.size() && input[i + 1] == '"')
@@ -142,31 +124,6 @@ Source maskSource(const std::string& input)
         result.code += result.lines[i];
     }
     return result;
-}
-
-bool hasRationale(const std::string& text)
-{
-    const auto marker = text.find(sectionMarker);
-    if (marker == std::string::npos) return false;
-    auto reason = trim(text.substr(marker + std::string(sectionMarker).size()));
-    while (!reason.empty() && (reason.front() == ':' || reason.front() == '-' || reason.front() == '*'))
-        reason = trim(reason.substr(1));
-    return std::any_of(reason.begin(), reason.end(), [](unsigned char c) { return std::isalnum(c); });
-}
-
-bool annotated(const Source& source, std::size_t line)
-{
-    if (line >= source.lines.size()) return false;
-    if (hasRationale(source.comments[line])) return true;
-    std::string preceding;
-    for (std::size_t offset = 1; offset <= 3 && offset <= line; ++offset)
-    {
-        const auto previous = line - offset;
-        if (!trim(source.lines[previous]).empty() || source.comments[previous].empty()) break;
-        preceding = source.comments[previous] + "\n" + preceding;
-        if (hasRationale(preceding)) return true;
-    }
-    return false;
 }
 
 std::size_t lineAt(const std::string& code, std::size_t position)
@@ -383,22 +340,6 @@ bool isDefinition(const std::string& code, std::size_t position, std::size_t clo
 
 #include "output_safety_checks.h"
 
-bool explicitMasterUse(const Source& source, std::size_t line)
-{
-    std::string comments = source.comments[line];
-    for (std::size_t offset = 1; offset <= 3 && offset <= line; ++offset)
-    {
-        const auto previous = line - offset;
-        if (!trim(source.lines[previous]).empty() || source.comments[previous].empty()) break;
-        comments += " " + source.comments[previous];
-    }
-    const auto text = lower(comments);
-    return text.find(sectionMarker) != std::string::npos
-        && (text.find("user-requested") != std::string::npos || text.find("explicitly requested") != std::string::npos
-            || text.find("requested by user") != std::string::npos
-            || (text.find("explicit") != std::string::npos && text.find("control") != std::string::npos));
-}
-
 bool stereoAverage(const std::string& expression, double factor)
 {
     if (factor != 0.5) return false;
@@ -451,7 +392,7 @@ std::vector<Finding> scan(const std::string& input)
     auto add = [&](std::size_t position, const std::string& operation)
     {
         const auto line = lineAt(code, position);
-        if (reported.insert(line).second && !annotated(source, line)) findings.push_back({ line + 1, operation });
+        if (reported.insert(line).second) findings.push_back({ line + 1, operation });
     };
     auto masterFinding = [&](std::size_t position, const std::string& operation)
     {
@@ -476,8 +417,8 @@ std::vector<Finding> scan(const std::string& input)
         const auto target = assignmentTarget(code, position);
         const auto index = functionAt(doc.functions, position);
         const auto function = index >= 0 ? doc.functions[static_cast<std::size_t>(index)].name : std::string{};
-        if (masterTarget(target, outputs, function) && !explicitMasterUse(source, lineAt(code, position)))
-            masterFinding(position, "master-bus saturation (unrequested)");
+        if (masterTarget(target, outputs, function))
+            masterFinding(position, "master-bus saturation");
         else add(position, (*it)[1].str());
     }
 
@@ -560,8 +501,6 @@ std::vector<Finding> scan(const std::string& input)
         const auto function = binding.function >= 0 ? doc.functions[static_cast<std::size_t>(binding.function)].name : std::string{};
         if (!masterTarget(binding.target, outputs, function)) continue;
         if (isUiFunction(function)) continue;
-        const auto line = lineAt(code, binding.position);
-        if (annotated(source, line) && explicitMasterUse(source, line)) continue;
         std::smatch match;
         bool cut = false;
         if (std::regex_search(binding.value, match, gainMultiply))
@@ -595,8 +534,6 @@ std::vector<Finding> scan(const std::string& input)
         const auto index = functionAt(doc.functions, position);
         const auto function = index >= 0 ? doc.functions[static_cast<std::size_t>(index)].name : std::string{};
         if (!masterTarget(target, outputs, function)) continue;
-        const auto line = lineAt(code, position);
-        if (annotated(source, line) && explicitMasterUse(source, line)) continue;
         const auto value = fixedGain((*it)[3].str(), doc, position);
         if (value && (((*it)[2].str() == "*" && *value > 0.0 && *value < 1.0) || ((*it)[2].str() == "/" && *value > 1.0)))
             masterFinding(position, "arbitrary master-bus gain cut (fixed gain below unity)");
@@ -606,8 +543,6 @@ std::vector<Finding> scan(const std::string& input)
         const auto name = lower(call.name);
         if (name != "applygain" && name != "applygainramp" && name != "multiply") continue;
         if (!masterTarget(call.receiver, outputs, {}) || call.args.empty()) continue;
-        const auto line = lineAt(code, call.position);
-        if (annotated(source, line) && explicitMasterUse(source, line)) continue;
         const auto index = call.args.size() == 1 ? 0 : call.args.size() == 4 ? 3 : std::string::npos;
         if (index != std::string::npos)
         {
@@ -700,13 +635,9 @@ int selfTest()
             ++failures;
         }
     };
-    const std::string marker = std::string(sectionMarker) + ": intentional output safety guard";
-    expect("unannotated clamp", "output[i] = std::clamp(sample, -1.0f, 1.0f);", 1);
-    expect("annotated clamp", "// " + marker + "\noutput[i] = std::clamp(sample, -2.0f, 2.0f);", 0);
-    expect("inline annotation", "output[i] = juce::jlimit(-2.0f, 2.0f, sample); // " + marker, 0);
-    expect("block annotation", "/* " + marker + " */\noutput[i] = std::clamp(sample, -2.0f, 2.0f);", 0);
-    expect("marker without reason", "// " + std::string(sectionMarker) + "\noutput[i] = std::clamp(sample, -2.0f, 2.0f);", 1);
-    expect("marker in string", "const char* s = \"// " + marker + "\";\noutput[i] = std::clamp(sample, -1.0f, 1.0f);", 1);
+    expect("output clamp", "output[i] = std::clamp(sample, -1.0f, 1.0f);", 1);
+    expect("comments are not evidence", "// intentional output safety guard\noutput[i] = std::clamp(sample, -2.0f, 2.0f);", 1);
+    expect("code after a string", "const char* s = \"// text\";\noutput[i] = std::clamp(sample, -1.0f, 1.0f);", 1);
     expect("commented-out limiter", "// output[i] = std::tanh(sample);", 0);
     expect("raw string", "auto s = R\"tag(std::tanh(sample))tag\";", 0);
     expect("parameter clamp", "const auto gain = std::clamp(gainDb, -24.0f, 24.0f);", 0);
@@ -730,8 +661,6 @@ int selfTest()
     expect("UI function", "void paint() { auto x = std::tanh(value); }", 0);
     expect("master fixed gain", "output[i] *= 0.5f;", 1);
     expect("master buffer gain", "buffer.applyGain(0.5f);", 1);
-    expect("annotated arbitrary master gain", "// §7: prevent clipping\noutput[i] *= 0.5f;", 1);
-    expect("explicitly requested master gain", "// §7: user-requested master gain\noutput[i] *= 0.5f;", 0);
     expect("master named fixed gain", "const float masterGain = 0.5f; output[i] *= masterGain;", 1);
     expect("global master fixed gain", "const float masterGain = 0.5f; void process() { output[i] *= masterGain; }", 1);
     expect("stereo averaging", "output[i] = (left[i] + right[i]) * 0.5f;", 0);
@@ -740,8 +669,6 @@ int selfTest()
     expect("event sample bound", "const int eventSample = juce::jlimit(0, numSamples, metadata.samplePosition);", 0);
     expect("parameter struct named in", "s.lfoWave = std::clamp(in.lfoWave, 0, 2);", 0);
     expect("envelope level bound", "void process() { if (level >= 1.0) level = 1.0; }", 0);
-    expect("annotated master saturation is not authorization", "// " + marker + "\noutput[i] = std::tanh(sample);", 1);
-    expect("explicitly requested master control", "// §7: user-requested saturation control\noutput[i] = std::tanh(sample);", 0);
 
     auto safety = [&](const std::string& label, const std::string& code, const std::set<std::string>& expected, const std::string& path = "fixture.cpp")
     {
@@ -770,9 +697,7 @@ int selfTest()
     safety("pointer final guard", "void PluginProcessor::processBlock(Buffer& buffer) { engine.process(buffer); buffer.getWritePointer(0)[i] = std::clamp(sample, -2.0f, 2.0f); }", {});
     safety("named final bound", "constexpr float kSafetyLimit = 2.0f; void PluginProcessor::processBlock(Buffer& buffer) { output[i] = std::clamp(sample, -kSafetyLimit, kSafetyLimit); }", {});
     safety("nested min max final bound", "void PluginProcessor::processBlock(Buffer& buffer) { output[i] = std::min(2.0f, std::max(sample, -2.0f)); }", {});
-    safety("transparent routing", "// §7: transparent plugin — routing only\nvoid PluginProcessor::processBlock(Buffer& buffer) { processAudio(buffer); }", {});
-    safety("transparent marker cannot hide DSP", "// §7: transparent plugin — routing only\nvoid PluginProcessor::processBlock(Buffer& buffer) { filter.setCutoffFrequency(std::min(cutoff, sampleRate * 0.45)); }", { "transparent", "state", "output-guard" });
-    safety("transparent marker cannot hide saturation", "// §7: transparent plugin — routing only\nvoid PluginProcessor::processBlock(Buffer& buffer) { output[i] = std::tanh(sample); }", { "transparent", "output-guard" });
+    safety("routing without final guard", "void PluginProcessor::processBlock(Buffer& buffer) { processAudio(buffer); }", { "output-guard" });
     safety("safe cutoff", "void run() { filter.setCutoffFrequency(std::min(cutoff, sampleRate * 0.45)); }" + safeState, {});
     safety("Nyquist equality", "void run() { filter.setCutoffFrequency(sampleRate * 0.5); }" + safeState, { "cutoff" });
     safety("unbounded cutoff", "void run() { filter.setCutoffFrequency(cutoff); }" + safeState, { "cutoff" });
@@ -781,8 +706,7 @@ int selfTest()
     safety("unsafe ladder resonance", "juce::dsp::LadderFilter<float> filter; void run() { filter.setResonance(1.0f); }" + safeState, { "resonance" });
     safety("safe TPT Q", "juce::dsp::StateVariableTPTFilter<float> filter; void run() { filter.setResonance(8.0f); }" + safeState, {});
     safety("unsafe TPT Q", "juce::dsp::StateVariableTPTFilter<float> filter; void run() { filter.setResonance(12.0f); }" + safeState, { "resonance" });
-    safety("explicit gain-compensated self oscillation", "juce::dsp::LadderFilter<float> filter; void run() { const auto compensation = 0.5f; // §7: self-oscillation explicitly requested and gain-compensated\n filter.setResonance(1.0f); output[i] *= compensation; }" + safeState, {});
-    safety("self oscillation comment without compensation", "juce::dsp::LadderFilter<float> filter; void run() { // §7: self-oscillation explicitly requested and gain-compensated\n filter.setResonance(1.0f); }" + safeState, { "resonance" });
+    safety("gain-compensated self oscillation", "juce::dsp::LadderFilter<float> filter; void run() { const auto compensation = 0.5f; filter.setResonance(1.0f); output[i] *= compensation; }" + safeState, { "resonance" });
     safety("Keks Q mapping (4af80c2)", "juce::dsp::StateVariableTPTFilter<double> filter; static constexpr double kMinResonance = 0.7071067811865476; static constexpr double kMaxResonance = 8.0; void run() { const auto normalized = std::clamp(resonance, 0.0, 1.0); const auto q = kMinResonance * std::pow(kMaxResonance / kMinResonance, normalized); filter.setResonance(q); }" + safeState, {});
     safety("feedback without saturation", "void run() { delay.pushSample(0, input + delayed * feedback); }" + safeState, { "feedback" });
     safety("feedback with saturation", "void run() { delay.pushSample(0, std::tanh(input + delayed * feedback)); }" + safeState, {});
@@ -879,10 +803,7 @@ int main(int argc, char** argv)
             groups[groupKey(file)].push_back({ displayPath(file), text });
             for (const auto& finding : scan(text))
             {
-                std::cerr << displayPath(file) << ':' << finding.line << ": [limiter] " << finding.operation << ".";
-                if (finding.operation.find("master-bus") != std::string::npos)
-                    std::cerr << " Remove it unless explicitly requested.";
-                std::cerr << '\n';
+                std::cerr << displayPath(file) << ':' << finding.line << ": [limiter] " << finding.operation << ".\n";
                 ++candidates;
             }
         }
