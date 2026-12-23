@@ -429,16 +429,25 @@ public:
         juce::Button::mouseUp (e);
     }
 
-private:
-    void parameterValueChanged (int, float newValue) override
+    void syncIfDirty()
     {
-        setToggleState (newValue >= 0.5f, juce::dontSendNotification);
-        repaint();
+        if (dirty.exchange (false, std::memory_order_acquire))
+        {
+            setToggleState (param.getValue() >= 0.5f, juce::dontSendNotification);
+            repaint();
+        }
+    }
+
+private:
+    void parameterValueChanged (int, float) override
+    {
+        dirty.store (true, std::memory_order_release);
     }
     void parameterGestureChanged (int, bool) override {}
 
     EchoEchoEditor& editor;
     juce::AudioProcessorParameter& param;
+    std::atomic<bool> dirty { false };
     std::atomic<float>* modeRaw = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrigButton)
@@ -519,16 +528,25 @@ public:
         juce::Button::mouseDown (e);
     }
 
-private:
-    void parameterValueChanged (int, float newValue) override
+    void syncIfDirty()
     {
-        setToggleState (newValue >= 0.5f, juce::dontSendNotification);
-        repaint();
+        if (dirty.exchange (false, std::memory_order_acquire))
+        {
+            setToggleState (param.getValue() >= 0.5f, juce::dontSendNotification);
+            repaint();
+        }
+    }
+
+private:
+    void parameterValueChanged (int, float) override
+    {
+        dirty.store (true, std::memory_order_release);
     }
     void parameterGestureChanged (int, bool) override {}
 
     EchoEchoEditor& editor;
     juce::AudioProcessorParameter& param;
+    std::atomic<bool> dirty { false };
     juce::String text;
     Place place;
 
@@ -577,17 +595,26 @@ public:
         juce::Button::mouseDown (e);
     }
 
-private:
-    void parameterValueChanged (int, float newValue) override
+    void syncIfDirty()
     {
-        setToggleState (newValue >= 0.5f, juce::dontSendNotification);
-        repaint();
-        editor.repaint (114, 25, 50, 40); // On/Off captions live in the editor paint
+        if (dirty.exchange (false, std::memory_order_acquire))
+        {
+            setToggleState (param.getValue() >= 0.5f, juce::dontSendNotification);
+            repaint();
+            editor.repaint (114, 25, 50, 40); // On/Off captions live in the editor paint
+        }
+    }
+
+private:
+    void parameterValueChanged (int, float) override
+    {
+        dirty.store (true, std::memory_order_release);
     }
     void parameterGestureChanged (int, bool) override {}
 
     EchoEchoEditor& editor;
     juce::AudioProcessorParameter& param;
+    std::atomic<bool> dirty { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BypassLever)
 };
@@ -710,7 +737,10 @@ EchoEchoEditor::EchoEchoEditor (PluginProcessor& processor)
     placeEcho ("ducking",            "DUCKING",   { 880, 214, 46, 68 }, HardwareLookAndFeel::Knob::FlutedSilver,   43);
 }
 
-EchoEchoEditor::~EchoEchoEditor() = default;
+EchoEchoEditor::~EchoEchoEditor()
+{
+    panKnob.setLookAndFeel (nullptr);
+}
 
 void EchoEchoEditor::placeEcho (const char* id, const juce::String& label,
                                 juce::Rectangle<int> cell, HardwareLookAndFeel::Knob style,
@@ -781,6 +811,12 @@ void EchoEchoEditor::refreshMeters()
         control->syncIfDirty();
     if (modeSwitch != nullptr) modeSwitch->syncIfDirty();
     if (typeSwitch  != nullptr) typeSwitch->syncIfDirty();
+    if (bypassLever != nullptr) bypassLever->syncIfDirty();
+    if (trigButton != nullptr) trigButton->syncIfDirty();
+    if (keepLatch != nullptr) keepLatch->syncIfDirty();
+    if (syncLatch != nullptr) syncLatch->syncIfDirty();
+    if (pingLatch != nullptr) pingLatch->syncIfDirty();
+    if (diffusionLatch != nullptr) diffusionLatch->syncIfDirty();
 }
 
 //==============================================================================

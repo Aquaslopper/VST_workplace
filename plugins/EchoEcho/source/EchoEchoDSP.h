@@ -116,7 +116,7 @@ public:
         ctrlCoeff = onePole(0.020);     // generic knob smoothing
         gateCoeff = onePole(0.003);     // Trig / mode gate
         fastCoeff = onePole(0.040);     // Roll throw tracking
-        lateCoeff = onePole(0.140);     // Roll: late input close + dry->wet mix
+        lateCoeff = onePole(0.250);     // initial value for default 250 ms delay; updated per block
         mixCoeff  = onePole(0.030);     // Roll internal mix smoothing
         glideCoeff = onePole(0.060);    // Keep Pitch OFF: varispeed time glide
         duckSmoothCoeff = onePole(0.040);
@@ -185,6 +185,12 @@ public:
             return;
 
         const Params p = sanitizeParams(params);
+        // Tie Roll's delayed envelope to roughly one repeat, with enough
+        // clamping to keep very short/long synced delays usable.
+        const Sample rollLateTimeMs = std::clamp(smoothedTimeMs, Sample(40), Sample(2000));
+        lateCoeff = static_cast<Sample>(1.0 - std::exp(
+            -1.0 / (static_cast<double>(rollLateTimeMs) * 0.001 * sampleRate)));
+
         const bool rollMode = p.mode == static_cast<int>(Mode::Roll);
         const bool triggeredMode = p.mode == static_cast<int>(Mode::Triggered);
         const bool pingPong = p.pingPong;
@@ -234,12 +240,12 @@ public:
             smoothedFeedback += ctrlCoeff * (fbTarget - smoothedFeedback);
 
             // Input gate: Normal = open, Triggered = Trig button, Roll = closes
-            // late (a beat after the slider reaches full roll).
+            // after the delay-time-aware late envelope reaches roughly one repeat.
             Sample gateTarget;
             if (triggeredMode)
                 gateTarget = p.trig ? Sample(1) : Sample(0);
             else if (rollMode)
-                gateTarget = smoothedRollFast < Sample(0.97) ? Sample(1) : Sample(0);
+                gateTarget = smoothedRollLate < Sample(0.63) ? Sample(1) : Sample(0);
             else
                 gateTarget = Sample(1);
             smoothedInputGain += gateCoeff * (gateTarget - smoothedInputGain);

@@ -57,6 +57,10 @@ private:
 
     echo_echo::Engine<float>  engineFloat;
     echo_echo::Engine<double> engineDouble;
+    juce::AudioBuffer<float> bypassScratchFloat;
+    juce::AudioBuffer<double> bypassScratchDouble;
+    float bypassMix = 0.0f; // 0 = effect, 1 = dry bypass
+    float bypassSmoothingCoeff = 0.0f;
 
     std::atomic<float> inputPeakAccum { 0.0f };
     std::atomic<float> cachedBpm { 120.0f };

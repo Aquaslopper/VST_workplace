@@ -194,6 +194,16 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engineFloat.prepare (sampleRate, samplesPerBlock);
     engineDouble.prepare (sampleRate, samplesPerBlock);
+
+    const double safeSampleRate = std::isfinite (sampleRate)
+        ? std::clamp (sampleRate, 8000.0, 384000.0) : 44100.0;
+    bypassSmoothingCoeff = static_cast<float> (1.0 - std::exp (-1.0 / (0.006 * safeSampleRate)));
+    bypassMix = bypassValue != nullptr && bypassValue->load (std::memory_order_relaxed) >= 0.5f
+        ? 1.0f : 0.0f;
+
+    const int scratchSize = juce::jmax (1, samplesPerBlock);
+    bypassScratchFloat.setSize (3, scratchSize, false, true, true);
+    bypassScratchDouble.setSize (3, scratchSize, false, true, true);
     cachedBpm.store (120.0f, std::memory_order_relaxed);
 }
 
@@ -315,30 +325,102 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
     params.dryWet            = percentToUnit (dryWetValue->load (std::memory_order_relaxed));
     params.ducking           = percentToUnit (duckingValue->load (std::memory_order_relaxed));
 
-    // ---- run the echo engine (or bypass it) ----
-    const bool bypassed = bypassValue->load (std::memory_order_relaxed) >= 0.5f;
-    if (bypassed)
-    {
-        for (int ch = 0; ch < mainOutput.getNumChannels(); ++ch)
-        {
-            // §7: channel index clamped to the available input channels on the bypass copy path
-            const auto* in  = mainInput.getReadPointer (juce::jmin (ch, mainInput.getNumChannels() - 1));
-            auto*       out = mainOutput.getWritePointer (ch);
-            for (int i = 0; i < numSamples; ++i)
-                out[i] = in[i];
-        }
-    }
-    else if (mainInput.getNumChannels() > 0 && mainOutput.getNumChannels() > 0)
-    {
-        const auto* inL = mainInput.getReadPointer (0);
-        const auto* inR = mainInput.getNumChannels() > 1 ? mainInput.getReadPointer (1) : inL;
-        auto*       outL = mainOutput.getWritePointer (0);
-        auto*       outR = mainOutput.getNumChannels() > 1 ? mainOutput.getWritePointer (1) : outL;
+    // ---- run the echo engine with a click-free bypass crossfade ----------
+    const float bypassTarget = bypassValue != nullptr
+        && bypassValue->load (std::memory_order_relaxed) >= 0.5f ? 1.0f : 0.0f;
+    const bool fullyBypassed = bypassTarget >= 1.0f && bypassMix >= 0.9999f;
 
-        if constexpr (std::is_same_v<Sample, double>)
-            engineDouble.process (params, inL, inR, outL, outR, numSamples);
+    if (mainInput.getNumChannels() > 0 && mainOutput.getNumChannels() > 0)
+    {
+        if (fullyBypassed)
+        {
+            bypassMix = 1.0f;
+            for (int ch = 0; ch < mainOutput.getNumChannels(); ++ch)
+            {
+                // §7: channel index clamped to the available input channels on the bypass copy path
+                const auto* in = mainInput.getReadPointer (
+                    juce::jmin (ch, mainInput.getNumChannels() - 1)); // §7: clamp channel index before bus read
+                auto* out = mainOutput.getWritePointer (ch);
+                for (int i = 0; i < numSamples; ++i)
+                    out[i] = in[i];
+            }
+        }
         else
-            engineFloat.process (params, inL, inR, outL, outR, numSamples);
+        {
+            juce::AudioBuffer<Sample>& scratch = [&]() -> juce::AudioBuffer<Sample>&
+            {
+                if constexpr (std::is_same_v<Sample, double>)
+                    return bypassScratchDouble;
+                else
+                    return bypassScratchFloat;
+            }();
+            const bool blendBypass = bypassTarget > 0.0f || bypassMix > 0.0f;
+            const int chunkSize = (blendBypass || mainOutput.getNumChannels() == 1)
+                ? juce::jmax (1, scratch.getNumSamples()) : numSamples;
+
+            const auto runEngine = [this, &params] (const Sample* inL, const Sample* inR,
+                                                     Sample* outL, Sample* outR, int count)
+            {
+                if constexpr (std::is_same_v<Sample, double>)
+                    engineDouble.process (params, inL, inR, outL, outR, count);
+                else
+                    engineFloat.process (params, inL, inR, outL, outR, count);
+            };
+
+            for (int offset = 0; offset < numSamples; offset += chunkSize)
+            {
+                const int count = juce::jmin (chunkSize, numSamples - offset);
+                if (blendBypass)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        const int sourceChannel = juce::jmin (ch, mainInput.getNumChannels() - 1);
+                        const auto* source = mainInput.getReadPointer (sourceChannel, offset);
+                        auto* dry = scratch.getWritePointer (ch);
+                        for (int i = 0; i < count; ++i)
+                            dry[i] = source[i];
+                    }
+                }
+
+                const auto* inL = mainInput.getReadPointer (0, offset);
+                const auto* inR = mainInput.getNumChannels() > 1
+                    ? mainInput.getReadPointer (1, offset) : inL;
+                auto* outL = mainOutput.getWritePointer (0, offset);
+                auto* outR = mainOutput.getNumChannels() > 1
+                    ? mainOutput.getWritePointer (1, offset) : scratch.getWritePointer (2);
+                runEngine (inL, inR, outL, outR, count);
+
+                if (mainOutput.getNumChannels() == 1)
+                {
+                    const auto* dry = blendBypass ? scratch.getReadPointer (0) : nullptr;
+                    const auto* wetR = scratch.getReadPointer (2);
+                    for (int i = 0; i < count; ++i)
+                    {
+                        if (blendBypass)
+                            bypassMix += bypassSmoothingCoeff * (bypassTarget - bypassMix);
+                        const Sample wet = Sample (0.5) * (outL[i] + wetR[i]);
+                        outL[i] = blendBypass
+                            ? static_cast<Sample> (bypassMix) * dry[i]
+                                + (Sample (1) - static_cast<Sample> (bypassMix)) * wet
+                            : wet;
+                    }
+                }
+                else if (blendBypass)
+                {
+                    const auto* dryL = scratch.getReadPointer (0);
+                    const auto* dryR = scratch.getReadPointer (1);
+                    auto* wetL = mainOutput.getWritePointer (0, offset);
+                    auto* wetR = mainOutput.getWritePointer (1, offset);
+                    for (int i = 0; i < count; ++i)
+                    {
+                        bypassMix += bypassSmoothingCoeff * (bypassTarget - bypassMix);
+                        const Sample mix = static_cast<Sample> (bypassMix);
+                        wetL[i] = mix * dryL[i] + (Sample (1) - mix) * wetL[i];
+                        wetR[i] = mix * dryR[i] + (Sample (1) - mix) * wetR[i];
+                    }
+                }
+            }
+        }
     }
 
     // §7: final hard safety clamp at +/-2.0 dBFS on every channel the bus
