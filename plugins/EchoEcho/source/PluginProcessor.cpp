@@ -59,13 +59,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     auto syncParam = std::make_unique<BoolParam> (juce::ParameterID {"sync", 1}, "Sync", false);
     const auto* syncRaw = syncParam.get();
 
-    // §6: every readout already contains its unit; a separate label would make hosts show it twice.
     auto percentAttributes = Attributes()
                                  .withStringFromValueFunction (
                                      [] (float v, int) -> juce::String { return juce::String (juce::roundToInt (v)) + "%"; });
 
-    // §6: time constants use a logarithmic taper, 100 ms at the centre of the knob. The sync
-    // divisions stay evenly spaced on the knob, in the readout as well as in readParams().
     Range timeRange (1.0f, 1000.0f, 0.1f);
     timeRange.setSkewForCentre (100.0f);
     Range offsetRange (0.0f, 1000.0f, 0.1f);

@@ -51,8 +51,6 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    // Single templated implementation behind both processBlock overloads so
-    // the repository's output-limiter guard sees exactly one DSP path.
     template <typename Sample>
     void processInternal (juce::AudioBuffer<Sample>& buffer);
 
