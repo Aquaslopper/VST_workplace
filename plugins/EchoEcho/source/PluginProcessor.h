@@ -3,8 +3,6 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "EchoEchoDSP.h"
 
-// "Echo Echo" - faithful VST3 recreation of Reason Studios' The Echo.
-// Plain APVTS layout (no parameter groups) + custom BasePluginEditor UI.
 class PluginProcessor : public juce::AudioProcessor
 {
 public:
@@ -38,8 +36,7 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
-    // Panel input meter: atomically accumulates the block peak; the editor
-    // drains it at its 30 Hz tick and decays the display itself.
+
     float drainInputPeak() noexcept
     {
         return inputPeakAccum.exchange (0.0f, std::memory_order_relaxed);
@@ -48,8 +45,7 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    // Single templated implementation behind both processBlock overloads so
-    // the repository's output-limiter guard sees exactly one DSP path.
+
     template <typename Sample>
     void processInternal (juce::AudioBuffer<Sample>& buffer);
 
@@ -59,7 +55,7 @@ private:
     echo_echo::Engine<double> engineDouble;
     juce::AudioBuffer<float> bypassScratchFloat;
     juce::AudioBuffer<double> bypassScratchDouble;
-    float bypassMix = 0.0f; // 0 = effect, 1 = dry bypass
+    float bypassMix = 0.0f; 
     float bypassSmoothingCoeff = 0.0f;
 
     std::atomic<float> inputPeakAccum { 0.0f };
