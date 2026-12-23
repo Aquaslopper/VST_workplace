@@ -64,14 +64,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                  .withStringFromValueFunction (
                                      [] (float v, int) -> juce::String { return juce::String (juce::roundToInt (v)) + "%"; });
 
+    // §6: time constants use a logarithmic taper, 100 ms at the centre of the knob. The sync
+    // divisions stay evenly spaced on the knob, in the readout as well as in readParams().
+    Range timeRange (1.0f, 1000.0f, 0.1f);
+    timeRange.setSkewForCentre (100.0f);
+    Range offsetRange (0.0f, 1000.0f, 0.1f);
+    offsetRange.setSkewForCentre (100.0f);
+
     auto timeAttributes = Attributes()
                               .withStringFromValueFunction (
-                                  [syncRaw] (float v, int) -> juce::String
+                                  [syncRaw, timeRange] (float v, int) -> juce::String
                                   {
                                       if (syncRaw != nullptr && syncRaw->get() >= 0.5f)
                                       {
-                                          const float norm = juce::jlimit (0.0f, 1.0f, (v - 1.0f) / 999.0f);
-                                          const int index = echo_echo::normalizedToDivision (norm);
+                                          const int index = echo_echo::normalizedToDivision (timeRange.convertTo0to1 (v));
                                           return juce::String (echo_echo::kDivisionLabels[static_cast<std::size_t> (index)]);
                                       }
                                       return juce::String (v, 1) + " ms";
@@ -79,12 +85,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 
     auto offsetAttributes = Attributes()
                                 .withStringFromValueFunction (
-                                    [syncRaw] (float v, int) -> juce::String
+                                    [syncRaw, offsetRange] (float v, int) -> juce::String
                                     {
                                         if (syncRaw != nullptr && syncRaw->get() >= 0.5f)
                                         {
-                                            const float norm = juce::jlimit (0.0f, 1.0f, v / 1000.0f);
-                                            const int index = echo_echo::normalizedToDivision (norm);
+                                            const int index = echo_echo::normalizedToDivision (offsetRange.convertTo0to1 (v));
                                             if (index == 0)
                                                 return juce::String ("0 ms");
                                             return juce::String (echo_echo::kDivisionLabels[static_cast<std::size_t> (index)]);
@@ -129,15 +134,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                       return juce::String (v, 2) + " Hz";
                                   });
 
-    Range timeRange (1.0f, 1000.0f, 0.1f, 1.0f);
-    Range offsetRange (0.0f, 1000.0f, 0.1f, 1.0f);
     Range percentRange (0.0f, 100.0f, 1.0f);
     Range driveRange (0.0f, 100.0f, 1.0f);
     Range feedbackRange (0.0f, 200.0f, 1.0f);
     Range bipolarRange (-100.0f, 100.0f, 1.0f);
-    Range freqRange (100.0f, 12000.0f, 1.0f, 2000.0f);
+    Range freqRange (100.0f, 12000.0f, 1.0f);
     freqRange.setSkewForCentre (1000.0f);
-    Range rateRange (0.02f, 20.0f, 0.01f, 1.0f);
+    Range rateRange (0.02f, 20.0f, 0.01f);
     rateRange.setSkewForCentre (1.0f);
 
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID {"bypass", 1}, "Bypass", false));

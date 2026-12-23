@@ -95,7 +95,6 @@ public:
         // The oscillators evaluate f(phase - pi), so these yield sin and cos of the phase.
         lfo[0].initialise([](double x) { return -std::sin(x); }, 1024);
         lfo[1].initialise([](double x) { return -std::cos(x); }, 1024);
-        colorFilter.setType(juce::dsp::StateVariableTPTFilterType::bandpass);
 
         // JUCE ballistics times are 2*pi time constants.
         envelope.setAttackTime(twoPi * 3.0);
@@ -270,8 +269,8 @@ public:
             const Sample driveNow = drive.getNextValue();
             const Sample typeNow = typeFade.getNextValue();
             const Sample tailNow = tail.getNextValue();
-            const Sample colorL = tailNow * bandpassGain * guardedStep(colorFilter, 0, shapeWithFade(echoL, driveNow, typeNow));
-            const Sample colorR = tailNow * bandpassGain * guardedStep(colorFilter, 1, shapeWithFade(echoR, driveNow, typeNow));
+            const Sample colorL = tailNow * guardedStep(colorFilter, 0, shapeWithFade(echoL, driveNow, typeNow));
+            const Sample colorR = tailNow * guardedStep(colorFilter, 1, shapeWithFade(echoR, driveNow, typeNow));
             if (tailNow <= Sample(0))
             {
                 clearHistory();
@@ -283,8 +282,8 @@ public:
             const Sample fbFromL = colorL * fb;
             const Sample fbFromR = colorR * (fb + feedbackOffset.getNextValue());
             const Sample cross = pingPong.getNextValue();
-            const Sample intoL = feedbackClip(fbFromL + cross * (fbFromR - fbFromL));
-            const Sample intoR = feedbackClip(fbFromR + cross * (fbFromL - fbFromR));
+            const Sample intoL = softClip(fbFromL + cross * (fbFromR - fbFromL)); // §7: echo / ping-pong loop saturation
+            const Sample intoR = softClip(fbFromR + cross * (fbFromL - fbFromR)); // §7: echo / ping-pong loop saturation
 
             const Sample panNow = pan.getNextValue();
             const Sample monoIn = (xL + xR) * Sample(0.5);
@@ -360,6 +359,58 @@ private:
         double current = 0.0, from = 0.0, to = 0.0;
         juce::SmoothedValue<double> fade { 1.0 };
         juce::dsp::FirstOrderTPTFilter<double> glide;
+    };
+
+    // State-variable bandpass with the same TPT structure as juce::dsp::StateVariableTPTFilter, which
+    // has no place for a soft-clipper inside its resonance loop.
+    // §7: here both integrator states are saturated. That can only remove energy, so the filter is
+    // stable at every setting. From Q 1 upwards its output never exceeds 1.89 or the peak of its own
+    // input, whichever is larger. A sine up to 0 dB stays in the linear range.
+    struct ResonantBandpass
+    {
+        void prepare(const juce::dsp::ProcessSpec& spec)
+        {
+            sampleRate = spec.sampleRate;
+            reset();
+        }
+
+        void reset() { states = {}; }
+
+        void setCutoffFrequency(double hz)
+        {
+            g = static_cast<Sample>(std::tan(juce::MathConstants<double>::pi * hz / sampleRate));
+            update();
+        }
+
+        void setQ(double newQ)
+        {
+            q = static_cast<Sample>(newQ);
+            update();
+        }
+
+        Sample processSample(int channel, Sample x)
+        {
+            auto& [s1, s2] = states[static_cast<std::size_t>(channel)];
+            const Sample high = h * (x - s1 * (g + damping) - s2);
+            const Sample band = g * high + s1;
+            const Sample low = g * band + s2;
+            s1 = boundedState(softClip(g * high + band, ceiling)); // §7: resonance loop saturation
+            s2 = boundedState(softClip(g * band + low, ceiling)); // §7: resonance loop saturation
+            return damping * band; // unity gain at the centre frequency
+        }
+
+    private:
+        void update()
+        {
+            damping = Sample(1) / q;
+            h = Sample(1) / (Sample(1) + damping * g + g * g);
+            // A 0 dB sine drives the states up to Q * sqrt(1 + g^2); that is where saturation starts.
+            ceiling = Sample(4.0 / 3.0) * std::max(Sample(1), q) * std::sqrt(Sample(1) + g * g);
+        }
+
+        double sampleRate = 44100.0;
+        Sample g { 0 }, q { 1 }, damping { 1 }, h { 1 }, ceiling { 1 };
+        std::array<std::array<Sample, 2>, 2> states {};
     };
 
     static float bounded(float v, float low, float high, float fallback) noexcept
@@ -506,8 +557,8 @@ private:
             const Sample delayed = stage.popSample(channel);
             const Sample u = boundedState(v - diffusionCoeff * delayed);
             // §7: saturating the stored state can only remove energy, so a stage is never louder than
-            // its input. The factor 2 leaves room for the build-up an all-pass needs internally.
-            stage.pushSample(channel, Sample(2) * feedbackClip(Sample(0.5) * u));
+            // its input. The ceiling of 2 leaves room for the build-up an all-pass needs internally.
+            stage.pushSample(channel, softClip(u, Sample(2)));
             v = delayed + diffusionCoeff * u;
         }
         return x + amount * (v - x);
@@ -560,14 +611,15 @@ private:
         }
     }
 
-    // §7: the soft-clipper inside every feedback loop (echo, ping-pong and all diffusion stages).
-    // Linear below 0.75, never above 1.0 (0 dB), whatever the Feedback setting.
-    static Sample feedbackClip(Sample v) noexcept
+    // §7: the soft-clipper inside every feedback loop: echo, ping-pong, all diffusion stages and the
+    // filter resonance. Linear up to 75 % of the ceiling, never above it.
+    static Sample softClip(Sample v, Sample ceiling = Sample(1)) noexcept
     {
+        const Sample knee = Sample(0.75) * ceiling;
         const Sample a = std::abs(v);
-        if (a <= Sample(0.75)) return v;
-        const Sample shaped = Sample(0.75) + Sample(0.25)
-            * std::tanh((a - Sample(0.75)) / Sample(0.25)); // §7: feedback-loop saturation only
+        if (a <= knee) return v;
+        const Sample shaped = knee + (ceiling - knee)
+            * std::tanh((a - knee) / (ceiling - knee)); // §7: feedback-loop saturation only
         return v < Sample(0) ? -shaped : shaped;
     }
 
@@ -598,9 +650,8 @@ private:
     void updateColorFilter(double cutoff, double resoNorm)
     {
         const double q = kMinResonance * std::pow(kMaxResonance / kMinResonance, std::clamp(resoNorm, 0.0, 1.0));
-        colorFilter.setCutoffFrequency(static_cast<Sample>(std::clamp(cutoff, 20.0, sampleRate * 0.45)));
-        colorFilter.setResonance(static_cast<Sample>(q));
-        bandpassGain = static_cast<Sample>(1.0 / q); // unity gain at the centre frequency
+        colorFilter.setCutoffFrequency(std::clamp(cutoff, 20.0, sampleRate * 0.45));
+        colorFilter.setQ(q);
     }
 
     double sampleRate = 44100.0;
@@ -615,8 +666,7 @@ private:
     Sample diffusionCoeff { 0 };
     bool wasDiffusing = false;
 
-    juce::dsp::StateVariableTPTFilter<Sample> colorFilter;
-    Sample bandpassGain { 1 };
+    ResonantBandpass colorFilter;
 
     juce::dsp::BallisticsFilter<double> envelope, duckEnvelope;
     juce::dsp::FirstOrderTPTFilter<double> rollLate, rollMix, duckGain, wobbleFilter;

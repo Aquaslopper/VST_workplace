@@ -102,9 +102,9 @@ void testDryPathHeadroom()
 template <typename Sample>
 void testWetPathIsLinear()
 {
-    std::printf("[test] echo path is linear with Drive at 0 %%\n");
+    std::printf("[test] echo path is linear up to 0 dBFS with Drive at 0 %%\n");
     double peaks[2] {};
-    const double gains[2] { 0.1, 10.0 };
+    const double gains[2] { 0.1, 1.0 };
     for (int i = 0; i < 2; ++i)
     {
         Rig<Sample> rig(48000.0, wetOnly());
@@ -113,7 +113,7 @@ void testWetPathIsLinear()
         peaks[i] = rig.peak();
     }
     check(peaks[0] > 0.05, "echo is missing");
-    check(std::abs(peaks[1] / peaks[0] - 100.0) < 0.5, "echo level is not proportional to the input");
+    check(std::abs(peaks[1] / peaks[0] - 10.0) < 0.05, "echo level is not proportional to the input");
 }
 
 template <typename Sample>
@@ -310,6 +310,21 @@ void testSelfOscillationStaysAtZeroDb()
 }
 
 template <typename Sample>
+void testLoudResonanceStaysBelowTheSafetyClamp()
+{
+    std::printf("[test] full-scale input, full Reso and maximum feedback never reach the +6 dB safety clamp\n");
+    auto p = wetOnly();
+    p.feedback = 2.0f;
+    p.feedbackOffsetR = 1.0f;
+    p.timeMs = 20.0; // a whole number of periods, so every repeat adds up in phase
+    p.filterReso = 1.0f;
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
+    rig.run(tone, tone);
+    check(rig.peak() <= 2.0, "the resonance rings past the safety clamp");
+}
+
+template <typename Sample>
 double largestStep(const std::vector<Sample>& v)
 {
     double result = 0.0;
@@ -378,6 +393,7 @@ void runAll()
     testResetIsDeterministic<Sample>();
     testHostileInputAndControls<Sample>();
     testSelfOscillationStaysAtZeroDb<Sample>();
+    testLoudResonanceStaysBelowTheSafetyClamp<Sample>();
     testDriveTypeSwitchIsClickFree<Sample>();
     testStateLoadClearsTail<Sample>();
 }
