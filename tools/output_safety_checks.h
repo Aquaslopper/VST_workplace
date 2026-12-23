@@ -1,7 +1,7 @@
 #pragma once
 
 // The checks in this file are deliberately lexical/data-flow heuristics, not a
-// C++ parser or a DSP proof.
+// C++ parser or a DSP proof. Keep them small and make every diagnostic actionable.
 struct SafetyFinding
 {
     std::size_t file;
@@ -671,6 +671,22 @@ bool nativeQ(const std::vector<Document>& docs, const std::string& receiver, con
     return false;
 }
 
+bool explicitSelfOscillation(const Document& doc, std::size_t line, int function)
+{
+    const auto start = line > 3 ? line - 3 : 0;
+    const auto end = std::min(doc.source.comments.size(), line + 4);
+    std::string comments;
+    for (auto i = start; i < end; ++i) comments += " " + doc.source.comments[i];
+    const auto text = lower(comments);
+    if (text.find(sectionMarker) == std::string::npos || text.find("self-oscill") == std::string::npos
+        || (text.find("requested") == std::string::npos && text.find("explicit") == std::string::npos)
+        || text.find("gain") == std::string::npos || text.find("compensat") == std::string::npos) return false;
+    if (function < 0) return false;
+    const auto& f = doc.functions[static_cast<std::size_t>(function)];
+    const auto body = doc.source.code.substr(f.open, f.close - f.open + 1);
+    return std::regex_search(body, std::regex(R"((?:\b\w*compensat\w*\s*\*|\*\s*\w*compensat\w*|\*=\s*\w*compensat\w*))", std::regex::icase));
+}
+
 bool saturationCall(const std::string& name)
 {
     const auto n = lower(name);
@@ -1312,6 +1328,20 @@ bool outputMutation(const Call& call)
     return channel && *channel == 0.0;
 }
 
+bool transparentMarker(const Document& doc)
+{
+    const auto filename = lower(fs::path(doc.path).filename().string());
+    if (filename != "pluginprocessor.cpp" && doc.source.code.find("processBlock") == std::string::npos) return false;
+    for (const auto& comment : doc.source.comments)
+    {
+        const auto marker = comment.find(sectionMarker);
+        if (marker == std::string::npos) continue;
+        const auto text = lower(comment.substr(marker + std::string(sectionMarker).size()));
+        if (text.find("transparent plugin") != std::string::npos && hasRationale(comment)) return true;
+    }
+    return false;
+}
+
 bool stateSanitizer(const std::string& code)
 {
     const auto compactCode = compact(code);
@@ -1483,6 +1513,11 @@ bool explicitFeedback(const Document& doc)
     return false;
 }
 
+bool nontransparentDsp(const Document& doc)
+{
+    return std::regex_search(doc.source.code, std::regex(R"(\b(?:tanh|tanhf|fastTanh|softClip|saturate|Limiter|WaveShaper|LadderFilter|StateVariableTPTFilter|IIR|Reverb|DelayLine)\b)", std::regex::icase));
+}
+
 bool statefulDsp(const Document& doc)
 {
     if (explicitFeedback(doc)) return true;
@@ -1549,15 +1584,25 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
     for (std::size_t file = 0; file < docs.size(); ++file)
         for (const auto& array : rawDspArrays(docs[file]))
             if (!arrayInitialized(docs, array))
-                add(file, array.position, "init", "raw DSP array '" + array.name + "' is not initialized.");
+                add(file, array.position, "init", "raw DSP array '" + array.name + "' is not initialized; add brace initialization ({}), or zero the entire array with std::fill, std::memset or clear() in its constructor or prepareToPlay().");
 
+    bool transparent = false;
+    for (const auto& doc : docs) transparent = transparent || transparentMarker(doc);
+    bool hasDsp = false;
     bool hasStatefulDsp = false;
     bool hasProcess = false;
     for (const auto& doc : docs)
     {
         hasStatefulDsp = hasStatefulDsp || statefulDsp(doc);
+        hasDsp = hasDsp || hasStatefulDsp || nontransparentDsp(doc);
         for (const auto& function : doc.functions) if (function.name == "processBlock") hasProcess = true;
     }
+    if (transparent && hasDsp)
+    {
+        for (std::size_t file = 0; file < docs.size(); ++file)
+            if (transparentMarker(docs[file])) add(file, firstDspPosition(docs[file]), "transparent", "transparent-plugin exemption conflicts with DSP (filters, feedback, delay, envelopes, saturation or limiting); remove the marker or implement §7 protections.");
+    }
+    if (transparent && !hasDsp) return findings;
 
     for (std::size_t file = 0; file < docs.size(); ++file)
     {
@@ -1574,8 +1619,8 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
             {
                 const int bound = cutoffBound(call.args[0], docs, file, function, call.position);
                 if (bound != 1) add(file, call.position, "cutoff", bound == -1
-                    ? "filter cutoff reaches or exceeds Nyquist."
-                    : "filter cutoff has no verifiable sample-rate-relative upper bound.");
+                    ? "filter cutoff reaches or exceeds Nyquist; clamp strictly below it (for example sampleRate * 0.45)."
+                    : "filter cutoff has no verifiable sample-rate-relative upper bound; clamp strictly below Nyquist (for example sampleRate * 0.45).");
             }
             if (name == "setresonance" || name == "setq" || name == "setquality" || name == "setqualityfactor")
             {
@@ -1583,11 +1628,11 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
                 const bool ladder = nativeLadder(docs, call.receiver);
                 const bool q = nativeQ(docs, call.receiver, call.name);
                 const double limit = ladder ? 0.95 : (q ? 8.0 : 0.95);
-                if (!upper || *upper > limit)
+                if ((!upper || *upper > limit) && !explicitSelfOscillation(doc, lineAt(doc.source.code, call.position), function))
                     add(file, call.position, "resonance", ladder
-                        ? "ladder resonance is unbounded or exceeds 0.95."
-                        : q ? "filter Q is unbounded or exceeds the repository-safe 8.0 cap."
-                            : "filter resonance is unbounded or reaches self-oscillation.");
+                        ? "ladder resonance is unbounded or exceeds 0.95; cap it below self-oscillation unless explicitly requested and gain-compensated."
+                        : q ? "filter Q is unbounded or exceeds the repository-safe 8.0 cap; bound it unless explicitly requested and gain-compensated."
+                            : "filter resonance is unbounded or reaches self-oscillation; cap normalized feedback (for example 0.95) or identify a bounded Q type.");
             }
         }
 
@@ -1612,7 +1657,7 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
                     // A saturation in another branch is not evidence for this feedback write.
                     if (std::regex_search(binding.value, std::regex(R"(\b(?:tanh|softClip|saturat)\b)", std::regex::icase))) continue;
                 }
-                add(file, binding.position, "feedback", "feedback state is updated without a soft-clipper/saturator in that path.");
+                add(file, binding.position, "feedback", "feedback state is updated without a soft-clipper/saturator in that path; saturate the signal fed back into the delay/reverb/comb or resonant loop.");
             }
         }
         for (const auto& call : calls)
@@ -1621,7 +1666,7 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
             if (name != "pushsample" && name != "push" && name != "write") continue;
             if (call.args.empty() || !feedbackReference(call.args.back())) continue;
             if (saturationExpression(call.args.back(), docs, file, functionAt(doc.functions, call.position), call.position)) continue;
-            add(file, call.position, "feedback", "delay/feedback write has no soft-clipper/saturator in the signal fed back.");
+            add(file, call.position, "feedback", "delay/feedback write has no soft-clipper/saturator in the signal fed back; add one inside the loop.");
         }
     }
 
@@ -1633,7 +1678,7 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
         {
             if (!statefulDsp(docs[file])) continue;
             const auto position = firstDspPosition(docs[file]);
-            add(file, position, "state", "stateful DSP has no verifiable NaN/Inf/blowup sanitization.");
+            add(file, position, "state", "stateful DSP has no verifiable NaN/Inf/blowup sanitization; use a bitwise finite check or explicit magnitude reset (for example !(state >= -100 && state <= 100)), not std::isnan/isinf alone.");
             if (hasProcess) break;
         }
     }
@@ -1642,7 +1687,7 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
     {
         for (std::size_t file = 0; file < docs.size(); ++file)
             if (lower(fs::path(docs[file].path).filename().string()) == "pluginprocessor.cpp")
-                add(file, 0, "output-guard", "plugin processor has no processBlock() implementation with a final per-sample [-2.0, 2.0] guard.");
+                add(file, 0, "output-guard", "non-transparent plugin processor has no processBlock() implementation with a final per-sample [-2.0, 2.0] guard.");
     }
     if (hasProcess)
     {
@@ -1718,9 +1763,9 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
                         }
                     }
                 }
-                if (!guarded) add(file, process.position, "output-guard", "processBlock() has no verifiable final per-sample hard clamp at [-2.0, 2.0].");
+                if (!guarded) add(file, process.position, "output-guard", "non-transparent processBlock() has no verifiable final per-sample hard clamp at [-2.0, 2.0]; apply it to every output after all DSP and before return.");
                 else if (lastGuard < lastMutation || lastGuard < lastOutputWrite)
-                    add(file, process.position, "output-guard", "the +/-2 safety guard is before a later audio mutation/output write.");
+                    add(file, process.position, "output-guard", "the +/-2 safety guard is before a later audio mutation/output write; move it to the very end of processBlock() after all DSP.");
             }
         }
     }
