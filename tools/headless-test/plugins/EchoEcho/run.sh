@@ -21,7 +21,7 @@ FLAGS=(-std=c++20 -O1 -g -fno-omit-frame-pointer "${SANITIZERS[@]}"
     -I"${ROOT}/plugins/EchoEcho/source" -I"${JUCE_ROOT}/modules")
 
 # Compile in parallel and reuse up-to-date JUCE objects. On two cores the first run took 3 minutes and
-# later runs 2, so call this script with a timeout of 600 s.
+# later runs about 75 s. `timeout 120s` is therefore enough once the JUCE objects are compiled.
 mkdir -p "${BUILD_DIR}"
 pids=()
 g++ "${FLAGS[@]}" -c "${ROOT}/tools/headless-test/plugins/EchoEcho/tests.cpp" -o "${BUILD_DIR}/tests.o" &
@@ -41,4 +41,12 @@ for pid in "${pids[@]}"; do
 done
 
 g++ "${SANITIZERS[@]}" "${BUILD_DIR}"/*.o -pthread -ldl -lrt -o "${BUILD_DIR}/echoecho_dsp_test"
-"${BUILD_DIR}/echoecho_dsp_test"
+
+# Run both precisions in parallel, so that the suite stays below 120 s on two cores.
+"${BUILD_DIR}/echoecho_dsp_test" float > "${BUILD_DIR}/float.log" &
+float_pid=$!
+status=0
+"${BUILD_DIR}/echoecho_dsp_test" double || status=1
+wait "${float_pid}" || status=1
+cat "${BUILD_DIR}/float.log"
+exit "${status}"

@@ -12,7 +12,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <new>
+#include <string>
 #include <vector>
 
 namespace
@@ -323,6 +325,17 @@ void testLoudResonanceStaysBelowTheSafetyClamp()
     const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
     rig.run(tone, tone);
     check(rig.peak() <= 2.0, "the resonance rings past the safety clamp");
+}
+
+template <typename Sample>
+void testResetBeforePrepare()
+{
+    std::printf("[test] reset and process before the first prepare do nothing\n");
+    const auto engine = std::make_unique<echo_echo::Engine<Sample>>();
+    engine->reset(echo_echo::Params {});
+    Sample in = Sample(0.5), out = Sample(0);
+    engine->process(echo_echo::Params {}, &in, &in, &out, &out, 1);
+    check(std::abs(out) <= Sample(0), "an unprepared engine wrote to the output");
 }
 
 template <typename Sample>
@@ -672,6 +685,7 @@ void runAll()
     testHostileInputAndControls<Sample>();
     testSelfOscillationStaysAtZeroDb<Sample>();
     testLoudResonanceStaysBelowTheSafetyClamp<Sample>();
+    testResetBeforePrepare<Sample>();
     testDriveTypeSwitchIsClickFree<Sample>();
     testStateLoadClearsTail<Sample>();
     testDriveDoesNotChangeFeedback<Sample>();
@@ -695,12 +709,20 @@ void* operator new(std::size_t size)
 void operator delete(void* memory) noexcept { std::free(memory); }
 void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 
-int main()
+int main(int argc, char** argv)
 {
-    std::printf("== float ==\n");
-    runAll<float>();
-    std::printf("== double ==\n");
-    runAll<double>();
+    std::setvbuf(stdout, nullptr, _IOLBF, 0); // keeps the output if a timeout stops the run
+    const std::string precision = argc > 1 ? argv[1] : "";
+    if (precision != "double")
+    {
+        std::printf("== float ==\n");
+        runAll<float>();
+    }
+    if (precision != "float")
+    {
+        std::printf("== double ==\n");
+        runAll<double>();
+    }
     check(allocations == 0, "process() allocated on the heap");
     std::printf("EchoEcho DSP tests: %s (%d failure(s))\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

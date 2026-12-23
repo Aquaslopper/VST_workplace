@@ -288,17 +288,30 @@ echo_echo::Params PluginProcessor::readParams (double bpm) const noexcept
 void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
-    processInternal (buffer);
+    processInternal (buffer, false);
 }
 
 void PluginProcessor::processBlock (juce::AudioBuffer<double>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
-    processInternal (buffer);
+    processInternal (buffer, false);
+}
+
+// The host's own bypass switch. JUCE's default passes the input on without the safety guard.
+void PluginProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    processInternal (buffer, true);
+}
+
+void PluginProcessor::processBlockBypassed (juce::AudioBuffer<double>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    processInternal (buffer, true);
 }
 
 template <typename Sample>
-void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
+void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer, bool hostBypass)
 {
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0)
@@ -325,7 +338,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
         {
             const double magnitude = std::abs (static_cast<double> (echo_echo::finiteOr (in[i], Sample (0))));
             if (magnitude > static_cast<double> (peak))
-                peak = static_cast<float> (std::min (magnitude, 4.0));
+                peak = static_cast<float> (std::min (magnitude, 4.0)); // limits the meter display only, not the audio
         }
     }
     {
@@ -352,7 +365,9 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
         engine.clearTail (params);
 
     // ---- run the echo engine with a click-free bypass crossfade ----------
-    const bool bypassed = bypassValue->load (std::memory_order_relaxed) >= 0.5f;
+    const bool bypassed = hostBypass || bypassValue->load (std::memory_order_relaxed) >= 0.5f;
+    if (! bypassed && bypassMix.getCurrentValue() >= 1.0f)
+        engine.reset (params); // it stood still during the bypass, so its old echoes must not come back
     bypassMix.setTargetValue (bypassed ? 1.0f : 0.0f);
     const bool blendBypass = bypassMix.isSmoothing();
 
@@ -432,6 +447,8 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
         }
     }
 
+    // Safety limiter required by AGENTS.md section 7: a hard clamp at +/-2 (+6 dB), the last step on every channel.
+    // It protects ears and speakers from a math bug and does not touch anything below +6 dB.
     for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
     {
         auto* out = buffer.getWritePointer (ch);

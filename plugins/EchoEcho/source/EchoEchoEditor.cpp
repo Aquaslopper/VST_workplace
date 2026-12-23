@@ -488,7 +488,7 @@ public:
                 const auto labelArea = juce::Rectangle<float> (square.getRight() + 4.0f, bounds.getY(),
                                                                bounds.getRight() - square.getRight() - 4.0f,
                                                                bounds.getHeight());
-                g.drawText (text, labelArea, juce::Justification::centredLeft, false);
+                g.drawFittedText (text, labelArea.toNearestInt(), juce::Justification::centredLeft, 2, 1.0f); // "KEEP PITCH" has two lines
             }
             else
             {

@@ -19,6 +19,8 @@ public:
 
     void processBlock (juce::AudioBuffer<float>&,  juce::MidiBuffer&) override;
     void processBlock (juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<float>&,  juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
     bool supportsDoublePrecisionProcessing() const override { return true; }
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -52,7 +54,7 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     template <typename Sample>
-    void processInternal (juce::AudioBuffer<Sample>& buffer);
+    void processInternal (juce::AudioBuffer<Sample>& buffer, bool hostBypass);
 
     double currentBpm (double fallback) const noexcept;
     echo_echo::Params readParams (double bpm) const noexcept;

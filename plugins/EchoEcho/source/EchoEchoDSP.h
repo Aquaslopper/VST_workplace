@@ -193,6 +193,9 @@ public:
     // Clears all audio history and snaps every smoother to the given parameters.
     void reset(const Params& params)
     {
+        if (maxDelay <= 0.0) // hosts may reset before the first prepare(), when the delay lines have no channels
+            return;
+
         const Params p = sanitizeParams(params);
 
         clearHistory();
@@ -275,8 +278,8 @@ private:
             const auto i = static_cast<std::size_t>(n);
 
             // ---- delay-time modulation ----
-            level[i] = std::min(4.0, static_cast<double>(std::max(std::abs(finiteOr(inL[n], Sample(0))),
-                                                                  std::abs(finiteOr(inR[n], Sample(0))))));
+            level[i] = static_cast<double>(std::max(std::abs(finiteOr(inL[n], Sample(0))),
+                                                    std::abs(finiteOr(inR[n], Sample(0)))));
             const double wobbleNow = guardedStep(
                 wobbleFilter, 1, guardedStep(wobbleFilter, 0, noise.nextDouble() * 2.0 - 1.0));
             const double sharedMod = sampleRate * 0.010 * env.getNextValue() * guardedStep(envelope, 0, level[i])
@@ -554,6 +557,8 @@ private:
             const double high = h * (x - s1 * (g + damping) - s2);
             const double band = g * high + s1;
             const double low = g * band + s2;
+            // Feedback soft-clipper of the resonance loop (AGENTS.md section 7). It limits both filter states,
+            // so the resonance cannot build up without end. update() sets where it starts.
             s1 = boundedState(softClip(g * high + band, ceiling));
             s2 = boundedState(softClip(g * band + low, ceiling));
             return damping * band; // unity gain at the centre frequency
@@ -732,6 +737,8 @@ private:
         {
             const Sample delayed = stage.popSample(channel);
             const Sample u = boundedState(v - diffusionCoeff * delayed);
+            // Feedback soft-clipper of the diffusion loop, one per stage (AGENTS.md section 7). It starts at 1.5
+            // (+3.5 dB) and never lets more than 2 (+6 dB) into the stage's delay.
             stage.pushSample(channel, softClip(u, Sample(2)));
             v = delayed + diffusionCoeff * u;
         }
@@ -782,6 +789,9 @@ private:
                 }
                 const double fromL = x[0][i] * sendL;
                 const double fromR = x[1][i] * sendR;
+                // Feedback soft-clippers of the echo loop, left and right, also for Ping-Pong (AGENTS.md section 7).
+                // They act after the Feedback gain, start at 0.75 (-2.5 dB) and never send back more than 1 (0 dB),
+                // so 200 % Feedback cannot run away.
                 x[2][i] = softClip(fromL + cross * (fromR - fromL));
                 x[3][i] = softClip(fromR + cross * (fromL - fromR));
             }
@@ -816,6 +826,7 @@ private:
         return type == static_cast<int>(DriveType::Limiter) ? 1.0 : 1.0 - d + d * tanhGain(d, type);
     }
 
+    // The saturation of the Drive knob, chosen by the user. At 0 % the echo passes unchanged.
     static double driveShape(double x, double d, int type, TanhShaper& shaper) noexcept
     {
         if (d <= 0.0)
@@ -827,6 +838,8 @@ private:
             return (1.0 - d) * x + d * shaper.process(tanhGain(d, type) * x, negativeCeiling);
         }
 
+        // LIM, the limiter among the Drive types: starts at 1.4 (+2.9 dB) at low Drive and at 0.15 (-16.5 dB) at
+        // 100 %, and never lets more than 1.5 (+3.5 dB) through.
         const double knee = 1.4 - 1.25 * d;
         const double a = std::abs(x);
         if (a <= knee) return x;
@@ -836,6 +849,7 @@ private:
         return x < 0.0 ? -shaped : shaped;
     }
 
+    // The soft-clipper of all feedback loops: unchanged up to 75 % of the ceiling, then rounded off towards it.
     template <typename Value>
     static Value softClip(Value v, Value ceiling = Value(1)) noexcept
     {
