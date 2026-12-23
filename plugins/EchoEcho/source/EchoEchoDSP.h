@@ -1,17 +1,5 @@
 #pragma once
 
-// EchoEcho - JUCE-free stereo echo/delay engine.
-//
-// Recreates the signal path of Reason Studios' "The Echo":
-//   Mode gate (Normal / Triggered / Roll)
-//     -> stereo delay (Time, Offset R, Keep Pitch, Ping-Pong, Pan)
-//     -> diffusion smear (Spread / Amount)
-//     -> color (Drive stage + resonant bandpass) inside the feedback loop
-//     -> modulation (Env bend, tape Wobble, stereo LFO) on the delay taps
-//     -> Ducking on the wet channel
-//     -> Dry/Wet output mix.
-//
-// Zero JUCE dependencies so tools/headless-test can fuzz it standalone.
 
 #include <algorithm>
 #include <array>
@@ -21,10 +9,7 @@
 
 namespace echo_echo
 {
-// ---------------------------------------------------------------------------
-// Tempo-sync table. Time uses 1/128 .. 1/2; Offset R replaces the 1/128 slot
-// with "no offset" exactly as described in the device manual.
-// ---------------------------------------------------------------------------
+
 inline constexpr std::array<double, 11> kDivisionFractions {{
     1.0 / 128.0, 1.0 / 64.0, 1.0 / 48.0, 1.0 / 32.0, 1.0 / 24.0, 1.0 / 16.0,
     1.0 / 12.0, 1.0 / 8.0, 1.0 / 6.0, 1.0 / 4.0, 1.0 / 2.0 }};
@@ -39,7 +24,6 @@ inline double divisionSeconds(int index, double bpm) noexcept
 {
     const int i = std::clamp(index, 0, 10);
     const double safeBpm = (bpm >= kMinimumSyncBpm && bpm <= 400.0) ? bpm : 120.0;
-    // Whole note = 4 quarter notes = 240 / bpm seconds.
     return kDivisionFractions[static_cast<std::size_t>(i)] * 240.0 / safeBpm;
 }
 
@@ -53,33 +37,31 @@ inline int normalizedToDivision(float normalised) noexcept
 enum class Mode : int { Normal = 0, Triggered = 1, Roll = 2 };
 enum class DriveType : int { Limiter = 0, Overdrive = 1, Distortion = 2, Tube = 3 };
 
-// All time fields arrive already resolved (Sync + host BPM applied by the
-// processor). Ranges are documented next to each field.
 struct Params
 {
-    int mode = 0;                     // Mode: 0 Normal, 1 Triggered, 2 Roll
-    bool trig = false;                // Trig gate (Triggered mode only)
-    float roll = 0.0f;                // Roll slider 0..1
-    double timeMs = 250.0;            // 1..6000 ms resolved delay time
-    double offsetMs = 0.0;            // 0..6000 ms Right-channel offset
-    bool keepPitch = true;            // Keep Pitch (crossfade vs varispeed glide)
-    bool pingPong = false;            // Ping-Pong stereo alternation
-    float pan = 0.0f;                 // -1..1 (ping-pong width/initial side)
-    float feedback = 0.5f;            // 0..2 (unity = 1.0 = 100%)
-    float feedbackOffsetR = 0.0f;     // -1..1 extra feedback on the Right line
-    bool diffusionOn = false;         // Diffusion enable
-    float diffusionSpread = 0.5f;     // 0..1
-    float diffusionAmount = 0.5f;     // 0..1
-    float drive = 0.0f;               // 0..1
-    int driveType = 0;                // DriveType
-    float filterFreqHz = 2000.0f;     // bandpass centre, clamped < Nyquist
-    float filterReso = 0.0f;          // 0..1 -> Q 0.7071..8 (exponential)
-    float env = 0.0f;                 // -1..1 envelope pitch bend
-    float wobble = 0.0f;              // 0..1 tape wow
-    float lfoRateHz = 1.0f;           // 0.02..20 Hz
-    float lfoAmount = 0.0f;           // 0..1
-    float dryWet = 0.5f;              // 0..1
-    float ducking = 0.0f;             // 0..1
+    int mode = 0;                     
+    bool trig = false;                
+    float roll = 0.0f;                
+    double timeMs = 250.0;           
+    double offsetMs = 0.0;            
+    bool keepPitch = true;            
+    bool pingPong = false;            
+    float pan = 0.0f;                
+    float feedback = 0.5f;            
+    float feedbackOffsetR = 0.0f;     
+    bool diffusionOn = false;         
+    float diffusionSpread = 0.5f;     
+    float diffusionAmount = 0.5f;    
+    float drive = 0.0f;               
+    int driveType = 0;               
+    float filterFreqHz = 2000.0f;     
+    float filterReso = 0.0f;          
+    float env = 0.0f;                 
+    float wobble = 0.0f;             
+    float lfoRateHz = 1.0f;          
+    float lfoAmount = 0.0f;          
+    float dryWet = 0.5f;             
+    float ducking = 0.0f;            
 };
 
 template <typename Sample>
@@ -88,14 +70,12 @@ class Engine final
 public:
     void prepare(double newSampleRate, int /*maxBlockSize*/)
     {
-        // Hostile rates (0, negative, NaN, inf, absurd) fall back or clamp:
-        // bufferSize is derived from sampleRate, so it must stay finite.
+
         sampleRate = std::isfinite(newSampleRate)
             ? std::clamp(newSampleRate, 8000.0, 384000.0)
             : 44100.0;
 
-        // At the accepted 20 BPM floor, a 1/2-note Time plus a 1/2-note
-        // Offset R is 12 s. Keep 100 ms for modulation headroom as well.
+
         constexpr double maxSyncedDelaySeconds =
             2.0 * kDivisionFractions.back() * 240.0 / kMinimumSyncBpm + 0.1;
         bufferSize = static_cast<int>(std::ceil(sampleRate * maxSyncedDelaySeconds)) + 64;
@@ -113,20 +93,19 @@ public:
             return static_cast<Sample>(1.0 - std::exp(-1.0 / (tauSeconds * sampleRate)));
         };
 
-        ctrlCoeff = onePole(0.020);     // generic knob smoothing
-        gateCoeff = onePole(0.003);     // Trig / mode gate
-        fastCoeff = onePole(0.040);     // Roll throw tracking
-        lateCoeff = onePole(0.250);     // initial value for default 250 ms delay; updated per block
-        mixCoeff  = onePole(0.030);     // Roll internal mix smoothing
-        glideCoeff = onePole(0.060);    // Keep Pitch OFF: varispeed time glide
+        ctrlCoeff = onePole(0.020);     
+        gateCoeff = onePole(0.003);     
+        fastCoeff = onePole(0.040);    
+        lateCoeff = onePole(0.250);    
+        mixCoeff  = onePole(0.030);     
+        glideCoeff = onePole(0.060);   
         duckSmoothCoeff = onePole(0.040);
         envAttackCoeff = onePole(0.003);
         envReleaseCoeff = onePole(0.150);
         duckAttackCoeff = onePole(0.004);
         duckReleaseCoeff = onePole(0.250);
         wobbleCoeff = static_cast<Sample>(1.0 - std::exp(-2.0 * 3.14159265358979323846 * 2.5 / sampleRate));
-        crossfadeCoeff = static_cast<Sample>(1.0 / (0.008 * sampleRate)); // 8 ms heads
-
+        crossfadeCoeff = static_cast<Sample>(1.0 / (0.008 * sampleRate)); 
         reset();
     }
 
@@ -185,8 +164,6 @@ public:
             return;
 
         const Params p = sanitizeParams(params);
-        // Tie Roll's delayed envelope to roughly one repeat, with enough
-        // clamping to keep very short/long synced delays usable.
         const Sample rollLateTimeMs = std::clamp(smoothedTimeMs, Sample(40), Sample(2000));
         lateCoeff = static_cast<Sample>(1.0 - std::exp(
             -1.0 / (static_cast<double>(rollLateTimeMs) * 0.001 * sampleRate)));
@@ -203,7 +180,7 @@ public:
 
         if (p.diffusionOn && p.diffusionSpread != lastSpreadForLengths)
         {
-            // Spread widens the four smear taps (7..23 ms base).
+      
             const double scale = 0.35 + 1.30 * static_cast<double>(p.diffusionSpread);
             constexpr std::array<double, 4> baseSeconds {{ 0.007, 0.011, 0.017, 0.023 }};
             for (std::size_t i = 0; i < 4; ++i)
@@ -217,7 +194,7 @@ public:
             const Sample xL = sanitizeSample(inL[n]);
             const Sample xR = sanitizeSample(inR[n]);
 
-            // ---- control smoothing -------------------------------------
+     
             smoothedTimeMs += ctrlCoeff * (static_cast<Sample>(p.timeMs) - smoothedTimeMs);
             smoothedOffsetMs += ctrlCoeff * (static_cast<Sample>(p.offsetMs) - smoothedOffsetMs);
             smoothedDrive += ctrlCoeff * (static_cast<Sample>(p.drive) - smoothedDrive);
@@ -228,19 +205,14 @@ public:
             smoothedLfoRateHz += ctrlCoeff * (static_cast<Sample>(p.lfoRateHz) - smoothedLfoRateHz);
             smoothedFeedbackOffsetR += ctrlCoeff * (static_cast<Sample>(p.feedbackOffsetR) - smoothedFeedbackOffsetR);
 
-            // ---- Roll behaviour ----------------------------------------
-            // Roll throw: feedback climbs to unity (or the panel setting,
-            // whichever is higher) while the slider is up.
+
             smoothedRollFast += fastCoeff * (static_cast<Sample>(p.roll) - smoothedRollFast);
             smoothedRollLate += lateCoeff * (static_cast<Sample>(p.roll) - smoothedRollLate);
             const Sample fbTarget = rollMode
-                // §7: roll mode intentionally drives internal feedback up to at least unity
                 ? std::max(static_cast<Sample>(p.feedback), smoothedRollFast)
                 : static_cast<Sample>(p.feedback);
             smoothedFeedback += ctrlCoeff * (fbTarget - smoothedFeedback);
 
-            // Input gate: Normal = open, Triggered = Trig button, Roll = closes
-            // after the delay-time-aware late envelope reaches roughly one repeat.
             Sample gateTarget;
             if (triggeredMode)
                 gateTarget = p.trig ? Sample(1) : Sample(0);
@@ -249,16 +221,12 @@ public:
             else
                 gateTarget = Sample(1);
             smoothedInputGain += gateCoeff * (gateTarget - smoothedInputGain);
-
-            // Internal dry -> wet mix on the Wet channel (Roll mode only; the
-            // Dry channel always carries the dry signal).
             Sample mixTarget = Sample(0);
             if (rollMode)
                 mixTarget = std::clamp((smoothedRollLate - Sample(0.35)) / Sample(0.65),
                                        Sample(0), Sample(1));
             smoothedInternalMix += mixCoeff * (mixTarget - smoothedInternalMix);
 
-            // ---- modulation sources ------------------------------------
             const Sample envIn = std::max(std::abs(xL), std::abs(xR));
             envFollow += (envIn > envFollow ? envAttackCoeff : envReleaseCoeff) * (envIn - envFollow);
 
@@ -271,12 +239,9 @@ public:
             const Sample lfoL = static_cast<Sample>(std::sin(lfoPhase));
             const Sample lfoR = static_cast<Sample>(std::sin(lfoPhase + 1.57079632679489661923));
 
-            // ---- delay time heads (Keep Pitch crossfade vs glide) --------
-            // §7: delay heads bounded to [4, maxDelay] samples so the read pointer stays in range
             const Sample targetL = std::clamp(
                 static_cast<Sample>(smoothedTimeMs * Sample(0.001) * Sample(sampleRate)),
                 Sample(4), maxDelay);
-            // §7: right head inherits the same [4, maxDelay] sample bound
             const Sample targetR = std::clamp(
                 static_cast<Sample>((smoothedTimeMs + smoothedOffsetMs) * Sample(0.001) * Sample(sampleRate)),
                 Sample(4), maxDelay);
@@ -293,11 +258,10 @@ public:
             modL = std::clamp(modL, -Sample(0.45) * currentDelayL, Sample(0.45) * currentDelayL);
             modR = std::clamp(modR, -Sample(0.45) * currentDelayR, Sample(0.45) * currentDelayR);
 
-            // ---- read taps ---------------------------------------------
+     
             const Sample readL = readTap(0, currentDelayL, xfadeFromL, xfadeToL, xfadePosL, modL);
             const Sample readR = readTap(1, currentDelayR, xfadeFromR, xfadeToR, xfadePosR, modR);
 
-            // ---- diffusion smear on the tap (before output/feedback split)
             Sample tapL = readL;
             Sample tapR = readR;
             if (p.diffusionOn)
@@ -306,7 +270,7 @@ public:
                 tapR = diffuse(1, readR, p.diffusionAmount, p.diffusionSpread);
             }
 
-            // ---- color stage inside the feedback loop -------------------
+
             if (++coefCounter >= 8)
             {
                 coefCounter = 0;
@@ -318,16 +282,10 @@ public:
             const Sample fb = smoothedFeedback;
             const Sample fbFromL = colorL * fb;
             const Sample fbFromR = colorR * (fb + smoothedFeedbackOffsetR);
-            // §7: soft clipper inside the feedback loop - bounds loop gain so
-            // Feedback > 100% (or hostile states) can never run away; it is
-            // transparent below 1.5 so normal levels stay untouched.
+
             const Sample intoL = feedbackClip(pingPong ? fbFromR : fbFromL);
             const Sample intoR = feedbackClip(pingPong ? fbFromL : fbFromR);
 
-            // ---- input injection ---------------------------------------
-            // Ping-pong: the dry signal is injected as a mono bounce whose
-            // side/width follows Pan; otherwise each channel injects itself
-            // and Pan only balances the wet output.
             const Sample panNow = smoothedPan;
             Sample injL;
             Sample injR;
@@ -349,16 +307,13 @@ public:
             delayBuffer[1][static_cast<std::size_t>(writePos)] = sanitizeSample(injR + intoR);
             if (++writePos >= bufferSize) writePos = 0;
 
-            // ---- ducking ------------------------------------------------
+   
             duckEnv += (envIn > duckEnv ? duckAttackCoeff : duckReleaseCoeff) * (envIn - duckEnv);
             const Sample duckTarget = Sample(1) - static_cast<Sample>(p.ducking)
                 * std::clamp(duckEnv * Sample(2), Sample(0), Sample(1));
             smoothedDuckGain += duckSmoothCoeff * (duckTarget - smoothedDuckGain);
 
-            // ---- output mix --------------------------------------------
-            // The Color controls process the audible echo as well as its
-            // feedback send: every repeat (including the first with feedback
-            // at zero) must be filtered/driven before it reaches the Wet mix.
+
             const Sample wetL = rollMode
                 ? (Sample(1) - smoothedInternalMix) * xL + smoothedInternalMix * colorL
                 : colorL;
@@ -389,7 +344,7 @@ private:
         if (v >= Sample(-4) && v <= Sample(4)) return v;
         if (v > Sample(4)) return Sample(4);
         if (v < Sample(-4)) return Sample(-4);
-        return Sample(0); // NaN -> silent
+        return Sample(0); 
     }
 
     static double sanitizeDouble(double v, double lo, double hi, double fallback) noexcept
@@ -429,8 +384,6 @@ private:
         return p;
     }
 
-    // Keep Pitch ON: jump the read head through an 8 ms crossfade (no pitch
-    // change). OFF: glide the delay time (varispeed pitch bend, tape style).
     void updateDelayHead(bool keepPitch, Sample& current, Sample& from, Sample& to,
                          Sample& position, Sample target)
     {
@@ -463,7 +416,7 @@ private:
         {
             if (position < Sample(1))
             {
-                current = to; // finish a pending keep-pitch jump immediately
+                current = to; 
                 position = Sample(1);
             }
             current += glideCoeff * (target - current);
@@ -509,8 +462,6 @@ private:
         return ((c3 * frac + c2) * frac + c1) * frac + y1;
     }
 
-    // 4-stage allpass smear: Amount blends it in (0 = transparent), Spread
-    // widens the tap lengths and reflection density.
     Sample diffuse(int channel, Sample x, Sample amount, Sample spread)
     {
         Sample v = x;
@@ -532,13 +483,9 @@ private:
         return x + amount * (v - x);
     }
 
-    // §7: the four requested Drive algorithms (LIM / OVDR / DIST / Tube).
-    // These ARE the effect's "Color" control - not a master-bus limiter -
-    // and every branch is unity at Drive = 0 and bounded at Drive = 1.
     Sample driveShape(Sample x, Sample d, int type) const
     {
-        // Drive is the amount of the selected Color algorithm; at zero the
-        // stage must be transparent, including the LIM branch.
+
         if (d <= Sample(0))
             return x;
 
@@ -547,41 +494,34 @@ private:
             case static_cast<int>(DriveType::Overdrive):
             {
                 const Sample g = Sample(1.5) + Sample(6.5) * d;
-                // §7: overdrive waveshaper - tanh is the intended saturation curve
                 return (Sample(1) - d) * x + d * std::tanh(g * x);
             }
             case static_cast<int>(DriveType::Distortion):
             {
                 const Sample g = Sample(3.0) + Sample(12.0) * d;
-                // §7: distortion waveshaper - tanh is the intended saturation curve
                 return (Sample(1) - d) * x + d * std::tanh(g * x);
             }
             case static_cast<int>(DriveType::Tube):
             {
                 const Sample g = Sample(1.5) + Sample(5.0) * d;
                 const Sample biased = x + Sample(0.35) * d * x * std::abs(x);
-                // §7: tube waveshaper - biased tanh is the intended saturation curve
                 return (Sample(1) - d) * x + d * std::tanh(g * biased);
             }
             case static_cast<int>(DriveType::Limiter):
             default:
             {
-                // Knee drops 1.4 -> 0.15 with Drive; ceiling fixed at 1.5.
+
                 const Sample knee = Sample(1.4) - Sample(1.25) * d;
                 const Sample a = std::abs(x);
                 if (a <= knee) return x;
                 const Sample ceiling = Sample(1.5);
                 const Sample shaped = knee + (ceiling - knee)
-                    // §7: limiter knee - tanh compresses toward the fixed1.5 ceiling
                     * std::tanh((a - knee) / std::max(ceiling - knee, Sample(0.01)));
                 return x < Sample(0) ? -shaped : shaped;
             }
         }
     }
 
-    // §7: gentle soft bound for resonant-loop state variables. Linear below
-    // +/-3, asymptotic to +/-4 above, so normal signal levels pass through
-    // untouched while runaway states cannot grow without limit.
     static Sample saturateState(Sample v) noexcept
     {
         const Sample a = std::abs(v);
@@ -591,19 +531,15 @@ private:
         return v < Sample(0) ? -bounded : bounded;
     }
 
-    // §7: soft clipper inside the feedback loop (see call site).
     static Sample feedbackClip(Sample v) noexcept
     {
         const Sample a = std::abs(v);
         if (a <= Sample(1.5)) return v;
         const Sample shaped = Sample(1.5) + Sample(0.5)
-            // §7: feedback soft clipper - tanh bounds loop gain without hard edges
             * std::tanh((a - Sample(1.5)) / Sample(0.5));
         return v < Sample(0) ? -shaped : shaped;
     }
 
-    // TPT state-variable bandpass (one per delay line), coloured once per
-    // repeat before the signal is fed back into the loop.
     Sample bandpass(int channel, Sample x)
     {
         const std::size_t ch = static_cast<std::size_t>(channel);
@@ -621,11 +557,9 @@ private:
 
     void updateFilterCoefficients()
     {
-        // Strictly below Nyquist: the repository-safe 0.45 * sampleRate bound.
         const double fc = std::clamp(static_cast<double>(smoothedFreqHz),
                                      20.0, sampleRate * 0.45);
         const double resoNorm = std::clamp(static_cast<double>(smoothedReso), 0.0, 1.0);
-        // Exponential Q map: 0.7071 (Butterworth) .. 8.0 (bounded, no self-osc).
         const double q = kMinResonance * std::pow(kMaxResonance / kMinResonance, resoNorm);
         const double g = std::tan(3.14159265358979323846 * fc / sampleRate);
         const double k = 1.0 / q;
@@ -633,9 +567,6 @@ private:
         bpA1 = static_cast<Sample>(a1);
         bpA2 = static_cast<Sample>(g * a1);
         bpA3 = static_cast<Sample>(g * g * a1);
-        // The raw TPT bandpass peaks at Q; normalise to unity peak so the
-        // colour stage is level-neutral in the feedback loop (Feedback 100%
-        // stays neutral at any Resonance - matching the device manual).
         bpScale = static_cast<Sample>(k);
     }
 
@@ -654,23 +585,19 @@ private:
 
     std::array<std::vector<Sample>, 2> delayBuffer;
 
-    // Bandpass TPT state per line + coefficients.
     std::array<std::array<Sample, 2>, 2> filterState {};
     Sample bpA1 { 1 }, bpA2 { 0 }, bpA3 { 0 }, bpScale { 1 };
     int coefCounter = 0;
 
-    // Diffusion allpass memory (2 lines x 4 stages).
     std::array<std::array<std::vector<Sample>, 4>, 2> allpassBuffer;
     std::array<std::array<int, 4>, 2> allpassIndex {};
     std::array<int, 4> diffusionLengths { 0, 0, 0, 0 };
     Sample lastSpreadForLengths { Sample(-1) };
 
-    // Delay heads (Keep Pitch crossfade state).
     Sample currentDelayL { 0 }, currentDelayR { 0 };
     Sample xfadeFromL { 0 }, xfadeToL { 0 }, xfadePosL { 1 };
     Sample xfadeFromR { 0 }, xfadeToR { 0 }, xfadePosR { 1 };
 
-    // Smoothed controls.
     Sample smoothedTimeMs { 250 }, smoothedOffsetMs { 0 };
     Sample smoothedFeedback { 0.5 }, smoothedFeedbackOffsetR { 0 };
     Sample smoothedDrive { 0 }, smoothedFreqHz { 2000 }, smoothedReso { 0 };
@@ -678,13 +605,11 @@ private:
     Sample smoothedInputGain { 1 }, smoothedRollFast { 0 }, smoothedRollLate { 0 };
     Sample smoothedInternalMix { 0 }, smoothedDuckGain { 1 };
 
-    // Envelopes, wow, LFO.
     Sample envFollow { 0 }, duckEnv { 0 };
     Sample wobbleStateA { 0 }, wobbleStateB { 0 };
     double lfoPhase = 0.0;
     unsigned int noiseState = 0x5EC0FFEEu;
 
-    // One-pole coefficients.
     Sample ctrlCoeff { 0.001 }, gateCoeff { 0.01 }, fastCoeff { 0.005 };
     Sample lateCoeff { 0.001 }, mixCoeff { 0.005 }, glideCoeff { 0.002 };
     Sample duckSmoothCoeff { 0.005 }, envAttackCoeff { 0.01 }, envReleaseCoeff { 0.001 };
