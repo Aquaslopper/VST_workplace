@@ -477,7 +477,7 @@ std::vector<Finding> scan(const std::string& input)
         const auto index = functionAt(doc.functions, position);
         const auto function = index >= 0 ? doc.functions[static_cast<std::size_t>(index)].name : std::string{};
         if (masterTarget(target, outputs, function) && !explicitMasterUse(source, lineAt(code, position)))
-            masterFinding(position, annotated(source, lineAt(code, position)) ? "master-bus saturation (annotation is not an explicit user request)" : "master-bus saturation (unrequested)");
+            masterFinding(position, "master-bus saturation (unrequested)");
         else add(position, (*it)[1].str());
     }
 
