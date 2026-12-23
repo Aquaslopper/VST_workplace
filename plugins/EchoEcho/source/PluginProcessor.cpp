@@ -1,7 +1,10 @@
 #include "PluginProcessor.h"
 #include "EchoEchoEditor.h"
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <type_traits>
 
 namespace
 {
@@ -425,13 +428,21 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
 
     // §7: final hard safety clamp at +/-2.0 dBFS on every channel the bus
     // leaves the plugin with (covers bypass, engine and cleared channels).
+    using SampleBits = std::conditional_t<std::is_same_v<Sample, float>, std::uint32_t, std::uint64_t>;
+    constexpr SampleBits exponentMask = std::is_same_v<Sample, float>
+        ? static_cast<SampleBits> (0x7f800000u)
+        : static_cast<SampleBits> (0x7ff0000000000000ull);
     for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
     {
         auto* out = buffer.getWritePointer (ch);
         for (int i = 0; i < numSamples; ++i)
         {
-            const double value = std::isfinite (static_cast<double> (out[i])) ? static_cast<double> (out[i]) : 0.0;
-            out[i] = static_cast<Sample> (std::clamp (value, -2.0, 2.0)); // §7: final output-limiter guard
+            // Bitwise exponent test remains valid in optimized /fp:fast builds.
+            const auto bits = std::bit_cast<SampleBits> (out[i]);
+            if ((bits & exponentMask) == exponentMask)
+                out[i] = Sample (0); // §7: discard NaN/Inf before applying the final bound
+            else
+                out[i] = static_cast<Sample> (std::clamp (static_cast<double> (out[i]), -2.0, 2.0)); // §7: final output-safety bound
         }
     }
 }
