@@ -477,7 +477,7 @@ std::vector<Finding> scan(const std::string& input)
         const auto index = functionAt(doc.functions, position);
         const auto function = index >= 0 ? doc.functions[static_cast<std::size_t>(index)].name : std::string{};
         if (masterTarget(target, outputs, function) && !explicitMasterUse(source, lineAt(code, position)))
-            masterFinding(position, annotated(source, lineAt(code, position)) ? "master-bus saturation (annotation is not an explicit user request)" : "master-bus saturation (unrequested or unannotated)");
+            masterFinding(position, annotated(source, lineAt(code, position)) ? "master-bus saturation (annotation is not an explicit user request)" : "master-bus saturation (unrequested)");
         else add(position, (*it)[1].str());
     }
 
@@ -879,11 +879,10 @@ int main(int argc, char** argv)
             groups[groupKey(file)].push_back({ displayPath(file), text });
             for (const auto& finding : scan(text))
             {
-                std::cerr << displayPath(file) << ':' << finding.line << ": " << sectionMarker << " [limiter] " << finding.operation << ". ";
+                std::cerr << displayPath(file) << ':' << finding.line << ": [limiter] " << finding.operation << ".";
                 if (finding.operation.find("master-bus") != std::string::npos)
-                    std::cerr << "Remove it unless explicitly requested; a generic annotation does not authorize a master limiter or gain cut.\n";
-                else
-                    std::cerr << "Add a nearby // " << sectionMarker << ": <reason> comment for intentional use.\n";
+                    std::cerr << " Remove it unless explicitly requested.";
+                std::cerr << '\n';
                 ++candidates;
             }
         }
@@ -891,7 +890,7 @@ int main(int argc, char** argv)
         for (const auto& group : groups)
             for (const auto& finding : scanSafety(group.second))
             {
-                std::cerr << group.second[finding.file].path << ':' << finding.line << ": " << sectionMarker << " [" << finding.code << "] " << finding.message << '\n';
+                std::cerr << group.second[finding.file].path << ':' << finding.line << ": [" << finding.code << "] " << finding.message << '\n';
                 ++safety;
             }
         if (candidates != 0 || safety != 0)
@@ -900,7 +899,7 @@ int main(int argc, char** argv)
                       << " missing or unsafe protection(s) in " << files.size() << " source file(s).\n";
             return 1;
         }
-        std::cout << "Output limiter guard: checked " << files.size() << " source file(s); no unannotated candidates or missing §7 protections detected.\n";
+        std::cout << "Output limiter guard: checked " << files.size() << " source file(s); no problems detected.\n";
         return 0;
     }
     catch (const std::exception& error)

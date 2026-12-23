@@ -1600,7 +1600,7 @@ std::vector<SafetyFinding> scanSafety(const std::vector<SafetyInput>& inputs)
     if (transparent && hasDsp)
     {
         for (std::size_t file = 0; file < docs.size(); ++file)
-            if (transparentMarker(docs[file])) add(file, firstDspPosition(docs[file]), "transparent", "transparent-plugin exemption conflicts with DSP (filters, feedback, delay, envelopes, saturation or limiting); remove the marker or implement §7 protections.");
+            if (transparentMarker(docs[file])) add(file, firstDspPosition(docs[file]), "transparent", "transparent-plugin exemption conflicts with DSP (filters, feedback, delay, envelopes, saturation or limiting); implement the missing protections.");
     }
     if (transparent && !hasDsp) return findings;
 
