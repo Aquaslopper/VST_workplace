@@ -13,7 +13,7 @@ add_custom_target(check_output_limiters ALL
         "${OUTPUT_LIMITER_GUARD_ROOT}/shared/source"
     DEPENDS OutputLimiterGuard
     WORKING_DIRECTORY "${OUTPUT_LIMITER_GUARD_ROOT}"
-    COMMENT "Checking active DSP for hidden limiters and missing safety protections (AGENTS.md section 7)"
+    COMMENT "Checking active DSP for hidden limiters and missing safety protections"
     VERBATIM
 )
 
