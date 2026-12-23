@@ -661,8 +661,101 @@ void testBlockSizeDoesNotChangeTheSound()
 }
 
 template <typename Sample>
+void testProcessBeforePrepareIsNoOp()
+{
+    std::printf("[test] process() before prepare() leaves the output untouched\n");
+    // matchOld/matchNew are empty and the oversampler is not ready in this state;
+    // the empty-block guard in processColor() and the maxDelay guard in process()
+    // must keep it a no-op instead of reading uninitialised state.
+    echo_echo::Engine<Sample> engine;
+    std::vector<Sample> in(256, Sample(0.5)), outL(256, Sample(7)), outR(256, Sample(7));
+    engine.process(echo_echo::Params {}, in.data(), in.data(), outL.data(), outR.data(), 256);
+    bool untouched = true;
+    for (const Sample value : outL) untouched = untouched && value == Sample(7);
+    for (const Sample value : outR) untouched = untouched && value == Sample(7);
+    check(untouched, "unprepared engine modified the output");
+}
+
+template <typename Sample>
+void testResetWithShortDelayClearsStaleAudio()
+{
+    std::printf("[test] reset with a delay shorter than a chunk leaves no stale audio\n");
+    // With a 1 ms delay, recorded passes the delay within one chunk while the
+    // pushes still lag behind the reads; only a full delay.reset() (not a few
+    // pushed zeros) keeps the reads after a reset silent.
+    auto p = wetOnly();
+    p.timeMs = 1.0;
+    p.feedback = 1.5f;
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(48000, 48000.0, 440.0, 1.0);
+    rig.run(tone, tone);
+    check(rig.peak() > 0.1, "short-delay engine produced no echo before reset");
+
+    rig.engine.reset(p);
+    const std::vector<Sample> silence(48000, Sample(0));
+    rig.run(silence, silence);
+    check(rig.peak() <= 0.0, "reset left stale audio in a short delay line");
+
+    rig.run(tone, tone);
+    check(rig.peak() > 0.1, "short-delay engine produced no echo after reset");
+}
+
+template <typename Sample>
+void testExtremeFeedbackAndResonanceStayClamped()
+{
+    std::printf("[test] 200 %% feedback, Q 8 and full Drive stay finite and inside the clamp\n");
+    auto p = wetOnly();
+    p.feedback = 2.0f;
+    p.feedbackOffsetR = 1.0f;
+    p.timeMs = 20.0;
+    p.filterFreqHz = 2000.0f;
+    p.filterReso = 1.0f;
+    p.driveType = 2;
+    p.drive = 1.0f;
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
+    rig.run(tone, tone);
+    const std::vector<Sample> silence(48000, Sample(0));
+    rig.run(silence, silence);
+    check(rig.peak() < 4.0, "extreme feedback/resonance produced a spike past the safety clamp");
+}
+
+template <typename Sample>
+void testRapidAutomationStaysBounded()
+{
+    std::printf("[test] rapid Time/Offset/Feedback/Reso/Drive automation stays bounded\n");
+    juce::Random random(4242);
+    Rig<Sample> rig(48000.0, wetOnly());
+    const auto tone = sine<Sample>(Rig<Sample>::blockSize, 48000.0, 880.0, 0.8);
+    for (int block = 0; block < 200; ++block)
+    {
+        auto& p = rig.params;
+        p.timeMs = 1.0 + random.nextDouble() * 999.0;
+        p.offsetMs = random.nextDouble() * 1000.0;
+        p.feedback = 2.0f;
+        p.feedbackOffsetR = random.nextFloat() * 2.0f - 1.0f;
+        p.filterReso = random.nextBool() ? 1.0f : 0.0f;
+        p.filterFreqHz = random.nextBool() ? 12000.0f : 100.0f;
+        p.driveType = random.nextInt(4);
+        p.drive = random.nextFloat();
+        p.keepPitch = random.nextBool();
+        p.pingPong = random.nextBool();
+        p.diffusionOn = random.nextBool();
+        rig.run(tone, tone);
+        check(rig.peak() < 4.0, "rapid automation produced a spike past the safety clamp");
+    }
+    const std::vector<Sample> silence(48000, Sample(0));
+    rig.run(silence, silence);
+    check(rig.peak() < 4.0, "engine did not settle after rapid automation");
+}
+
+template <typename Sample>
 void runAll()
 {
+    testProcessBeforePrepareIsNoOp<Sample>();
+    testResetWithShortDelayClearsStaleAudio<Sample>();
+    testExtremeFeedbackAndResonanceStayClamped<Sample>();
+    testRapidAutomationStaysBounded<Sample>();
     testDryPathHeadroom<Sample>();
     testWetPathIsLinear<Sample>();
     testDelayTimeAccuracy<Sample>();

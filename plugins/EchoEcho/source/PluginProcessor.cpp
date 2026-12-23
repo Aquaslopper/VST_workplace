@@ -192,16 +192,26 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     cachedBpm.store (120.0f, std::memory_order_relaxed);
+    const int blockSize = juce::jmax (1, samplesPerBlock);
     const auto params = readParams (120.0);
-    engineFloat.prepare (sampleRate, samplesPerBlock, params);
-    engineDouble.prepare (sampleRate, samplesPerBlock, params);
+    // Both engines are prepared identically from the same params and sample rate;
+    // processInternal() only ever uses the one matching the buffer's sample type.
+    engineFloat.prepare (sampleRate, blockSize, params);
+    engineDouble.prepare (sampleRate, blockSize, params);
 
     bypassMix.reset (sampleRate, 0.02);
     bypassMix.setCurrentAndTargetValue (bypassValue->load (std::memory_order_relaxed) >= 0.5f ? 1.0f : 0.0f);
 
-    const int scratchSize = juce::jmax (1, samplesPerBlock);
-    bypassScratchFloat.setSize (3, scratchSize, false, true, true);
-    bypassScratchDouble.setSize (3, scratchSize, false, true, true);
+    // Scratch (dry L/R + mono wet-R) is sized only here, never on the audio thread.
+    // processInternal() chunks any block larger than this into scratch-sized pieces,
+    // so a host block exceeding samplesPerBlock cannot overrun it.
+    bypassScratchFloat.setSize (3, blockSize, false, true, true);
+    bypassScratchDouble.setSize (3, blockSize, false, true, true);
+    // setSize(..., clearExistingData=false, ...) keeps the old contents on
+    // re-preparation, so zero explicitly: channel 2 (mono wet-R) must never
+    // contain stale samples from a previous block size / session.
+    bypassScratchFloat.clear();
+    bypassScratchDouble.clear();
 }
 
 void PluginProcessor::releaseResources()
@@ -307,7 +317,10 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
     for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
         buffer.clear (ch, 0, numSamples);
 
-    if (! (getBus (false, 0)->isEnabled() && getBus (true, 0)->isEnabled()))
+    auto* inputBus = getBus (true, 0);
+    auto* outputBus = getBus (false, 0);
+    if (inputBus == nullptr || outputBus == nullptr
+        || ! inputBus->isEnabled() || ! outputBus->isEnabled())
     {
         buffer.clear();
         return;
@@ -348,7 +361,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
         else
             return engineFloat;
     }();
-    if (stateRestored.exchange (false, std::memory_order_relaxed))
+    if (stateRestored.exchange (false, std::memory_order_acquire))
         engine.clearTail (params);
 
     // ---- run the echo engine with a click-free bypass crossfade ----------
@@ -378,8 +391,18 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
                 else
                     return bypassScratchFloat;
             }();
+            const int scratchCapacity = scratch.getNumSamples();
+            // Mono output and bypass blending borrow scratch channels 0..2, so they
+            // must be processed in scratch-sized chunks even when the host block is
+            // larger than the samplesPerBlock prepareToPlay() was told. Stereo without
+            // blending never touches the scratch. Never reallocate here.
+            if ((blendBypass || mainOutput.getNumChannels() == 1) && scratchCapacity <= 0)
+            {
+                buffer.clear(); // prepareToPlay() was never called; nothing safe to run
+                return;
+            }
             const int chunkSize = (blendBypass || mainOutput.getNumChannels() == 1)
-                ? juce::jmax (1, scratch.getNumSamples()) : numSamples;
+                ? scratchCapacity : numSamples;
 
             for (int offset = 0; offset < numSamples; offset += chunkSize)
             {
@@ -475,12 +498,17 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
     restored.copyPropertiesAndChildrenFrom (juce::ValueTree::fromXml (*xml), nullptr);
 
     // Older builds saved "nan" for some parameters: drop those values so the defaults load.
+    // Only inspect parameters that actually carry a "value": casting a missing
+    // property to double would invent a 0.0 that replaceState() then applies.
     for (auto parameter : restored)
-        if (! echo_echo::isFiniteValue (static_cast<double> (parameter.getProperty ("value"))))
+        if (parameter.hasProperty ("value")
+            && ! echo_echo::isFiniteValue (static_cast<double> (parameter.getProperty ("value"))))
             parameter.removeProperty ("value", nullptr);
 
+    // Flag first, so the audio thread starts fading the old delay tail out
+    // immediately, before the new parameter values take effect below.
+    stateRestored.store (true, std::memory_order_release);
     apvts.replaceState (restored);
-    stateRestored.store (true, std::memory_order_relaxed);
 }
 
 //==============================================================================
