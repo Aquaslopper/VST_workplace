@@ -275,7 +275,6 @@ private:
             const auto i = static_cast<std::size_t>(n);
 
             // ---- delay-time modulation ----
-            // §7: bounds the level that drives Env and Ducking, not the audio.
             level[i] = std::min(4.0, static_cast<double>(std::max(std::abs(finiteOr(inL[n], Sample(0))),
                                                                   std::abs(finiteOr(inR[n], Sample(0))))));
             const double wobbleNow = guardedStep(
@@ -336,7 +335,7 @@ private:
 
             // ---- output ----
             const double duckTarget = 1.0 - static_cast<double>(p.ducking)
-                * std::min(1.0, 2.0 * guardedStep(duckEnvelope, 0, level[i])); // §7: bounds the Ducking control amount, not the audio
+                * std::min(1.0, 2.0 * guardedStep(duckEnvelope, 0, level[i]));
             const Sample duckNow = static_cast<Sample>(guardedStep(duckGain, 0, duckTarget));
 
             const Sample wetL = (Sample(1) - rollMixNow) * xL + rollMixNow * colorL;
@@ -391,7 +390,7 @@ private:
             for (std::size_t i = 0; i < heads.size(); ++i)
                 heads[i] = glides[i].processSample(0, target[i]);
             slip = 0.0;
-            if (! (isFiniteValue(heads[0]) && isFiniteValue(heads[1]))) // §7: these are memory read positions
+            if (! (isFiniteValue(heads[0]) && isFiniteValue(heads[1])))
                 resetHeads(target);
             return;
         }
@@ -508,7 +507,7 @@ private:
             const double ceiling = middle < 0.0 ? negativeCeiling : 1.0;
             const double y = std::abs(step) > 1.0e-5
                 ? (nextArea - lastArea) / step
-                : ceiling * std::tanh(middle / ceiling); // §7: explicit Drive control
+                : ceiling * std::tanh(middle / ceiling);
             lastX = x;
             lastArea = nextArea;
             return y;
@@ -527,8 +526,6 @@ private:
 
     // State-variable bandpass with the same TPT structure as juce::dsp::StateVariableTPTFilter, which
     // has no place for a soft-clipper inside its resonance loop.
-    // §7: here both integrator states are saturated, which can only remove energy. A sine up to 0 dB at
-    // the centre frequency stays in the linear range.
     struct ResonantBandpass
     {
         void prepare(double newSampleRate)
@@ -557,8 +554,8 @@ private:
             const double high = h * (x - s1 * (g + damping) - s2);
             const double band = g * high + s1;
             const double low = g * band + s2;
-            s1 = boundedState(softClip(g * high + band, ceiling)); // §7: resonance loop saturation
-            s2 = boundedState(softClip(g * band + low, ceiling)); // §7: resonance loop saturation
+            s1 = boundedState(softClip(g * high + band, ceiling));
+            s2 = boundedState(softClip(g * band + low, ceiling));
             return damping * band; // unity gain at the centre frequency
         }
 
@@ -735,9 +732,6 @@ private:
         {
             const Sample delayed = stage.popSample(channel);
             const Sample u = boundedState(v - diffusionCoeff * delayed);
-            // §7: saturating the stored state can only remove energy, so at a fixed Spread a stage never
-            // puts out more energy than it received. The ceiling of 2 leaves room for the build-up an
-            // all-pass needs internally.
             stage.pushSample(channel, softClip(u, Sample(2)));
             v = delayed + diffusionCoeff * u;
         }
@@ -788,8 +782,8 @@ private:
                 }
                 const double fromL = x[0][i] * sendL;
                 const double fromR = x[1][i] * sendR;
-                x[2][i] = softClip(fromL + cross * (fromR - fromL)); // §7: echo / ping-pong loop saturation
-                x[3][i] = softClip(fromR + cross * (fromL - fromR)); // §7: echo / ping-pong loop saturation
+                x[2][i] = softClip(fromL + cross * (fromR - fromL));
+                x[3][i] = softClip(fromR + cross * (fromL - fromR));
             }
         }
 
@@ -797,7 +791,7 @@ private:
         for (std::size_t c = 0; c < color.size(); ++c)
             for (std::size_t n = 0; n < length; ++n)
             {
-                if (! isSafeState(color[c][n])) // §7: the resampling filters are recursive
+                if (! isSafeState(color[c][n]))
                 {
                     oversampler.reset();
                     color[c][n] = 0.0;
@@ -838,12 +832,10 @@ private:
         if (a <= knee) return x;
         const double ceiling = 1.5;
         const double shaped = knee + (ceiling - knee)
-            * std::tanh((a - knee) / (ceiling - knee)); // §7: explicit Drive control (LIM type)
+            * std::tanh((a - knee) / (ceiling - knee));
         return x < 0.0 ? -shaped : shaped;
     }
 
-    // §7: the soft-clipper inside every feedback loop: echo, ping-pong, all diffusion stages and the
-    // filter resonance. Linear up to 75 % of the ceiling, never above it.
     template <typename Value>
     static Value softClip(Value v, Value ceiling = Value(1)) noexcept
     {
@@ -851,11 +843,10 @@ private:
         const Value a = std::abs(v);
         if (a <= knee) return v;
         const Value shaped = knee + (ceiling - knee)
-            * std::tanh((a - knee) / (ceiling - knee)); // §7: feedback-loop saturation only
+            * std::tanh((a - knee) / (ceiling - knee));
         return v < Value(0) ? -shaped : shaped;
     }
 
-    // §7: blowup check for recursive state (bitwise, so it survives /fp:fast); never clips audio.
     template <typename Value>
     static bool isSafeState(Value state) noexcept
     {
@@ -868,7 +859,6 @@ private:
         return isSafeState(state) ? state : Value(0);
     }
 
-    // §7: runs one step of a recursive filter or envelope and resets it if its state blew up.
     template <typename Filter, typename Value>
     static Value guardedStep(Filter& filter, int channel, Value x)
     {
@@ -879,7 +869,6 @@ private:
         return Value(0);
     }
 
-    // §7: Q <= 8 keeps the damping (1 / Q) positive, so the filter cannot oscillate on its own.
     void updateColorFilter(double cutoff, double resoNorm)
     {
         const double q = kMinResonance * std::pow(kMaxResonance / kMinResonance, std::clamp(resoNorm, 0.0, 1.0));

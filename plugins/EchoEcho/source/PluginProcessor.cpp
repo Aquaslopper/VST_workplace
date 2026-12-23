@@ -366,7 +366,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
             for (int ch = 0; ch < mainOutput.getNumChannels(); ++ch)
             {
                 const auto* in = mainInput.getReadPointer (
-                    juce::jmin (ch, mainInput.getNumChannels() - 1)); // §7: channel index, not an audio limiter
+                    juce::jmin (ch, mainInput.getNumChannels() - 1));
                 auto* out = mainOutput.getWritePointer (ch);
                 for (int i = 0; i < numSamples; ++i)
                     out[i] = in[i];
@@ -439,7 +439,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
     {
         auto* out = buffer.getWritePointer (ch);
         for (int i = 0; i < numSamples; ++i)
-            out[i] = std::clamp (echo_echo::finiteOr (out[i], Sample (0)), Sample (-2), Sample (2)); // §7: mandatory +6 dBFS hearing-safety bound
+            out[i] = std::clamp (echo_echo::finiteOr (out[i], Sample (0)), Sample (-2), Sample (2));
     }
 }
 

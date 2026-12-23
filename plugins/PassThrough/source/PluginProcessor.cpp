@@ -154,7 +154,6 @@ void PluginProcessor::processAudio(juce::AudioBuffer<Sample>& buffer)
     }
 }
 
-// §7: transparent plugin — routing and explicit linear gain only; unity by default, no filters or feedback.
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
