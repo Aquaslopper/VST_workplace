@@ -1,14 +1,37 @@
 #pragma once
 
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_dsp/juce_dsp.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
-#include <vector>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
 
 namespace echo_echo
 {
+
+// NaN and Inf have every exponent bit set. Unlike std::isfinite, this test
+// survives the /fp:fast used by Release builds.
+template <typename T>
+inline bool isFiniteValue(T value) noexcept
+{
+    using Bits = std::conditional_t<std::is_same_v<T, float>, std::uint32_t, std::uint64_t>;
+    constexpr Bits exponentMask = std::is_same_v<T, float>
+        ? static_cast<Bits>(0x7f800000u)
+        : static_cast<Bits>(0x7ff0000000000000ull);
+    return (std::bit_cast<Bits>(value) & exponentMask) != exponentMask;
+}
+
+template <typename T>
+inline T finiteOr(T value, T fallback) noexcept
+{
+    return isFiniteValue(value) ? value : fallback;
+}
 
 inline constexpr std::array<double, 11> kDivisionFractions {{
     1.0 / 128.0, 1.0 / 64.0, 1.0 / 48.0, 1.0 / 32.0, 1.0 / 24.0, 1.0 / 16.0,
@@ -29,8 +52,7 @@ inline double divisionSeconds(int index, double bpm) noexcept
 
 inline int normalizedToDivision(float normalised) noexcept
 {
-    const double n = std::isfinite(static_cast<double>(normalised))
-        ? std::clamp(static_cast<double>(normalised), 0.0, 1.0) : 0.0;
+    const double n = std::clamp(static_cast<double>(finiteOr(normalised, 0.0f)), 0.0, 1.0);
     return std::clamp(static_cast<int>(std::lround(n * 10.0)), 0, 10);
 }
 
@@ -68,288 +90,281 @@ template <typename Sample>
 class Engine final
 {
 public:
-    void prepare(double newSampleRate, int /*maxBlockSize*/)
+    Engine()
     {
+        // The oscillators evaluate f(phase - pi), so these yield sin and cos of the phase.
+        lfo[0].initialise([](double x) { return -std::sin(x); }, 1024);
+        lfo[1].initialise([](double x) { return -std::cos(x); }, 1024);
+        colorFilter.setType(juce::dsp::StateVariableTPTFilterType::bandpass);
 
-        sampleRate = std::isfinite(newSampleRate)
-            ? std::clamp(newSampleRate, 8000.0, 384000.0)
-            : 44100.0;
+        // JUCE ballistics times are 2*pi time constants.
+        envelope.setAttackTime(twoPi * 3.0);
+        envelope.setReleaseTime(twoPi * 150.0);
+        duckEnvelope.setAttackTime(twoPi * 4.0);
+        duckEnvelope.setReleaseTime(twoPi * 250.0);
+    }
 
+    void prepare(double newSampleRate, int maxBlockSize, const Params& params)
+    {
+        sampleRate = std::clamp(finiteOr(newSampleRate, 44100.0), 8000.0, 384000.0);
+
+        const auto blockSize = static_cast<juce::uint32>(std::max(1, maxBlockSize));
+        const juce::dsp::ProcessSpec mono { sampleRate, blockSize, 1 };
+        const juce::dsp::ProcessSpec stereo { sampleRate, blockSize, 2 };
 
         constexpr double maxSyncedDelaySeconds =
             2.0 * kDivisionFractions.back() * 240.0 / kMinimumSyncBpm + 0.1;
-        bufferSize = static_cast<int>(std::ceil(sampleRate * maxSyncedDelaySeconds)) + 64;
-        for (int c = 0; c < 2; ++c)
+        delay.setMaximumDelayInSamples(static_cast<int>(std::ceil(sampleRate * maxSyncedDelaySeconds)) + 64);
+        delay.prepare(stereo);
+        maxDelay = static_cast<double>(delay.getMaximumDelayInSamples() - 8);
+
+        for (auto& stage : diffusers)
         {
-            delayBuffer[static_cast<std::size_t>(c)].assign(
-                static_cast<std::size_t>(bufferSize), Sample(0));
-            for (std::size_t i = 0; i < 4; ++i)
-                allpassBuffer[static_cast<std::size_t>(c)][i].assign(
-                    static_cast<std::size_t>(static_cast<int>(std::ceil(sampleRate * 0.05)) + 8), Sample(0));
+            stage.setMaximumDelayInSamples(static_cast<int>(std::ceil(sampleRate * 0.05)) + 8);
+            stage.prepare(stereo);
         }
 
-        const auto onePole = [this](double tauSeconds) noexcept
-        {
-            return static_cast<Sample>(1.0 - std::exp(-1.0 / (tauSeconds * sampleRate)));
-        };
+        colorFilter.prepare(stereo);
+        envelope.prepare(mono);
+        duckEnvelope.prepare(mono);
+        for (auto& oscillator : lfo)
+            oscillator.prepare(mono);
 
-        ctrlCoeff = onePole(0.020);     
-        gateCoeff = onePole(0.003);     
-        fastCoeff = onePole(0.040);    
-        lateCoeff = onePole(0.250);    
-        mixCoeff  = onePole(0.030);     
-        glideCoeff = onePole(0.060);   
-        duckSmoothCoeff = onePole(0.040);
-        envAttackCoeff = onePole(0.003);
-        envReleaseCoeff = onePole(0.150);
-        duckAttackCoeff = onePole(0.004);
-        duckReleaseCoeff = onePole(0.250);
-        wobbleCoeff = static_cast<Sample>(1.0 - std::exp(-2.0 * 3.14159265358979323846 * 2.5 / sampleRate));
-        crossfadeCoeff = static_cast<Sample>(1.0 / (0.008 * sampleRate)); 
-        reset();
+        // Two cascaded lowpass stages for the wobble noise (one per filter channel).
+        wobbleFilter.prepare(stereo);
+        wobbleFilter.setCutoffFrequency(std::min(2.5, sampleRate * 0.45));
+
+        const auto prepareSmoother = [this, &mono](auto& filter, double tauSeconds)
+        {
+            filter.prepare(mono);
+            filter.setCutoffFrequency(std::min(1.0 / (twoPi * tauSeconds), sampleRate * 0.45));
+        };
+        prepareSmoother(rollLate, 0.250);
+        prepareSmoother(rollMix, 0.030);
+        prepareSmoother(duckGain, 0.040);
+        for (auto& head : heads)
+        {
+            prepareSmoother(head.glide, 0.060);
+            head.fade.reset(sampleRate, 0.008);
+        }
+
+        for (auto* value : { &timeMs, &offsetMs, &env, &wobble, &lfoAmount, &spread, &reso })
+            value->reset(sampleRate, 0.05);
+        for (auto* value : { &feedback, &feedbackOffset, &pan, &pingPong, &drive, &dryWet, &diffusionAmount })
+            value->reset(sampleRate, 0.05);
+        cutoffHz.reset(sampleRate, 0.05);
+        gate.reset(sampleRate, 0.010);
+        tail.reset(sampleRate, 0.010);
+        typeFade.reset(sampleRate, 0.010);
+
+        reset(params);
     }
 
-    void reset()
+    // Clears all audio history and snaps every smoother to the given parameters.
+    void reset(const Params& params)
     {
-        for (auto& buf : delayBuffer)
-            std::fill(buf.begin(), buf.end(), Sample(0));
-        for (auto& channel : allpassBuffer)
-            for (auto& stage : channel)
-                std::fill(stage.begin(), stage.end(), Sample(0));
+        const Params p = sanitizeParams(params);
 
-        writePos = 0;
-        filterState = {};
-        allpassIndex = {};
-        diffusionLengths = { 0, 0, 0, 0 };
-        lastSpreadForLengths = Sample(-1);
+        clearHistory();
+        tail.setCurrentAndTargetValue(Sample(1));
+        driveType = previousType = p.driveType;
+        typeFade.setCurrentAndTargetValue(Sample(1));
+        envelope.reset();
+        duckEnvelope.reset();
+        wobbleFilter.reset();
+        noise.setSeed(0x5EC0FFEE);
 
-        currentDelayL = static_cast<Sample>(0.25 * sampleRate);
-        currentDelayR = currentDelayL;
-        xfadeFromL = xfadeToL = currentDelayL;
-        xfadeFromR = xfadeToR = currentDelayR;
-        xfadePosL = xfadePosR = Sample(1);
+        applyParams(p, true);
+        for (auto& oscillator : lfo)
+            oscillator.reset();
 
-        smoothedTimeMs = Sample(250);
-        smoothedOffsetMs = Sample(0);
-        smoothedFeedback = Sample(0.5);
-        smoothedFeedbackOffsetR = Sample(0);
-        smoothedDrive = Sample(0);
-        smoothedFreqHz = Sample(2000);
-        smoothedReso = Sample(0);
-        smoothedDryWet = Sample(0.5);
-        smoothedPan = Sample(0);
-        smoothedLfoRateHz = Sample(1);
-        smoothedInputGain = Sample(1);
-        smoothedRollFast = Sample(0);
-        smoothedRollLate = Sample(0);
-        smoothedInternalMix = Sample(0);
-        smoothedDuckGain = Sample(1);
+        rollLate.reset(0.0);
+        rollMix.reset(rollMixTarget(p, 0.0));
+        gate.setCurrentAndTargetValue(gateTarget(p, 0.0));
+        duckGain.reset(1.0);
 
-        envFollow = Sample(0);
-        duckEnv = Sample(0);
-        wobbleStateA = Sample(0);
-        wobbleStateB = Sample(0);
-        lfoPhase = 0.0;
-        noiseState = 0x5EC0FFEEu;
+        heads[0].reset(delaySamples(p.timeMs));
+        heads[1].reset(delaySamples(p.timeMs + p.offsetMs));
+        updateColorFilter(cutoffHz.getCurrentValue(), reso.getCurrentValue());
+        updateDiffusion(spread.getCurrentValue(), false);
+        wasDiffusing = false;
+    }
 
-        coefCounter = 0;
-        updateFilterCoefficients();
+    // After a state load: fades the old echoes out, then clears them. Audio-thread safe.
+    void clearTail(const Params& params)
+    {
+        if (recorded <= kInitialRecorded)
+            reset(params);
+        else
+            tail.setTargetValue(Sample(0));
     }
 
     void process(const Params& params, const Sample* inL, const Sample* inR,
                  Sample* outL, Sample* outR, int numSamples)
     {
-        if (numSamples <= 0 || bufferSize < 64 || inL == nullptr || inR == nullptr
+        if (numSamples <= 0 || maxDelay <= 0.0 || inL == nullptr || inR == nullptr
             || outL == nullptr || outR == nullptr)
             return;
 
         const Params p = sanitizeParams(params);
-        const Sample rollLateTimeMs = std::clamp(smoothedTimeMs, Sample(40), Sample(2000));
-        lateCoeff = static_cast<Sample>(1.0 - std::exp(
-            -1.0 / (static_cast<double>(rollLateTimeMs) * 0.001 * sampleRate)));
+        applyParams(p, false);
 
-        const bool rollMode = p.mode == static_cast<int>(Mode::Roll);
-        const bool triggeredMode = p.mode == static_cast<int>(Mode::Triggered);
-        const bool pingPong = p.pingPong;
+        const bool diffusing = p.diffusionOn || diffusionAmount.isSmoothing();
+        if (diffusing && ! wasDiffusing)
+            for (auto& stage : diffusers)
+                stage.reset();
+        wasDiffusing = diffusing;
 
-        const double twoPi = 6.28318530717958647692;
-        const Sample modDepthLfo = static_cast<Sample>(0.004 * sampleRate);
-        const Sample modDepthWobble = static_cast<Sample>(0.004 * sampleRate);
-        const Sample modDepthEnv = static_cast<Sample>(0.010 * sampleRate);
-        const Sample maxDelay = static_cast<Sample>(bufferSize - 8);
-
-        if (p.diffusionOn && p.diffusionSpread != lastSpreadForLengths)
+        if (p.driveType != driveType && ! typeFade.isSmoothing())
         {
-      
-            const double scale = 0.35 + 1.30 * static_cast<double>(p.diffusionSpread);
-            constexpr std::array<double, 4> baseSeconds {{ 0.007, 0.011, 0.017, 0.023 }};
-            for (std::size_t i = 0; i < 4; ++i)
-                diffusionLengths[i] = std::max(2, static_cast<int>(
-                    std::round(baseSeconds[i] * scale * sampleRate)));
-            lastSpreadForLengths = p.diffusionSpread;
+            previousType = std::exchange(driveType, p.driveType);
+            typeFade.setCurrentAndTargetValue(Sample(0));
+            typeFade.setTargetValue(Sample(1));
         }
 
         for (int n = 0; n < numSamples; ++n)
         {
-            const Sample xL = sanitizeSample(inL[n]);
-            const Sample xR = sanitizeSample(inR[n]);
+            const Sample xL = finiteOr(inL[n], Sample(0));
+            const Sample xR = finiteOr(inR[n], Sample(0));
 
-     
-            smoothedTimeMs += ctrlCoeff * (static_cast<Sample>(p.timeMs) - smoothedTimeMs);
-            smoothedOffsetMs += ctrlCoeff * (static_cast<Sample>(p.offsetMs) - smoothedOffsetMs);
-            smoothedDrive += ctrlCoeff * (static_cast<Sample>(p.drive) - smoothedDrive);
-            smoothedFreqHz += ctrlCoeff * (static_cast<Sample>(p.filterFreqHz) - smoothedFreqHz);
-            smoothedReso += ctrlCoeff * (static_cast<Sample>(p.filterReso) - smoothedReso);
-            smoothedDryWet += ctrlCoeff * (static_cast<Sample>(p.dryWet) - smoothedDryWet);
-            smoothedPan += ctrlCoeff * (static_cast<Sample>(p.pan) - smoothedPan);
-            smoothedLfoRateHz += ctrlCoeff * (static_cast<Sample>(p.lfoRateHz) - smoothedLfoRateHz);
-            smoothedFeedbackOffsetR += ctrlCoeff * (static_cast<Sample>(p.feedbackOffsetR) - smoothedFeedbackOffsetR);
+            // ---- roll / trigger gating ----
+            const double late = guardedStep(rollLate, 0, static_cast<double>(p.roll));
+            gate.setTargetValue(gateTarget(p, late));
+            const Sample gateNow = gate.getNextValue();
+            const Sample rollMixNow = static_cast<Sample>(guardedStep(rollMix, 0, rollMixTarget(p, late)));
 
-
-            smoothedRollFast += fastCoeff * (static_cast<Sample>(p.roll) - smoothedRollFast);
-            smoothedRollLate += lateCoeff * (static_cast<Sample>(p.roll) - smoothedRollLate);
-            const Sample fbTarget = rollMode
-                ? std::max(static_cast<Sample>(p.feedback), smoothedRollFast)
-                : static_cast<Sample>(p.feedback);
-            smoothedFeedback += ctrlCoeff * (fbTarget - smoothedFeedback);
-
-            Sample gateTarget;
-            if (triggeredMode)
-                gateTarget = p.trig ? Sample(1) : Sample(0);
-            else if (rollMode)
-                gateTarget = smoothedRollLate < Sample(0.63) ? Sample(1) : Sample(0);
-            else
-                gateTarget = Sample(1);
-            smoothedInputGain += gateCoeff * (gateTarget - smoothedInputGain);
-            Sample mixTarget = Sample(0);
-            if (rollMode)
-                mixTarget = std::clamp((smoothedRollLate - Sample(0.35)) / Sample(0.65),
-                                       Sample(0), Sample(1));
-            smoothedInternalMix += mixCoeff * (mixTarget - smoothedInternalMix);
-
-            const Sample envIn = std::max(std::abs(xL), std::abs(xR));
-            envFollow += (envIn > envFollow ? envAttackCoeff : envReleaseCoeff) * (envIn - envFollow);
-
-            const Sample noise = nextNoiseSample();
-            wobbleStateA = saturateState(wobbleStateA + wobbleCoeff * (noise - wobbleStateA));
-            wobbleStateB = saturateState(wobbleStateB + wobbleCoeff * (wobbleStateA - wobbleStateB));
-
-            lfoPhase += static_cast<double>(smoothedLfoRateHz) * twoPi / sampleRate;
-            if (lfoPhase >= twoPi) lfoPhase -= twoPi;
-            const Sample lfoL = static_cast<Sample>(std::sin(lfoPhase));
-            const Sample lfoR = static_cast<Sample>(std::sin(lfoPhase + 1.57079632679489661923));
-
-            const Sample targetL = std::clamp(
-                static_cast<Sample>(smoothedTimeMs * Sample(0.001) * Sample(sampleRate)),
-                Sample(4), maxDelay);
-            const Sample targetR = std::clamp(
-                static_cast<Sample>((smoothedTimeMs + smoothedOffsetMs) * Sample(0.001) * Sample(sampleRate)),
-                Sample(4), maxDelay);
-
-            updateDelayHead(p.keepPitch, currentDelayL, xfadeFromL, xfadeToL, xfadePosL, targetL);
-            updateDelayHead(p.keepPitch, currentDelayR, xfadeFromR, xfadeToR, xfadePosR, targetR);
-
-            Sample modL = modDepthEnv * static_cast<Sample>(p.env) * envFollow
-                       + modDepthWobble * static_cast<Sample>(p.wobble) * wobbleStateB
-                       + modDepthLfo * static_cast<Sample>(p.lfoAmount) * lfoL;
-            Sample modR = modDepthEnv * static_cast<Sample>(p.env) * envFollow
-                       + modDepthWobble * static_cast<Sample>(p.wobble) * wobbleStateB
-                       + modDepthLfo * static_cast<Sample>(p.lfoAmount) * lfoR;
-            modL = std::clamp(modL, -Sample(0.45) * currentDelayL, Sample(0.45) * currentDelayL);
-            modR = std::clamp(modR, -Sample(0.45) * currentDelayR, Sample(0.45) * currentDelayR);
-
-     
-            const Sample readL = readTap(0, currentDelayL, xfadeFromL, xfadeToL, xfadePosL, modL);
-            const Sample readR = readTap(1, currentDelayR, xfadeFromR, xfadeToR, xfadePosR, modR);
-
-            Sample tapL = readL;
-            Sample tapR = readR;
-            if (p.diffusionOn)
+            if ((n & 15) == 0 && (cutoffHz.isSmoothing() || reso.isSmoothing()))
             {
-                tapL = diffuse(0, readL, p.diffusionAmount, p.diffusionSpread);
-                tapR = diffuse(1, readR, p.diffusionAmount, p.diffusionSpread);
+                const int step = std::min(16, numSamples - n);
+                updateColorFilter(cutoffHz.skip(step), reso.skip(step));
+            }
+            if (spread.isSmoothing())
+            {
+                const double spreadNow = spread.getNextValue();
+                updateDiffusion(spreadNow, spread.isSmoothing());
             }
 
+            // ---- delay-time modulation ----
+            const double level = std::min(4.0, static_cast<double>(std::max(std::abs(xL), std::abs(xR))));
+            const double wobbleNow = guardedStep(
+                wobbleFilter, 1, guardedStep(wobbleFilter, 0, noise.nextDouble() * 2.0 - 1.0));
+            const double sharedMod = sampleRate * (0.010 * env.getNextValue() * guardedStep(envelope, 0, level)
+                                                   + 0.004 * wobble.getNextValue() * wobbleNow);
+            const double lfoDepth = sampleRate * 0.004 * lfoAmount.getNextValue();
+            const double modL = sharedMod + lfoDepth * lfo[0].processSample(0.0);
+            const double modR = sharedMod + lfoDepth * lfo[1].processSample(0.0);
 
-            if (++coefCounter >= 8)
+            const double timeNow = timeMs.getNextValue();
+            heads[0].advance(p.keepPitch, delaySamples(timeNow));
+            heads[1].advance(p.keepPitch, delaySamples(timeNow + offsetMs.getNextValue()));
+
+            Sample echoL = readDelay(0, modL);
+            Sample echoR = readDelay(1, modR);
+            if (diffusing)
             {
-                coefCounter = 0;
-                updateFilterCoefficients();
+                const Sample amount = diffusionAmount.getNextValue();
+                echoL = diffuse(0, echoL, amount);
+                echoR = diffuse(1, echoR, amount);
             }
-            const Sample colorL = bandpass(0, driveShape(tapL, smoothedDrive, p.driveType));
-            const Sample colorR = bandpass(1, driveShape(tapR, smoothedDrive, p.driveType));
 
-            const Sample fb = smoothedFeedback;
+            const Sample driveNow = drive.getNextValue();
+            const Sample typeNow = typeFade.getNextValue();
+            const Sample tailNow = tail.getNextValue();
+            const Sample colorL = tailNow * bandpassGain * guardedStep(colorFilter, 0, shapeWithFade(echoL, driveNow, typeNow));
+            const Sample colorR = tailNow * bandpassGain * guardedStep(colorFilter, 1, shapeWithFade(echoR, driveNow, typeNow));
+            if (tailNow <= Sample(0))
+            {
+                clearHistory();
+                tail.setCurrentAndTargetValue(Sample(1));
+            }
+
+            // ---- feedback, input injection and delay write ----
+            const Sample fb = feedback.getNextValue();
             const Sample fbFromL = colorL * fb;
-            const Sample fbFromR = colorR * (fb + smoothedFeedbackOffsetR);
+            const Sample fbFromR = colorR * (fb + feedbackOffset.getNextValue());
+            const Sample cross = pingPong.getNextValue();
+            const Sample intoL = feedbackClip(fbFromL + cross * (fbFromR - fbFromL));
+            const Sample intoR = feedbackClip(fbFromR + cross * (fbFromL - fbFromR));
 
-            const Sample intoL = feedbackClip(pingPong ? fbFromR : fbFromL);
-            const Sample intoR = feedbackClip(pingPong ? fbFromL : fbFromR);
+            const Sample panNow = pan.getNextValue();
+            const Sample monoIn = (xL + xR) * Sample(0.5);
+            const Sample injL = xL + cross * (monoIn * (Sample(1) - panNow) * Sample(0.5) - xL);
+            const Sample injR = xR + cross * (monoIn * (Sample(1) + panNow) * Sample(0.5) - xR);
+            delay.pushSample(0, boundedState(injL * gateNow + intoL));
+            delay.pushSample(1, boundedState(injR * gateNow + intoR));
+            recorded += 1.0;
 
-            const Sample panNow = smoothedPan;
-            Sample injL;
-            Sample injR;
-            if (pingPong)
-            {
-                const Sample mono = (xL + xR) * Sample(0.5);
-                injL = mono * ((Sample(1) - panNow) * Sample(0.5));
-                injR = mono * ((Sample(1) + panNow) * Sample(0.5));
-            }
-            else
-            {
-                injL = xL;
-                injR = xR;
-            }
-            injL *= smoothedInputGain;
-            injR *= smoothedInputGain;
+            // ---- output ----
+            const double duckTarget = 1.0 - static_cast<double>(p.ducking)
+                * std::min(1.0, 2.0 * guardedStep(duckEnvelope, 0, level)); // §7: bounds the Ducking control amount, not the audio
+            const Sample duckNow = static_cast<Sample>(guardedStep(duckGain, 0, duckTarget));
 
-            delayBuffer[0][static_cast<std::size_t>(writePos)] = sanitizeSample(injL + intoL);
-            delayBuffer[1][static_cast<std::size_t>(writePos)] = sanitizeSample(injR + intoR);
-            if (++writePos >= bufferSize) writePos = 0;
+            const Sample wetL = (Sample(1) - rollMixNow) * xL + rollMixNow * colorL;
+            const Sample wetR = (Sample(1) - rollMixNow) * xR + rollMixNow * colorR;
+            const Sample balanceL = Sample(1) - (Sample(1) - cross) * std::max(panNow, Sample(0));
+            const Sample balanceR = Sample(1) + (Sample(1) - cross) * std::min(panNow, Sample(0));
 
-   
-            duckEnv += (envIn > duckEnv ? duckAttackCoeff : duckReleaseCoeff) * (envIn - duckEnv);
-            const Sample duckTarget = Sample(1) - static_cast<Sample>(p.ducking)
-                * std::clamp(duckEnv * Sample(2), Sample(0), Sample(1));
-            smoothedDuckGain += duckSmoothCoeff * (duckTarget - smoothedDuckGain);
-
-
-            const Sample wetL = rollMode
-                ? (Sample(1) - smoothedInternalMix) * xL + smoothedInternalMix * colorL
-                : colorL;
-            const Sample wetR = rollMode
-                ? (Sample(1) - smoothedInternalMix) * xR + smoothedInternalMix * colorR
-                : colorR;
-
-            Sample balanceL = Sample(1);
-            Sample balanceR = Sample(1);
-            if (! pingPong)
-            {
-                balanceL = panNow <= Sample(0) ? Sample(1) : (Sample(1) - panNow);
-                balanceR = panNow >= Sample(0) ? Sample(1) : (Sample(1) + panNow);
-            }
-
-            const Sample dw = smoothedDryWet;
-            outL[n] = xL * (Sample(1) - dw) + wetL * balanceL * smoothedDuckGain * dw;
-            outR[n] = xR * (Sample(1) - dw) + wetR * balanceR * smoothedDuckGain * dw;
+            const Sample dw = dryWet.getNextValue();
+            outL[n] = xL * (Sample(1) - dw) + wetL * balanceL * duckNow * dw;
+            outR[n] = xR * (Sample(1) - dw) + wetR * balanceR * duckNow * dw;
         }
     }
 
 private:
+    static constexpr double twoPi = juce::MathConstants<double>::twoPi;
     static constexpr double kMinResonance = 0.7071067811865476;
     static constexpr double kMaxResonance = 8.0;
+    static constexpr double kInitialRecorded = 2.0;
 
-    static Sample sanitizeSample(Sample v) noexcept
+    // One read head per channel: "Keep Pitch" crossfades to a new time, otherwise the head glides.
+    struct DelayHead
     {
-        if (v >= Sample(-4) && v <= Sample(4)) return v;
-        if (v > Sample(4)) return Sample(4);
-        if (v < Sample(-4)) return Sample(-4);
-        return Sample(0); 
-    }
+        void reset(double samples)
+        {
+            current = from = to = samples;
+            fade.setCurrentAndTargetValue(1.0);
+            glide.reset(samples);
+        }
 
-    static double sanitizeDouble(double v, double lo, double hi, double fallback) noexcept
+        void advance(bool keepPitch, double target)
+        {
+            if (fade.isSmoothing())
+            {
+                fade.getNextValue();
+                if (! fade.isSmoothing())
+                {
+                    current = to;
+                    glide.reset(current);
+                }
+            }
+            else if (! keepPitch)
+            {
+                current = glide.processSample(0, target);
+                if (! isFiniteValue(current)) // §7: this is a memory read position
+                    reset(target);
+            }
+            else if (std::abs(target - current) > 0.5)
+            {
+                from = current;
+                to = target;
+                fade.setCurrentAndTargetValue(0.0);
+                fade.setTargetValue(1.0);
+            }
+            else
+            {
+                current = target;
+                glide.reset(current);
+            }
+        }
+
+        double current = 0.0, from = 0.0, to = 0.0;
+        juce::SmoothedValue<double> fade { 1.0 };
+        juce::dsp::FirstOrderTPTFilter<double> glide;
+    };
+
+    static float bounded(float v, float low, float high, float fallback) noexcept
     {
-        return (v >= lo && v <= hi) ? v : fallback;
+        return std::clamp(finiteOr(v, fallback), low, high);
     }
 
     static Params sanitizeParams(const Params& in) noexcept
@@ -357,135 +372,159 @@ private:
         Params p = in;
         p.mode = std::clamp(p.mode, 0, 2);
         p.driveType = std::clamp(p.driveType, 0, 3);
-        p.timeMs = sanitizeDouble(p.timeMs, 1.0, 6000.0, 250.0);
-        p.offsetMs = sanitizeDouble(p.offsetMs, 0.0, 6000.0, 0.0);
-        p.roll = std::isfinite(static_cast<double>(p.roll)) ? std::clamp(p.roll, 0.0f, 1.0f) : 0.0f;
-        p.pan = std::isfinite(static_cast<double>(p.pan)) ? std::clamp(p.pan, -1.0f, 1.0f) : 0.0f;
-        p.feedback = std::isfinite(static_cast<double>(p.feedback)) ? std::clamp(p.feedback, 0.0f, 2.0f) : 0.5f;
-        p.feedbackOffsetR = std::isfinite(static_cast<double>(p.feedbackOffsetR))
-            ? std::clamp(p.feedbackOffsetR, -1.0f, 1.0f) : 0.0f;
-        p.diffusionSpread = std::isfinite(static_cast<double>(p.diffusionSpread))
-            ? std::clamp(p.diffusionSpread, 0.0f, 1.0f) : 0.5f;
-        p.diffusionAmount = std::isfinite(static_cast<double>(p.diffusionAmount))
-            ? std::clamp(p.diffusionAmount, 0.0f, 1.0f) : 0.5f;
-        p.drive = std::isfinite(static_cast<double>(p.drive)) ? std::clamp(p.drive, 0.0f, 1.0f) : 0.0f;
-        p.filterFreqHz = std::isfinite(static_cast<double>(p.filterFreqHz))
-            ? std::clamp(p.filterFreqHz, 20.0f, 20000.0f) : 2000.0f;
-        p.filterReso = std::isfinite(static_cast<double>(p.filterReso))
-            ? std::clamp(p.filterReso, 0.0f, 1.0f) : 0.0f;
-        p.env = std::isfinite(static_cast<double>(p.env)) ? std::clamp(p.env, -1.0f, 1.0f) : 0.0f;
-        p.wobble = std::isfinite(static_cast<double>(p.wobble)) ? std::clamp(p.wobble, 0.0f, 1.0f) : 0.0f;
-        p.lfoRateHz = std::isfinite(static_cast<double>(p.lfoRateHz))
-            ? std::clamp(p.lfoRateHz, 0.02f, 20.0f) : 1.0f;
-        p.lfoAmount = std::isfinite(static_cast<double>(p.lfoAmount))
-            ? std::clamp(p.lfoAmount, 0.0f, 1.0f) : 0.0f;
-        p.dryWet = std::isfinite(static_cast<double>(p.dryWet)) ? std::clamp(p.dryWet, 0.0f, 1.0f) : 0.5f;
-        p.ducking = std::isfinite(static_cast<double>(p.ducking)) ? std::clamp(p.ducking, 0.0f, 1.0f) : 0.0f;
+        p.timeMs = std::clamp(finiteOr(p.timeMs, 250.0), 1.0, 6000.0);
+        p.offsetMs = std::clamp(finiteOr(p.offsetMs, 0.0), 0.0, 6000.0);
+        p.roll = bounded(p.roll, 0.0f, 1.0f, 0.0f);
+        p.pan = bounded(p.pan, -1.0f, 1.0f, 0.0f);
+        p.feedback = bounded(p.feedback, 0.0f, 2.0f, 0.5f);
+        p.feedbackOffsetR = bounded(p.feedbackOffsetR, -1.0f, 1.0f, 0.0f);
+        p.diffusionSpread = bounded(p.diffusionSpread, 0.0f, 1.0f, 0.5f);
+        p.diffusionAmount = bounded(p.diffusionAmount, 0.0f, 1.0f, 0.5f);
+        p.drive = bounded(p.drive, 0.0f, 1.0f, 0.0f);
+        p.filterFreqHz = bounded(p.filterFreqHz, 20.0f, 20000.0f, 2000.0f);
+        p.filterReso = bounded(p.filterReso, 0.0f, 1.0f, 0.0f);
+        p.env = bounded(p.env, -1.0f, 1.0f, 0.0f);
+        p.wobble = bounded(p.wobble, 0.0f, 1.0f, 0.0f);
+        p.lfoRateHz = bounded(p.lfoRateHz, 0.02f, 20.0f, 1.0f);
+        p.lfoAmount = bounded(p.lfoAmount, 0.0f, 1.0f, 0.0f);
+        p.dryWet = bounded(p.dryWet, 0.0f, 1.0f, 0.5f);
+        p.ducking = bounded(p.ducking, 0.0f, 1.0f, 0.0f);
         return p;
     }
 
-    void updateDelayHead(bool keepPitch, Sample& current, Sample& from, Sample& to,
-                         Sample& position, Sample target)
+    void applyParams(const Params& p, bool snap)
     {
-        if (keepPitch)
+        const bool rollMode = p.mode == static_cast<int>(Mode::Roll);
+        const auto setOrSnap = [](auto& smoother, auto target, bool snapNow)
         {
-            if (position >= Sample(1))
-            {
-                if (std::abs(target - current) > Sample(0.5))
-                {
-                    from = current;
-                    to = target;
-                    position = Sample(0);
-                }
-                else
-                {
-                    current = target;
-                }
-            }
+            if (snapNow)
+                smoother.setCurrentAndTargetValue(target);
             else
-            {
-                position += crossfadeCoeff;
-                if (position >= Sample(1))
-                {
-                    position = Sample(1);
-                    current = to;
-                }
-            }
-        }
-        else
-        {
-            if (position < Sample(1))
-            {
-                current = to; 
-                position = Sample(1);
-            }
-            current += glideCoeff * (target - current);
-        }
-    }
-
-    Sample readTap(int channel, Sample current, Sample from, Sample to,
-                   Sample position, Sample mod) const
-    {
-        if (position < Sample(1))
-        {
-            const Sample a = readAt(channel, from + mod);
-            const Sample b = readAt(channel, to + mod);
-            return a + (b - a) * position;
-        }
-        return readAt(channel, current + mod);
-    }
-
-    Sample readAt(int channel, Sample delay) const
-    {
-        const Sample maxD = static_cast<Sample>(bufferSize - 4);
-        const Sample d = std::clamp(delay, Sample(2), maxD);
-        double idx = static_cast<double>(writePos) - static_cast<double>(d);
-        if (idx < 0.0) idx += static_cast<double>(bufferSize);
-        const int i1 = static_cast<int>(idx);
-        const Sample frac = static_cast<Sample>(idx - static_cast<double>(i1));
-
-        const auto& buf = delayBuffer[static_cast<std::size_t>(channel)];
-        auto wrap = [this](int i) noexcept
-        {
-            if (i >= bufferSize) return i - bufferSize;
-            if (i < 0) return i + bufferSize;
-            return i;
+                smoother.setTargetValue(target);
         };
-        const Sample y0 = buf[static_cast<std::size_t>(wrap(i1 + 1))];
-        const Sample y1 = buf[static_cast<std::size_t>(wrap(i1))];
-        const Sample y2 = buf[static_cast<std::size_t>(wrap(i1 - 1))];
-        const Sample y3 = buf[static_cast<std::size_t>(wrap(i1 - 2))];
+        const auto set = [snap, &setOrSnap](auto& smoother, auto target) { setOrSnap(smoother, target, snap); };
 
-        const Sample c1 = Sample(0.5) * (y2 - y0);
-        const Sample c2 = y0 - Sample(2.5) * y1 + Sample(2.0) * y2 - Sample(0.5) * y3;
-        const Sample c3 = Sample(0.5) * (y3 - y0) + Sample(1.5) * (y1 - y2);
-        return ((c3 * frac + c2) * frac + c1) * frac + y1;
+        // Keep Pitch crossfades straight to the new time; only the glide needs a ramped target.
+        setOrSnap(timeMs, p.timeMs, snap || p.keepPitch);
+        setOrSnap(offsetMs, p.offsetMs, snap || p.keepPitch);
+
+        set(env, static_cast<double>(p.env));
+        set(wobble, static_cast<double>(p.wobble));
+        set(lfoAmount, static_cast<double>(p.lfoAmount));
+        set(spread, static_cast<double>(p.diffusionSpread));
+        set(reso, static_cast<double>(p.filterReso));
+        set(cutoffHz, static_cast<double>(p.filterFreqHz));
+
+        set(feedback, static_cast<Sample>(rollMode ? std::max(p.feedback, p.roll) : p.feedback));
+        set(feedbackOffset, static_cast<Sample>(p.feedbackOffsetR));
+        set(pan, static_cast<Sample>(p.pan));
+        set(pingPong, p.pingPong ? Sample(1) : Sample(0));
+        set(drive, static_cast<Sample>(p.drive));
+        set(dryWet, static_cast<Sample>(p.dryWet));
+        set(diffusionAmount, p.diffusionOn ? static_cast<Sample>(p.diffusionAmount) : Sample(0));
+
+        for (auto& oscillator : lfo)
+            oscillator.setFrequency(static_cast<double>(p.lfoRateHz), snap);
+
+        // The roll loop engages after roughly one echo repeat.
+        const double rollTau = std::clamp(p.timeMs, 40.0, 2000.0) * 0.001;
+        rollLate.setCutoffFrequency(std::min(1.0 / (twoPi * rollTau), sampleRate * 0.45));
     }
 
-    Sample diffuse(int channel, Sample x, Sample amount, Sample spread)
+    static Sample gateTarget(const Params& p, double late) noexcept
+    {
+        if (p.mode == static_cast<int>(Mode::Triggered))
+            return p.trig ? Sample(1) : Sample(0);
+        if (p.mode == static_cast<int>(Mode::Roll))
+            return late < 0.63 ? Sample(1) : Sample(0);
+        return Sample(1);
+    }
+
+    static double rollMixTarget(const Params& p, double late) noexcept
+    {
+        return p.mode == static_cast<int>(Mode::Roll) ? std::clamp((late - 0.35) / 0.65, 0.0, 1.0) : 1.0;
+    }
+
+    double delaySamples(double milliseconds) const noexcept
+    {
+        return std::clamp(milliseconds * 0.001 * sampleRate, 4.0, maxDelay);
+    }
+
+    // Constant-time for the long delay line: a few zeros cover the interpolator, and readDelay()
+    // treats everything older as silence, so the audio thread never clears megabytes of history.
+    void clearHistory()
+    {
+        for (int i = 0; i < 4; ++i)
+            for (const int channel : { 0, 1 })
+            {
+                delay.popSample(channel);
+                delay.pushSample(channel, Sample(0));
+            }
+        recorded = kInitialRecorded;
+        for (auto& stage : diffusers)
+            stage.reset();
+        colorFilter.reset();
+    }
+
+    // Read-before-write, so a delay of d returns the input from exactly d samples ago.
+    Sample readDelay(int channel, double mod)
+    {
+        const auto& head = heads[static_cast<std::size_t>(channel)];
+        const double modNow = std::clamp(mod, -0.45 * head.current, 0.45 * head.current);
+        const auto read = [this, channel, modNow](double base, bool advance)
+        {
+            const double position = std::clamp(base + modNow, 2.0, maxDelay);
+            const Sample echo = delay.popSample(channel, static_cast<Sample>(position), advance);
+            return position <= recorded ? echo : Sample(0);
+        };
+
+        if (! head.fade.isSmoothing())
+            return read(head.current, true);
+
+        const Sample a = read(head.from, false);
+        const Sample b = read(head.to, true);
+        return a + static_cast<Sample>(head.fade.getCurrentValue()) * (b - a);
+    }
+
+    void updateDiffusion(double spreadNow, bool moving)
+    {
+        constexpr std::array<double, 4> baseSeconds {{ 0.007, 0.011, 0.017, 0.023 }};
+        const double scale = (0.35 + 1.30 * spreadNow) * sampleRate;
+        for (std::size_t i = 0; i < diffusers.size(); ++i)
+        {
+            const double length = std::max(2.0, baseSeconds[i] * scale);
+            diffusers[i].setDelay(static_cast<Sample>(moving ? length : std::round(length)));
+        }
+        diffusionCoeff = static_cast<Sample>(0.55 + 0.30 * spreadNow);
+    }
+
+    Sample diffuse(int channel, Sample x, Sample amount)
     {
         Sample v = x;
-        const std::size_t ch = static_cast<std::size_t>(channel);
-        const Sample g = static_cast<Sample>(0.55 + 0.30 * static_cast<double>(spread));
-        for (std::size_t i = 0; i < 4; ++i)
+        for (auto& stage : diffusers)
         {
-            const int len = std::max(2, std::min(diffusionLengths[i],
-                static_cast<int>(allpassBuffer[ch][i].size()) - 1));
-            int& idx = allpassIndex[ch][i];
-            auto& buf = allpassBuffer[ch][i];
-            const std::size_t pos = static_cast<std::size_t>(idx);
-            const Sample delayed = buf[pos];
-            const Sample u = v - g * delayed;
-            buf[pos] = u;
-            v = delayed + g * u;
-            if (++idx >= len) idx = 0;
+            const Sample delayed = stage.popSample(channel);
+            const Sample u = boundedState(v - diffusionCoeff * delayed);
+            // §7: saturating the stored state can only remove energy, so a stage is never louder than
+            // its input. The factor 2 leaves room for the build-up an all-pass needs internally.
+            stage.pushSample(channel, Sample(2) * feedbackClip(Sample(0.5) * u));
+            v = delayed + diffusionCoeff * u;
         }
         return x + amount * (v - x);
     }
 
+    // Crossfades when the Drive type switches, so the change does not click.
+    Sample shapeWithFade(Sample x, Sample d, Sample fade) const
+    {
+        const Sample shaped = driveShape(x, d, driveType);
+        if (fade >= Sample(1))
+            return shaped;
+        const Sample previous = driveShape(x, d, previousType);
+        return previous + fade * (shaped - previous);
+    }
+
     Sample driveShape(Sample x, Sample d, int type) const
     {
-
         if (d <= Sample(0))
             return x;
 
@@ -494,127 +533,99 @@ private:
             case static_cast<int>(DriveType::Overdrive):
             {
                 const Sample g = Sample(1.5) + Sample(6.5) * d;
-                return (Sample(1) - d) * x + d * std::tanh(g * x);
+                return (Sample(1) - d) * x + d * std::tanh(g * x); // §7: explicit Drive control
             }
             case static_cast<int>(DriveType::Distortion):
             {
                 const Sample g = Sample(3.0) + Sample(12.0) * d;
-                return (Sample(1) - d) * x + d * std::tanh(g * x);
+                return (Sample(1) - d) * x + d * std::tanh(g * x); // §7: explicit Drive control
             }
             case static_cast<int>(DriveType::Tube):
             {
                 const Sample g = Sample(1.5) + Sample(5.0) * d;
                 const Sample biased = x + Sample(0.35) * d * x * std::abs(x);
-                return (Sample(1) - d) * x + d * std::tanh(g * biased);
+                return (Sample(1) - d) * x + d * std::tanh(g * biased); // §7: explicit Drive control
             }
             case static_cast<int>(DriveType::Limiter):
             default:
             {
-
                 const Sample knee = Sample(1.4) - Sample(1.25) * d;
                 const Sample a = std::abs(x);
                 if (a <= knee) return x;
                 const Sample ceiling = Sample(1.5);
                 const Sample shaped = knee + (ceiling - knee)
-                    * std::tanh((a - knee) / std::max(ceiling - knee, Sample(0.01)));
+                    * std::tanh((a - knee) / (ceiling - knee)); // §7: explicit Drive control (LIM type)
                 return x < Sample(0) ? -shaped : shaped;
             }
         }
     }
 
-    static Sample saturateState(Sample v) noexcept
-    {
-        const Sample a = std::abs(v);
-        if (a <= Sample(3)) return v;
-        const Sample excess = a - Sample(3);
-        const Sample bounded = Sample(3) + excess / (Sample(1) + excess);
-        return v < Sample(0) ? -bounded : bounded;
-    }
-
+    // §7: the soft-clipper inside every feedback loop (echo, ping-pong and all diffusion stages).
+    // Linear below 0.75, never above 1.0 (0 dB), whatever the Feedback setting.
     static Sample feedbackClip(Sample v) noexcept
     {
         const Sample a = std::abs(v);
-        if (a <= Sample(1.5)) return v;
-        const Sample shaped = Sample(1.5) + Sample(0.5)
-            * std::tanh((a - Sample(1.5)) / Sample(0.5));
+        if (a <= Sample(0.75)) return v;
+        const Sample shaped = Sample(0.75) + Sample(0.25)
+            * std::tanh((a - Sample(0.75)) / Sample(0.25)); // §7: feedback-loop saturation only
         return v < Sample(0) ? -shaped : shaped;
     }
 
-    Sample bandpass(int channel, Sample x)
+    // §7: blowup check for recursive state (bitwise, so it survives /fp:fast); never clips audio.
+    template <typename Value>
+    static bool isSafeState(Value state) noexcept
     {
-        const std::size_t ch = static_cast<std::size_t>(channel);
-        const Sample v3 = x - filterState[ch][1];
-        const Sample v1 = bpA1 * filterState[ch][0] + bpA2 * v3;
-        const Sample v2 = filterState[ch][1] + bpA2 * filterState[ch][0] + bpA3 * v3;
-        Sample s1 = Sample(2) * v1 - filterState[ch][0];
-        Sample s2 = Sample(2) * v2 - filterState[ch][1];
-        if (!(s1 >= -100.0 && s1 <= 100.0)) s1 = Sample(0);
-        if (!(s2 >= -100.0 && s2 <= 100.0)) s2 = Sample(0);
-        filterState[ch][0] = saturateState(s1);
-        filterState[ch][1] = saturateState(s2);
-        return v1 * bpScale;
+        return isFiniteValue(state) && state >= Value(-100) && state <= Value(100);
     }
 
-    void updateFilterCoefficients()
+    static Sample boundedState(Sample state) noexcept
     {
-        const double fc = std::clamp(static_cast<double>(smoothedFreqHz),
-                                     20.0, sampleRate * 0.45);
-        const double resoNorm = std::clamp(static_cast<double>(smoothedReso), 0.0, 1.0);
-        const double q = kMinResonance * std::pow(kMaxResonance / kMinResonance, resoNorm);
-        const double g = std::tan(3.14159265358979323846 * fc / sampleRate);
-        const double k = 1.0 / q;
-        const double a1 = 1.0 / (1.0 + g * (g + k));
-        bpA1 = static_cast<Sample>(a1);
-        bpA2 = static_cast<Sample>(g * a1);
-        bpA3 = static_cast<Sample>(g * g * a1);
-        bpScale = static_cast<Sample>(k);
+        return isSafeState(state) ? state : Sample(0);
     }
 
-    Sample nextNoiseSample() noexcept
+    // §7: runs one step of a recursive filter or envelope and resets it if its state blew up.
+    template <typename Filter, typename Value>
+    static Value guardedStep(Filter& filter, int channel, Value x)
     {
-        noiseState ^= noiseState << 13;
-        noiseState ^= noiseState >> 17;
-        noiseState ^= noiseState << 5;
-        const double norm = static_cast<double>(noiseState & 0xFFFFu) / 32768.0 - 1.0;
-        return static_cast<Sample>(norm);
+        const Value state = filter.processSample(channel, x);
+        if (isSafeState(state))
+            return state;
+        filter.reset();
+        return Value(0);
+    }
+
+    // §7: Q <= 8 and cutoff <= 0.45 * sampleRate keep the filter below self-oscillation.
+    void updateColorFilter(double cutoff, double resoNorm)
+    {
+        const double q = kMinResonance * std::pow(kMaxResonance / kMinResonance, std::clamp(resoNorm, 0.0, 1.0));
+        colorFilter.setCutoffFrequency(static_cast<Sample>(std::clamp(cutoff, 20.0, sampleRate * 0.45)));
+        colorFilter.setResonance(static_cast<Sample>(q));
+        bandpassGain = static_cast<Sample>(1.0 / q); // unity gain at the centre frequency
     }
 
     double sampleRate = 44100.0;
-    int bufferSize = 0;
-    int writePos = 0;
+    double maxDelay = 0.0;
+    double recorded = kInitialRecorded; // samples in the delay line since it was last cleared
+    int driveType = 0, previousType = 0;
 
-    std::array<std::vector<Sample>, 2> delayBuffer;
+    juce::dsp::DelayLine<Sample, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd> delay;
+    std::array<DelayHead, 2> heads;
 
-    std::array<std::array<Sample, 2>, 2> filterState {};
-    Sample bpA1 { 1 }, bpA2 { 0 }, bpA3 { 0 }, bpScale { 1 };
-    int coefCounter = 0;
+    std::array<juce::dsp::DelayLine<Sample, juce::dsp::DelayLineInterpolationTypes::Linear>, 4> diffusers;
+    Sample diffusionCoeff { 0 };
+    bool wasDiffusing = false;
 
-    std::array<std::array<std::vector<Sample>, 4>, 2> allpassBuffer;
-    std::array<std::array<int, 4>, 2> allpassIndex {};
-    std::array<int, 4> diffusionLengths { 0, 0, 0, 0 };
-    Sample lastSpreadForLengths { Sample(-1) };
+    juce::dsp::StateVariableTPTFilter<Sample> colorFilter;
+    Sample bandpassGain { 1 };
 
-    Sample currentDelayL { 0 }, currentDelayR { 0 };
-    Sample xfadeFromL { 0 }, xfadeToL { 0 }, xfadePosL { 1 };
-    Sample xfadeFromR { 0 }, xfadeToR { 0 }, xfadePosR { 1 };
+    juce::dsp::BallisticsFilter<double> envelope, duckEnvelope;
+    juce::dsp::FirstOrderTPTFilter<double> rollLate, rollMix, duckGain, wobbleFilter;
+    std::array<juce::dsp::Oscillator<double>, 2> lfo;
+    juce::Random noise { 0x5EC0FFEE };
 
-    Sample smoothedTimeMs { 250 }, smoothedOffsetMs { 0 };
-    Sample smoothedFeedback { 0.5 }, smoothedFeedbackOffsetR { 0 };
-    Sample smoothedDrive { 0 }, smoothedFreqHz { 2000 }, smoothedReso { 0 };
-    Sample smoothedDryWet { 0.5 }, smoothedPan { 0 }, smoothedLfoRateHz { 1 };
-    Sample smoothedInputGain { 1 }, smoothedRollFast { 0 }, smoothedRollLate { 0 };
-    Sample smoothedInternalMix { 0 }, smoothedDuckGain { 1 };
-
-    Sample envFollow { 0 }, duckEnv { 0 };
-    Sample wobbleStateA { 0 }, wobbleStateB { 0 };
-    double lfoPhase = 0.0;
-    unsigned int noiseState = 0x5EC0FFEEu;
-
-    Sample ctrlCoeff { 0.001 }, gateCoeff { 0.01 }, fastCoeff { 0.005 };
-    Sample lateCoeff { 0.001 }, mixCoeff { 0.005 }, glideCoeff { 0.002 };
-    Sample duckSmoothCoeff { 0.005 }, envAttackCoeff { 0.01 }, envReleaseCoeff { 0.001 };
-    Sample duckAttackCoeff { 0.01 }, duckReleaseCoeff { 0.001 }, wobbleCoeff { 0.001 };
-    Sample crossfadeCoeff { 0.001 };
+    juce::SmoothedValue<double> timeMs, offsetMs, env, wobble, lfoAmount, spread, reso;
+    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Multiplicative> cutoffHz;
+    juce::SmoothedValue<Sample> feedback, feedbackOffset, pan, pingPong, drive, dryWet, diffusionAmount, gate, tail, typeFade;
 };
 
 } // namespace echo_echo

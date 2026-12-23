@@ -1,9 +1,7 @@
 #include "PluginProcessor.h"
 #include "EchoEchoEditor.h"
 
-#include <bit>
 #include <cmath>
-#include <cstdint>
 #include <type_traits>
 
 namespace
@@ -61,8 +59,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     auto syncParam = std::make_unique<BoolParam> (juce::ParameterID {"sync", 1}, "Sync", false);
     const auto* syncRaw = syncParam.get();
 
+    // §6: every readout already contains its unit; a separate label would make hosts show it twice.
+    auto percentAttributes = Attributes()
+                                 .withStringFromValueFunction (
+                                     [] (float v, int) -> juce::String { return juce::String (juce::roundToInt (v)) + "%"; });
+
     auto timeAttributes = Attributes()
-                              .withLabel ("ms")
                               .withStringFromValueFunction (
                                   [syncRaw] (float v, int) -> juce::String
                                   {
@@ -76,7 +78,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                   });
 
     auto offsetAttributes = Attributes()
-                                .withLabel ("ms")
                                 .withStringFromValueFunction (
                                     [syncRaw] (float v, int) -> juce::String
                                     {
@@ -101,7 +102,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                  });
 
     auto resoAttributes = Attributes()
-                              .withLabel ("Q")
                               .withStringFromValueFunction (
                                   [] (float v, int) -> juce::String
                                   {
@@ -112,7 +112,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                   });
 
     auto freqAttributes = Attributes()
-                              .withLabel ("Hz")
                               .withStringFromValueFunction (
                                   [] (float v, int) -> juce::String
                                   {
@@ -122,7 +121,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                   });
 
     auto rateAttributes = Attributes()
-                              .withLabel ("Hz")
                               .withStringFromValueFunction (
                                   [] (float v, int) -> juce::String
                                   {
@@ -133,10 +131,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 
     Range timeRange (1.0f, 1000.0f, 0.1f, 1.0f);
     Range offsetRange (0.0f, 1000.0f, 0.1f, 1.0f);
-    Range percentRange (0.0f, 100.0f, 1.0f, 50.0f);
-    Range driveRange (0.0f, 100.0f, 1.0f, 0.0f);
-    Range feedbackRange (0.0f, 200.0f, 1.0f, 50.0f);
-    Range bipolarRange (-100.0f, 100.0f, 1.0f, 0.0f);
+    Range percentRange (0.0f, 100.0f, 1.0f);
+    Range driveRange (0.0f, 100.0f, 1.0f);
+    Range feedbackRange (0.0f, 200.0f, 1.0f);
+    Range bipolarRange (-100.0f, 100.0f, 1.0f);
     Range freqRange (100.0f, 12000.0f, 1.0f, 2000.0f);
     freqRange.setSkewForCentre (1000.0f);
     Range rateRange (0.02f, 20.0f, 0.01f, 1.0f);
@@ -147,7 +145,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                                juce::StringArray {"Normal", "Triggered", "Roll"}, 0));
     layout.add (std::make_unique<BoolParam> (juce::ParameterID {"trig", 1}, "Trig", false));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"roll", 1}, "Roll", percentRange, 0.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"time", 1}, "Time", timeRange, 250.0f,
                                               timeAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"offset_time", 1}, "Offset Time", offsetRange, 0.0f,
@@ -158,16 +156,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"pan", 1}, "Pan", bipolarRange, 0.0f,
                                               panAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"feedback", 1}, "Feedback", feedbackRange, 50.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"feedback_offset_r", 1}, "Feedback Offset R",
-                                              bipolarRange, 0.0f, Attributes().withLabel ("%")));
+                                              bipolarRange, 0.0f, percentAttributes));
     layout.add (std::make_unique<BoolParam> (juce::ParameterID {"diffusion", 1}, "Diffusion", false));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"spread", 1}, "Spread", percentRange, 50.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"diffusion_amount", 1}, "Diffusion Amount",
-                                              percentRange, 50.0f, Attributes().withLabel ("%")));
+                                              percentRange, 50.0f, percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"drive", 1}, "Drive", driveRange, 0.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
     layout.add (std::make_unique<ChoiceParam> (juce::ParameterID {"drive_type", 1}, "Type",
                                                juce::StringArray {"LIM", "OVDR", "DIST", "TUBE"}, 0));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"filter_freq", 1}, "Freq", freqRange, 2000.0f,
@@ -175,17 +173,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"filter_reso", 1}, "Reso", percentRange, 0.0f,
                                               resoAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"env", 1}, "Env", bipolarRange, 0.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"wobble", 1}, "Wobble", percentRange, 0.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"lfo_rate", 1}, "LFO Rate", rateRange, 1.0f,
                                               rateAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"lfo_amount", 1}, "LFO Amount", percentRange, 0.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"dry_wet", 1}, "Dry/Wet", percentRange, 50.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"ducking", 1}, "Ducking", percentRange, 0.0f,
-                                              Attributes().withLabel ("%")));
+                                              percentAttributes));
 
     return layout;
 }
@@ -193,25 +191,30 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 //==============================================================================
 void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    engineFloat.prepare (sampleRate, samplesPerBlock);
-    engineDouble.prepare (sampleRate, samplesPerBlock);
+    cachedBpm.store (120.0f, std::memory_order_relaxed);
+    const auto params = readParams (120.0);
+    engineFloat.prepare (sampleRate, samplesPerBlock, params);
+    engineDouble.prepare (sampleRate, samplesPerBlock, params);
 
-    const double safeSampleRate = std::isfinite (sampleRate)
-        ? std::clamp (sampleRate, 8000.0, 384000.0) : 44100.0;
-    bypassSmoothingCoeff = static_cast<float> (1.0 - std::exp (-1.0 / (0.006 * safeSampleRate)));
-    bypassMix = bypassValue != nullptr && bypassValue->load (std::memory_order_relaxed) >= 0.5f
-        ? 1.0f : 0.0f;
+    bypassMix.reset (sampleRate, 0.02);
+    bypassMix.setCurrentAndTargetValue (bypassValue->load (std::memory_order_relaxed) >= 0.5f ? 1.0f : 0.0f);
 
     const int scratchSize = juce::jmax (1, samplesPerBlock);
     bypassScratchFloat.setSize (3, scratchSize, false, true, true);
     bypassScratchDouble.setSize (3, scratchSize, false, true, true);
-    cachedBpm.store (120.0f, std::memory_order_relaxed);
 }
 
 void PluginProcessor::releaseResources()
 {
-    engineFloat.reset();
-    engineDouble.reset();
+    reset();
+}
+
+void PluginProcessor::reset()
+{
+    const auto params = readParams (static_cast<double> (cachedBpm.load (std::memory_order_relaxed)));
+    engineFloat.reset (params);
+    engineDouble.reset (params);
+    bypassMix.setCurrentAndTargetValue (bypassMix.getTargetValue());
 }
 
 bool PluginProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -229,60 +232,13 @@ double PluginProcessor::currentBpm (double fallback) const noexcept
     if (auto* playHead = getPlayHead())
         if (const auto position = playHead->getPosition())
             if (const auto hostBpm = position->getBpm())
-                if (std::isfinite (static_cast<double> (*hostBpm))
-                    && *hostBpm >= echo_echo::kMinimumSyncBpm && *hostBpm <= 400.0)
-                    return static_cast<double> (*hostBpm);
+                if (*hostBpm >= echo_echo::kMinimumSyncBpm && *hostBpm <= 400.0)
+                    return *hostBpm;
     return fallback;
 }
 
-//==============================================================================
-void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+echo_echo::Params PluginProcessor::readParams (double bpm) const noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
-    processInternal (buffer);
-}
-
-void PluginProcessor::processBlock (juce::AudioBuffer<double>& buffer, juce::MidiBuffer&)
-{
-    juce::ScopedNoDenormals noDenormals;
-    processInternal (buffer);
-}
-
-template <typename Sample>
-void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
-{
-    const int numSamples = buffer.getNumSamples();
-    if (numSamples <= 0)
-        return;
-
-    const auto mainInput  = getBusBuffer (buffer, true, 0);
-    auto mainOutput = getBusBuffer (buffer, false, 0);
-
-    // ---- panel input meter: accumulate the block peak for the editor ----
-    float peak = 0.0f;
-    for (int ch = 0; ch < mainInput.getNumChannels(); ++ch)
-    {
-        const auto* in = mainInput.getReadPointer (ch);
-        for (int i = 0; i < numSamples; ++i)
-        {
-            double magnitude = std::abs (static_cast<double> (in[i]));
-            if (! (magnitude >= 0.0 && magnitude <= 1.0e6))
-                magnitude = 0.0; // NaN / Inf are ignored
-            if (magnitude > static_cast<double> (peak))
-                peak = static_cast<float> (std::min (magnitude, 4.0));
-        }
-    }
-    {
-        const float previous = inputPeakAccum.load (std::memory_order_relaxed);
-        if (peak > previous)
-            inputPeakAccum.store (peak, std::memory_order_relaxed);
-    }
-
-    // ---- resolve tempo and assemble the engine parameters ----
-    const double fallbackBpm = static_cast<double> (cachedBpm.load (std::memory_order_relaxed));
-    const double bpm = currentBpm (fallbackBpm);
-    cachedBpm.store (static_cast<float> (bpm), std::memory_order_relaxed);
-
     echo_echo::Params params;
     params.mode   = static_cast<int> (std::lround (modeValue->load (std::memory_order_relaxed)));
     params.trig   = trigValue->load (std::memory_order_relaxed) >= 0.5f;
@@ -325,22 +281,89 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
     params.lfoAmount         = percentToUnit (lfoAmountValue->load (std::memory_order_relaxed));
     params.dryWet            = percentToUnit (dryWetValue->load (std::memory_order_relaxed));
     params.ducking           = percentToUnit (duckingValue->load (std::memory_order_relaxed));
+    return params;
+}
+
+//==============================================================================
+void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    processInternal (buffer);
+}
+
+void PluginProcessor::processBlock (juce::AudioBuffer<double>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    processInternal (buffer);
+}
+
+template <typename Sample>
+void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
+{
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples <= 0)
+        return;
+
+    for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
+        buffer.clear (ch, 0, numSamples);
+
+    if (! (getBus (false, 0)->isEnabled() && getBus (true, 0)->isEnabled()))
+    {
+        buffer.clear();
+        return;
+    }
+
+    const auto mainInput  = getBusBuffer (buffer, true, 0);
+    auto mainOutput = getBusBuffer (buffer, false, 0);
+
+    // ---- panel input meter: accumulate the block peak for the editor ----
+    float peak = 0.0f;
+    for (int ch = 0; ch < mainInput.getNumChannels(); ++ch)
+    {
+        const auto* in = mainInput.getReadPointer (ch);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const double magnitude = std::abs (static_cast<double> (echo_echo::finiteOr (in[i], Sample (0))));
+            if (magnitude > static_cast<double> (peak))
+                peak = static_cast<float> (std::min (magnitude, 4.0));
+        }
+    }
+    {
+        const float previous = inputPeakAccum.load (std::memory_order_relaxed);
+        if (peak > previous)
+            inputPeakAccum.store (peak, std::memory_order_relaxed);
+    }
+
+    // ---- resolve tempo and assemble the engine parameters ----
+    const double fallbackBpm = static_cast<double> (cachedBpm.load (std::memory_order_relaxed));
+    const double bpm = currentBpm (fallbackBpm);
+    cachedBpm.store (static_cast<float> (bpm), std::memory_order_relaxed);
+
+    const auto params = readParams (bpm);
+
+    auto& engine = [this]() -> echo_echo::Engine<Sample>&
+    {
+        if constexpr (std::is_same_v<Sample, double>)
+            return engineDouble;
+        else
+            return engineFloat;
+    }();
+    if (stateRestored.exchange (false, std::memory_order_relaxed))
+        engine.clearTail (params);
 
     // ---- run the echo engine with a click-free bypass crossfade ----------
-    const float bypassTarget = bypassValue != nullptr
-        && bypassValue->load (std::memory_order_relaxed) >= 0.5f ? 1.0f : 0.0f;
-    const bool fullyBypassed = bypassTarget >= 1.0f && bypassMix >= 0.9999f;
+    const bool bypassed = bypassValue->load (std::memory_order_relaxed) >= 0.5f;
+    bypassMix.setTargetValue (bypassed ? 1.0f : 0.0f);
+    const bool blendBypass = bypassMix.isSmoothing();
 
     if (mainInput.getNumChannels() > 0 && mainOutput.getNumChannels() > 0)
     {
-        if (fullyBypassed)
+        if (bypassed && ! blendBypass)
         {
-            bypassMix = 1.0f;
             for (int ch = 0; ch < mainOutput.getNumChannels(); ++ch)
             {
-     
                 const auto* in = mainInput.getReadPointer (
-                    juce::jmin (ch, mainInput.getNumChannels() - 1)); /
+                    juce::jmin (ch, mainInput.getNumChannels() - 1)); // §7: channel index, not an audio limiter
                 auto* out = mainOutput.getWritePointer (ch);
                 for (int i = 0; i < numSamples; ++i)
                     out[i] = in[i];
@@ -355,18 +378,8 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
                 else
                     return bypassScratchFloat;
             }();
-            const bool blendBypass = bypassTarget > 0.0f || bypassMix > 0.0f;
             const int chunkSize = (blendBypass || mainOutput.getNumChannels() == 1)
                 ? juce::jmax (1, scratch.getNumSamples()) : numSamples;
-
-            const auto runEngine = [this, &params] (const Sample* inL, const Sample* inR,
-                                                     Sample* outL, Sample* outR, int count)
-            {
-                if constexpr (std::is_same_v<Sample, double>)
-                    engineDouble.process (params, inL, inR, outL, outR, count);
-                else
-                    engineFloat.process (params, inL, inR, outL, outR, count);
-            };
 
             for (int offset = 0; offset < numSamples; offset += chunkSize)
             {
@@ -389,7 +402,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
                 auto* outL = mainOutput.getWritePointer (0, offset);
                 auto* outR = mainOutput.getNumChannels() > 1
                     ? mainOutput.getWritePointer (1, offset) : scratch.getWritePointer (2);
-                runEngine (inL, inR, outL, outR, count);
+                engine.process (params, inL, inR, outL, outR, count);
 
                 if (mainOutput.getNumChannels() == 1)
                 {
@@ -397,13 +410,9 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
                     const auto* wetR = scratch.getReadPointer (2);
                     for (int i = 0; i < count; ++i)
                     {
-                        if (blendBypass)
-                            bypassMix += bypassSmoothingCoeff * (bypassTarget - bypassMix);
                         const Sample wet = Sample (0.5) * (outL[i] + wetR[i]);
-                        outL[i] = blendBypass
-                            ? static_cast<Sample> (bypassMix) * dry[i]
-                                + (Sample (1) - static_cast<Sample> (bypassMix)) * wet
-                            : wet;
+                        const Sample mix = static_cast<Sample> (bypassMix.getNextValue());
+                        outL[i] = blendBypass ? mix * dry[i] + (Sample (1) - mix) * wet : wet;
                     }
                 }
                 else if (blendBypass)
@@ -414,8 +423,7 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
                     auto* wetR = mainOutput.getWritePointer (1, offset);
                     for (int i = 0; i < count; ++i)
                     {
-                        bypassMix += bypassSmoothingCoeff * (bypassTarget - bypassMix);
-                        const Sample mix = static_cast<Sample> (bypassMix);
+                        const Sample mix = static_cast<Sample> (bypassMix.getNextValue());
                         wetL[i] = mix * dryL[i] + (Sample (1) - mix) * wetL[i];
                         wetR[i] = mix * dryR[i] + (Sample (1) - mix) * wetR[i];
                     }
@@ -424,23 +432,11 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
         }
     }
 
-
-    using SampleBits = std::conditional_t<std::is_same_v<Sample, float>, std::uint32_t, std::uint64_t>;
-    constexpr SampleBits exponentMask = std::is_same_v<Sample, float>
-        ? static_cast<SampleBits> (0x7f800000u)
-        : static_cast<SampleBits> (0x7ff0000000000000ull);
     for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
     {
         auto* out = buffer.getWritePointer (ch);
         for (int i = 0; i < numSamples; ++i)
-        {
-            
-            const auto bits = std::bit_cast<SampleBits> (out[i]);
-            if ((bits & exponentMask) == exponentMask)
-                out[i] = Sample (0); 
-            else
-                out[i] = static_cast<Sample> (std::clamp (static_cast<double> (out[i]), -2.0, 2.0)); // §7: final output-safety bound
-        }
+            out[i] = std::clamp (echo_echo::finiteOr (out[i], Sample (0)), Sample (-2), Sample (2)); // §7: mandatory +6 dBFS hearing-safety bound
     }
 }
 
@@ -459,9 +455,32 @@ void PluginProcessor::getStateInformation (juce::MemoryBlock& destData)
 
 void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
-    if (auto xml = getXmlFromBinary (data, sizeInBytes))
-        if (xml->hasTagName (apvts.state.getType()))
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    if (data == nullptr || sizeInBytes <= 8)
+        return;
+
+    auto xml = getXmlFromBinary (data, sizeInBytes);
+
+    // The root tag "Echo Echo" is frozen for project compatibility, but its space makes the
+    // saved XML unparseable for JUCE, so rename it in memory before reading (8-byte JUCE header).
+    const auto* text = static_cast<const char*> (data) + 8;
+    if (xml == nullptr && juce::CharPointer_UTF8::isValidString (text, sizeInBytes - 8))
+        xml = juce::parseXML (juce::String::fromUTF8 (text, sizeInBytes - 8)
+                                  .replace ("<" JucePlugin_Name, "<EchoEcho")
+                                  .replace ("</" JucePlugin_Name, "</EchoEcho"));
+
+    if (xml == nullptr || ! (xml->hasTagName (apvts.state.getType()) || xml->hasTagName ("EchoEcho")))
+        return;
+
+    juce::ValueTree restored (apvts.state.getType());
+    restored.copyPropertiesAndChildrenFrom (juce::ValueTree::fromXml (*xml), nullptr);
+
+    // Older builds saved "nan" for some parameters: drop those values so the defaults load.
+    for (auto parameter : restored)
+        if (! echo_echo::isFiniteValue (static_cast<double> (parameter.getProperty ("value"))))
+            parameter.removeProperty ("value", nullptr);
+
+    apvts.replaceState (restored);
+    stateRestored.store (true, std::memory_order_relaxed);
 }
 
 //==============================================================================
