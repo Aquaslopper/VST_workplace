@@ -20,7 +20,8 @@ FLAGS=(-std=c++20 -O1 -g -fno-omit-frame-pointer "${SANITIZERS[@]}"
     -DJUCE_USE_CURL=0 -DJUCE_WEB_BROWSER=0
     -I"${ROOT}/plugins/EchoEcho/source" -I"${JUCE_ROOT}/modules")
 
-# Compile in parallel and reuse up-to-date JUCE objects, so the whole script fits in a 120 s timeout.
+# Compile in parallel and reuse up-to-date JUCE objects. On two cores the first run took 3 minutes and
+# later runs 2, so call this script with a timeout of 600 s.
 mkdir -p "${BUILD_DIR}"
 pids=()
 g++ "${FLAGS[@]}" -c "${ROOT}/tools/headless-test/plugins/EchoEcho/tests.cpp" -o "${BUILD_DIR}/tests.o" &
