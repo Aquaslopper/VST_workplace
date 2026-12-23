@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 #include "EchoEchoDSP.h"
 
 // "Echo Echo" - faithful VST3 recreation of Reason Studios' The Echo.
@@ -13,10 +14,12 @@ public:
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
 
     void processBlock (juce::AudioBuffer<float>&,  juce::MidiBuffer&) override;
     void processBlock (juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
+    bool supportsDoublePrecisionProcessing() const override { return true; }
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override                        { return true; }
@@ -30,7 +33,7 @@ public:
     int getNumPrograms() override                          { return 1; }
     int getCurrentProgram() override                       { return 0; }
     void setCurrentProgram (int) override                  {}
-    const juce::String getProgramName (int) override       { return {}; }
+    const juce::String getProgramName (int) override       { return "Default"; }
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -48,19 +51,18 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-    // Single templated implementation behind both processBlock overloads so
-    // the repository's output-limiter guard sees exactly one DSP path.
     template <typename Sample>
     void processInternal (juce::AudioBuffer<Sample>& buffer);
 
     double currentBpm (double fallback) const noexcept;
+    echo_echo::Params readParams (double bpm) const noexcept;
 
     echo_echo::Engine<float>  engineFloat;
     echo_echo::Engine<double> engineDouble;
     juce::AudioBuffer<float> bypassScratchFloat;
     juce::AudioBuffer<double> bypassScratchDouble;
-    float bypassMix = 0.0f; // 0 = effect, 1 = dry bypass
-    float bypassSmoothingCoeff = 0.0f;
+    std::atomic<bool> stateRestored { false }; // set by setStateInformation, consumed by the audio thread
+    juce::SmoothedValue<float> bypassMix { 0.0f }; // 0 = effect, 1 = dry bypass
 
     std::atomic<float> inputPeakAccum { 0.0f };
     std::atomic<float> cachedBpm { 120.0f };

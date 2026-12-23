@@ -1,0 +1,707 @@
+// ASan+UBSan DSP regression suite for EchoEcho.
+//
+// EchoEcho's processor uses APVTS, so the generic host-wrapper harness is not
+// suitable. This suite builds the engine header against the pinned JUCE modules
+// and does not instantiate the APVTS or GUI wrapper.
+
+#include "EchoEchoDSP.h"
+
+#include <algorithm>
+#include <cmath>
+#include <complex>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <new>
+#include <vector>
+
+namespace
+{
+int failures = 0;
+bool countAllocations = false;
+int allocations = 0;
+
+void check(bool condition, const char* message)
+{
+    if (!condition)
+    {
+        ++failures;
+        std::printf("[FAIL] %s\n", message);
+    }
+}
+
+template <typename Sample>
+struct Rig
+{
+    Rig(double rate, const echo_echo::Params& p) : params(p) { engine.prepare(rate, blockSize, params); }
+
+    // Runs the stereo input through the engine in blocks and counts heap use while processing.
+    void run(const std::vector<Sample>& inL, const std::vector<Sample>& inR)
+    {
+        left.assign(inL.size(), Sample(0));
+        right.assign(inL.size(), Sample(0));
+        countAllocations = true;
+        for (std::size_t offset = 0; offset < inL.size(); offset += blockSize)
+        {
+            const auto count = static_cast<int>(std::min<std::size_t>(blockSize, inL.size() - offset));
+            engine.process(params, inL.data() + offset, inR.data() + offset,
+                           left.data() + offset, right.data() + offset, count);
+        }
+        countAllocations = false;
+    }
+
+    double peak() const
+    {
+        double result = 0.0;
+        for (std::size_t i = 0; i < left.size(); ++i)
+        {
+            const double l = echo_echo::finiteOr(static_cast<double>(left[i]), 1.0e9);
+            const double r = echo_echo::finiteOr(static_cast<double>(right[i]), 1.0e9);
+            result = std::max({ result, std::abs(l), std::abs(r) });
+        }
+        return result;
+    }
+
+    static constexpr int blockSize = 256;
+    echo_echo::Params params;
+    echo_echo::Engine<Sample> engine;
+    std::vector<Sample> left, right;
+};
+
+echo_echo::Params wetOnly()
+{
+    echo_echo::Params p;
+    p.dryWet = 1.0f;
+    p.feedback = 0.0f;
+    return p;
+}
+
+template <typename Sample>
+std::vector<Sample> sine(std::size_t length, double rate, double frequency, double gain)
+{
+    std::vector<Sample> v(length);
+    for (std::size_t i = 0; i < length; ++i)
+        v[i] = static_cast<Sample>(gain * std::sin(juce::MathConstants<double>::twoPi * frequency * static_cast<double>(i) / rate));
+    return v;
+}
+
+template <typename Sample>
+void testDryPathHeadroom()
+{
+    std::printf("[test] dry path is bit-exact above 0 dBFS (no hidden limiter)\n");
+    auto p = wetOnly();
+    p.dryWet = 0.0f;
+    Rig<Sample> rig(48000.0, p);
+    const auto in = sine<Sample>(4800, 48000.0, 997.0, 12.0);
+    rig.run(in, in);
+    bool exact = true;
+    for (std::size_t i = 0; i < in.size(); ++i)
+        exact = exact && std::abs(rig.left[i] - in[i]) <= Sample(0) && std::abs(rig.right[i] - in[i]) <= Sample(0);
+    check(exact, "dry signal was altered");
+}
+
+template <typename Sample>
+void testWetPathIsLinear()
+{
+    std::printf("[test] echo path is linear up to 0 dBFS with Drive at 0 %%\n");
+    double peaks[2] {};
+    const double gains[2] { 0.1, 1.0 };
+    for (int i = 0; i < 2; ++i)
+    {
+        Rig<Sample> rig(48000.0, wetOnly());
+        const auto in = sine<Sample>(48000, 48000.0, 2000.0, gains[i]);
+        rig.run(in, in);
+        peaks[i] = rig.peak();
+    }
+    check(peaks[0] > 0.05, "echo is missing");
+    check(std::abs(peaks[1] / peaks[0] - 10.0) < 0.05, "echo level is not proportional to the input");
+}
+
+template <typename Sample>
+void testDelayTimeAccuracy()
+{
+    std::printf("[test] delay time and channel offset\n");
+    for (const double rate : { 44100.0, 96000.0 })
+    {
+        auto p = wetOnly();
+        p.timeMs = 100.0;
+        p.offsetMs = 50.0;
+        p.filterFreqHz = 12000.0f;
+        Rig<Sample> rig(rate, p);
+        std::vector<Sample> in(static_cast<std::size_t>(rate * 0.3), Sample(0));
+        in[0] = Sample(1);
+        rig.run(in, in);
+
+        const auto loudest = [](const std::vector<Sample>& v)
+        {
+            return static_cast<double>(std::max_element(v.begin(), v.end(), [](Sample a, Sample b)
+                                                        { return std::abs(a) < std::abs(b); }) - v.begin());
+        };
+        check(std::abs(loudest(rig.left) - rate * 0.100) <= 2.0, "left echo arrived at the wrong time");
+        check(std::abs(loudest(rig.right) - rate * 0.150) <= 2.0, "right echo arrived at the wrong time");
+    }
+}
+
+template <typename Sample>
+void testPingPongAndGate()
+{
+    std::printf("[test] ping-pong routing and trigger gate\n");
+    auto p = wetOnly();
+    p.timeMs = 50.0;
+    p.pingPong = true;
+    p.pan = -1.0f;
+    p.feedback = 0.8f;
+    Rig<Sample> rig(48000.0, p);
+    std::vector<Sample> in(9600, Sample(0));
+    in[0] = Sample(1);
+    rig.run(in, in);
+    const auto energy = [](const std::vector<Sample>& v, std::size_t from, std::size_t to)
+    {
+        double sum = 0.0;
+        for (std::size_t i = from; i < to; ++i) sum += static_cast<double>(v[i]) * static_cast<double>(v[i]);
+        return sum;
+    };
+    check(energy(rig.left, 2350, 4700) > 100.0 * energy(rig.right, 2350, 4700), "first repeat is not on the left");
+    check(energy(rig.right, 4750, 7100) > 10.0 * energy(rig.left, 4750, 7100), "second repeat is not on the right");
+
+    p = wetOnly();
+    p.mode = static_cast<int>(echo_echo::Mode::Triggered);
+    Rig<Sample> gated(48000.0, p);
+    const auto tone = sine<Sample>(24000, 48000.0, 1000.0, 0.5);
+    gated.run(tone, tone);
+    check(gated.peak() < 1.0e-6, "closed trigger gate leaked into the delay");
+    gated.params.trig = true;
+    gated.run(tone, tone);
+    check(gated.peak() > 0.1, "open trigger gate produced no echo");
+}
+
+template <typename Sample>
+void testKeepPitchIsClickFree()
+{
+    std::printf("[test] delay-time changes stay click-free in both pitch modes\n");
+    for (const bool keepPitch : { true, false })
+    {
+        auto p = wetOnly();
+        p.keepPitch = keepPitch;
+        p.filterFreqHz = 12000.0f; // attenuates the tone, but passes any discontinuity
+        Rig<Sample> rig(48000.0, p);
+        const auto tone = sine<Sample>(24000, 48000.0, 200.0, 0.5);
+        rig.run(tone, tone);
+        double worstStep = 0.0;
+        double last = static_cast<double>(rig.left.back());
+        for (const double time : { 251.3, 400.0, 90.7, 617.1 })
+        {
+            rig.params.timeMs = time;
+            rig.run(tone, tone);
+            for (const Sample value : rig.left)
+            {
+                worstStep = std::max(worstStep, std::abs(static_cast<double>(value) - last));
+                last = static_cast<double>(value);
+            }
+        }
+        check(worstStep < 0.02, "delay-time change produced a click");
+    }
+}
+
+template <typename Sample>
+void testResetIsDeterministic()
+{
+    std::printf("[test] reset clears history and snaps smoothers\n");
+    auto p = wetOnly();
+    p.feedback = 0.9f;
+    p.diffusionOn = true;
+    p.wobble = 1.0f;
+    p.lfoAmount = 1.0f;
+    p.env = 0.5f;
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(48000, 48000.0, 700.0, 0.7);
+    rig.run(tone, tone);
+    const auto first = rig.left;
+
+    rig.engine.reset(p);
+    const std::vector<Sample> silence(48000, Sample(0));
+    rig.run(silence, silence);
+    check(rig.peak() <= 0.0, "reset left audio in the delay");
+
+    rig.engine.reset(p);
+    rig.run(tone, tone);
+    check(rig.left == first, "output after reset differs from a fresh start");
+}
+
+template <typename Sample>
+void testHostileInputAndControls()
+{
+    std::printf("[test] NaN/Inf input, extreme controls and sample rates stay bounded and recover\n");
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (const double rate : { 8000.0, 22050.0, 44100.0, 192000.0 })
+    {
+        juce::Random random(1234);
+        Rig<Sample> rig(rate, echo_echo::Params {});
+        std::vector<Sample> in(static_cast<std::size_t>(Rig<Sample>::blockSize));
+        for (int block = 0; block < 400; ++block)
+        {
+            auto& p = rig.params;
+            p.mode = random.nextInt(3);
+            p.driveType = random.nextInt(4);
+            p.trig = random.nextBool();
+            p.keepPitch = random.nextBool();
+            p.pingPong = random.nextBool();
+            p.diffusionOn = random.nextBool();
+            p.timeMs = random.nextDouble() * 1000.0;
+            p.offsetMs = random.nextDouble() * 1000.0;
+            p.feedback = 2.0f;
+            p.feedbackOffsetR = random.nextFloat() * 2.0f - 1.0f;
+            p.filterFreqHz = random.nextBool() ? 12000.0f : 100.0f;
+            p.filterReso = random.nextBool() ? 1.0f : 0.0f;
+            p.drive = block % 7 == 0 ? nan : random.nextFloat();
+            p.env = block % 11 == 0 ? nan : random.nextFloat() * 2.0f - 1.0f;
+            p.wobble = p.lfoAmount = p.diffusionSpread = p.diffusionAmount = random.nextFloat();
+            p.lfoRateHz = random.nextBool() ? 20.0f : 0.02f;
+            p.ducking = random.nextFloat();
+            p.roll = random.nextFloat();
+            for (auto& x : in)
+                x = static_cast<Sample>(random.nextFloat() * 2.0f - 1.0f);
+            if (block % 13 == 0) in[7] = std::numeric_limits<Sample>::quiet_NaN();
+            if (block % 17 == 0) in[9] = std::numeric_limits<Sample>::infinity();
+            if (block % 19 == 0) in[11] = std::numeric_limits<Sample>::max();
+            if (block % 19 == 0) continue; // the huge finite sample is checked separately below
+            rig.run(in, in);
+            check(rig.peak() < 50.0, "hostile input or controls produced unbounded output");
+        }
+
+        std::fill(in.begin(), in.end(), std::numeric_limits<Sample>::max());
+        rig.run(in, in);
+        rig.params = wetOnly();
+        const std::vector<Sample> silence(static_cast<std::size_t>(rate * 3.0), Sample(0));
+        rig.run(silence, silence);
+        rig.run(silence, silence);
+        check(rig.peak() < 1.0e-3, "engine did not recover after a full-scale blowup");
+    }
+}
+
+template <typename Sample>
+void testSelfOscillationStaysAtZeroDb()
+{
+    std::printf("[test] maximum feedback self-oscillates at 0 dB, not on the +6 dB safety clamp\n");
+    for (const bool diffusion : { false, true })
+        for (const float reso : { 0.0f, 1.0f })
+        {
+            auto p = wetOnly();
+            p.feedback = 2.0f;
+            p.feedbackOffsetR = 1.0f;
+            p.timeMs = 20.0;
+            p.diffusionOn = diffusion;
+            p.diffusionAmount = p.diffusionSpread = 1.0f;
+            p.filterReso = reso;
+            Rig<Sample> rig(48000.0, p);
+            const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
+            const std::vector<Sample> silence(240000, Sample(0));
+            rig.run(tone, tone);
+            check(rig.peak() < 10.0, "feedback loop ran away");
+            rig.run(silence, silence); // the live input leaves the delay
+            rig.run(silence, silence); // only the feedback loop is left
+            check(rig.peak() > 0.3, "feedback loop died");
+            double sum = 0.0;
+            for (const Sample value : rig.right) sum += static_cast<double>(value) * static_cast<double>(value);
+            check(std::sqrt(sum / static_cast<double>(rig.right.size())) <= 1.0, "self-oscillation is louder than 0 dB");
+            // The bandpass extracts the fundamental of a loop saturated to +/-1, which peaks at 4/pi = 1.27.
+            if (! diffusion)
+                check(rig.peak() <= 1.4, "self-oscillation peaks far above the loop ceiling");
+        }
+}
+
+template <typename Sample>
+void testLoudResonanceStaysBelowTheSafetyClamp()
+{
+    std::printf("[test] full-scale input, full Reso and maximum feedback never reach the +6 dB safety clamp\n");
+    auto p = wetOnly();
+    p.feedback = 2.0f;
+    p.feedbackOffsetR = 1.0f;
+    p.timeMs = 20.0; // a whole number of periods, so every repeat adds up in phase
+    p.filterReso = 1.0f;
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
+    rig.run(tone, tone);
+    check(rig.peak() <= 2.0, "the resonance rings past the safety clamp");
+}
+
+template <typename Sample>
+double largestStep(const std::vector<Sample>& v)
+{
+    double result = 0.0;
+    for (std::size_t i = 1; i < v.size(); ++i)
+        result = std::max(result, std::abs(static_cast<double>(v[i]) - static_cast<double>(v[i - 1])));
+    return result;
+}
+
+template <typename Sample>
+void testDriveTypeSwitchIsClickFree()
+{
+    std::printf("[test] Drive type changes are crossfaded\n");
+    auto p = wetOnly();
+    p.drive = 0.8f;
+    p.filterFreqHz = 12000.0f; // attenuates the tone, but passes any discontinuity
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(24000, 48000.0, 60.0, 0.25);
+    rig.run(tone, tone);
+    double steady = 0.0, switching = 0.0;
+    for (const int type : { 1, 2, 3, 0, 2, 0 })
+    {
+        rig.params.driveType = type;
+        rig.run(tone, tone);
+        const std::vector<Sample> start(rig.left.begin(), rig.left.begin() + 1000);
+        const std::vector<Sample> rest(rig.left.begin() + 2000, rig.left.end());
+        switching = std::max(switching, largestStep(start));
+        steady = std::max(steady, largestStep(rest));
+    }
+    check(switching < steady + 0.02, "Drive type change produced a click");
+}
+
+template <typename Sample>
+void testStateLoadClearsTail()
+{
+    std::printf("[test] a state load fades the old echoes out and leaves nothing behind\n");
+    auto p = wetOnly();
+    p.feedback = 1.0f;
+    p.filterFreqHz = 200.0f;
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(48000, 48000.0, 200.0, 0.5);
+    rig.run(tone, tone);
+    const std::vector<Sample> silence(48000, Sample(0));
+    rig.engine.clearTail(p);
+    rig.run(silence, silence);
+    check(largestStep(rig.left) < 0.05, "clearing the tail clicked");
+    rig.run(silence, silence);
+    check(rig.peak() <= 0.0, "old echoes survived the state load");
+
+    // Loaded before any audio ran: the very first input sample must still be echoed.
+    Rig<Sample> fresh(48000.0, p);
+    fresh.engine.clearTail(p);
+    std::vector<Sample> click(24000, Sample(0));
+    click[0] = Sample(1);
+    fresh.run(click, click);
+    check(fresh.peak() > 0.01, "state load before playback swallowed the first echo");
+}
+
+double toDb(double gain) { return 20.0 * std::log10(std::max(gain, 1.0e-10)); }
+
+template <typename Sample>
+double rms(const std::vector<Sample>& v, std::size_t from, std::size_t to)
+{
+    double sum = 0.0;
+    for (std::size_t i = from; i < to; ++i) sum += static_cast<double>(v[i]) * static_cast<double>(v[i]);
+    return std::sqrt(sum / static_cast<double>(to - from));
+}
+
+// Level in dB of every frequency bin of the last 32768 samples (Blackman-Harris window). A 0 dB sine reads 0 dB.
+template <typename Sample>
+std::vector<double> spectrum(const std::vector<Sample>& v)
+{
+    constexpr int order = 15;
+    constexpr std::size_t size = 1u << order;
+    std::vector<juce::dsp::Complex<float>> in(size), out(size);
+    double sum = 0.0;
+    for (std::size_t i = 0; i < size; ++i)
+    {
+        const double t = juce::MathConstants<double>::twoPi * static_cast<double>(i) / static_cast<double>(size);
+        const double window = 0.35875 - 0.48829 * std::cos(t) + 0.14128 * std::cos(2.0 * t) - 0.01168 * std::cos(3.0 * t);
+        in[i] = static_cast<float>(window * static_cast<double>(v[v.size() - size + i]));
+        sum += window;
+    }
+    juce::dsp::FFT(order).perform(in.data(), out.data(), false);
+    std::vector<double> result(size / 2);
+    for (std::size_t i = 0; i < result.size(); ++i)
+        result[i] = toDb(2.0 * static_cast<double>(std::abs(out[i])) / sum);
+    return result;
+}
+
+double levelAt(const std::vector<double>& levels, double rate, double frequency)
+{
+    const auto bin = static_cast<std::size_t>(std::lround(frequency * 2.0 * static_cast<double>(levels.size()) / rate));
+    return *std::max_element(levels.begin() + static_cast<std::ptrdiff_t>(bin > 3 ? bin - 3 : 0),
+                             levels.begin() + static_cast<std::ptrdiff_t>(bin + 4));
+}
+
+// The loudest tone that is not a harmonic of the input.
+double loudestFalseTone(const std::vector<double>& levels, double rate, double frequency)
+{
+    double result = -300.0;
+    const double binWidth = rate / (2.0 * static_cast<double>(levels.size()));
+    for (std::size_t i = 20; i < levels.size(); ++i)
+    {
+        const double f = static_cast<double>(i) * binWidth;
+        if (std::abs(f - frequency * std::round(f / frequency)) > 8.0 * binWidth)
+            result = std::max(result, levels[i]);
+    }
+    return result;
+}
+
+template <typename Sample>
+void testDriveDoesNotChangeFeedback()
+{
+    std::printf("[test] repeats die away at the rate set by Feedback, whatever Drive is set to\n");
+    // A soft 2 kHz hit at -30 dB. The filter passes it at unity, so 50 % Feedback means about -6 dB per repeat.
+    std::vector<Sample> hit(48000 * 4, Sample(0));
+    const auto burst = sine<Sample>(4800, 48000.0, 2000.0, 0.0316);
+    std::copy(burst.begin(), burst.end(), hit.begin());
+    for (const int type : { 0, 1, 2, 3 })
+        for (const float amount : { 0.0f, 0.4f, 1.0f })
+        {
+            auto p = wetOnly();
+            p.feedback = 0.5f;
+            p.driveType = type;
+            p.drive = amount;
+            Rig<Sample> rig(48000.0, p);
+            rig.run(hit, hit);
+            const auto repeat = [&rig](std::size_t n) { return rms(rig.left, n * 12000 + 1000, n * 12000 + 4000); };
+            const double decay = toDb(repeat(8) / repeat(4)) / 4.0;
+            std::printf("  type %d, Drive %3.0f %%: %6.2f dB per repeat\n", type, static_cast<double>(amount) * 100.0, decay);
+            check(std::abs(decay + 6.02) < 0.1, "Drive changes how fast the repeats die away");
+        }
+
+    // Loud noise at 95 % Feedback must still die away with every type at full Drive.
+    juce::Random random(7);
+    std::vector<Sample> noise(24000), silence(48000 * 6, Sample(0));
+    for (auto& x : noise) x = static_cast<Sample>(random.nextFloat() * 2.0f - 1.0f);
+    for (const int type : { 1, 2, 3 })
+    {
+        auto p = wetOnly();
+        p.feedback = 0.95f;
+        p.timeMs = 20.0;
+        p.driveType = type;
+        p.drive = 1.0f;
+        Rig<Sample> rig(48000.0, p);
+        rig.run(noise, noise);
+        rig.run(silence, silence);
+        check(rms(rig.left, silence.size() - 4800, silence.size()) < 1.0e-5, "the echo does not die out below 100 % Feedback");
+    }
+}
+
+template <typename Sample>
+void testAliasing()
+{
+    std::printf("[test] false tones from Drive, filter and feedback clipper stay at or below -70 dB\n");
+    const auto measure = [](const char* name, const echo_echo::Params& p, double rate, double frequency, double gain, std::size_t length)
+    {
+        Rig<Sample> rig(rate, p);
+        const auto tone = sine<Sample>(length, rate, frequency, gain);
+        rig.run(tone, tone);
+        const double level = loudestFalseTone(spectrum(rig.left), rate, frequency);
+        std::printf("  %s: %.1f dB\n", name, level);
+        check(level <= -70.0, "aliasing is louder than -70 dB");
+    };
+    const char* names[4] { "LIM, 15 kHz", "OVDR, 15 kHz", "DIST, 15 kHz", "TUBE, 15 kHz" };
+    for (const int type : { 0, 1, 2, 3 })
+    {
+        auto p = wetOnly();
+        p.filterFreqHz = 12000.0f;
+        p.driveType = type;
+        p.drive = 1.0f;
+        measure(names[type], p, 48000.0, 15000.0, 0.891, 72000);
+    }
+    auto p = wetOnly();
+    p.filterFreqHz = 5000.0f;
+    measure("filter, 5 kHz at +6 dB, no feedback", p, 48000.0, 5000.0, 2.0, 72000);
+    p.feedback = 1.0f;
+    measure("feedback clipper, 5 kHz at 0 dB, 100 % Feedback", p, 48000.0, 5000.0, 1.0, 192000);
+    p.filterFreqHz = 12000.0f;
+    p.driveType = 2;
+    p.drive = 1.0f;
+    p.feedback = 0.9f;
+    measure("DIST, 15 kHz, 90 % Feedback, 88.2 kHz sample rate", p, 88200.0, 15000.0, 0.891, 176400);
+}
+
+template <typename Sample>
+void testPingPongBouncesAtCentre()
+{
+    std::printf("[test] ping-pong bounces a mono sound at every Pan position\n");
+    for (const float pan : { -1.0f, -0.5f, 0.0f, 0.01f, 0.5f, 1.0f })
+    {
+        auto p = wetOnly();
+        p.timeMs = 50.0;
+        p.pingPong = true;
+        p.pan = pan;
+        p.feedback = 0.8f;
+        Rig<Sample> rig(48000.0, p);
+        std::vector<Sample> click(9600, Sample(0));
+        click[0] = Sample(1);
+        rig.run(click, click);
+        const double first = toDb(rms(rig.left, 2380, 4700)) - toDb(rms(rig.right, 2380, 4700));
+        const double second = toDb(rms(rig.left, 4780, 7100)) - toDb(rms(rig.right, 4780, 7100));
+        std::printf("  Pan %4.0f: first repeat %6.1f dB left over right, second %6.1f dB\n",
+                    static_cast<double>(pan) * 100.0, first, second);
+        const double side = pan > 0.0f ? -1.0 : 1.0;
+        check(first * side > 9.0 && second * side < -9.0, "the repeats do not alternate between left and right");
+    }
+}
+
+template <typename Sample>
+void testWobbleDepth()
+{
+    std::printf("[test] Wobble is audible and equally deep at every sample rate\n");
+    for (const double rate : { 44100.0, 96000.0 })
+    {
+        auto p = wetOnly();
+        p.wobble = 1.0f;
+        Rig<Sample> rig(rate, p);
+        const auto tone = sine<Sample>(static_cast<std::size_t>(rate * 12.0), rate, 2000.0, 0.5);
+        rig.run(tone, tone);
+
+        // Mix down to 0 Hz, average over 10 ms, and read the pitch from how fast the phase turns.
+        const auto window = static_cast<std::size_t>(rate * 0.01);
+        std::complex<double> last;
+        double sum = 0.0;
+        int count = 0;
+        for (std::size_t start = static_cast<std::size_t>(rate); start + window <= tone.size(); start += window)
+        {
+            std::complex<double> now;
+            for (std::size_t i = start; i < start + window; ++i)
+                now += static_cast<double>(rig.left[i]) * std::polar(1.0, -juce::MathConstants<double>::twoPi * 2000.0 * static_cast<double>(i) / rate);
+            if (count++ > 0)
+            {
+                const double hz = std::arg(now / last) * rate / (juce::MathConstants<double>::twoPi * static_cast<double>(window));
+                const double cents = 1200.0 * std::log2(1.0 + hz / 2000.0);
+                sum += cents * cents;
+            }
+            last = now;
+        }
+        const double depth = std::sqrt(sum / static_cast<double>(count - 1));
+        std::printf("  %.0f Hz: %.1f cents RMS at 100 %%\n", rate, depth);
+        check(depth > 9.0 && depth < 18.0, "Wobble depth is out of range");
+    }
+}
+
+template <typename Sample>
+void testTubeHasEvenHarmonics()
+{
+    std::printf("[test] TUBE adds even harmonics, OVDR does not, and neither leaves DC\n");
+    for (const int type : { 1, 3 })
+    {
+        auto p = wetOnly();
+        p.driveType = type;
+        p.drive = 1.0f;
+        p.filterFreqHz = 500.0f;
+        Rig<Sample> rig(48000.0, p);
+        const auto tone = sine<Sample>(72000, 48000.0, 500.0, 0.5);
+        rig.run(tone, tone);
+        const auto levels = spectrum(rig.left);
+        const double second = levelAt(levels, 48000.0, 1000.0) - levelAt(levels, 48000.0, 500.0);
+        double mean = 0.0;
+        for (std::size_t i = 24000; i < 72000; ++i) mean += static_cast<double>(rig.left[i]) / 48000.0;
+        std::printf("  type %d: 2nd harmonic %.1f dB, DC %.1f dB\n", type, second, toDb(std::abs(mean)));
+        check(type == 3 ? second > -30.0 : second < -80.0, "wrong 2nd harmonic level");
+        check(std::abs(mean) < 1.0e-4, "Drive leaves DC in the output");
+    }
+}
+
+template <typename Sample>
+void testKeepPitchHoldsLevelAndTime()
+{
+    std::printf("[test] turning Time with Keep Pitch holds the level and lands on the exact time\n");
+    auto p = wetOnly();
+    p.filterFreqHz = 440.0f;
+    Rig<Sample> rig(48000.0, p);
+    const auto start = sine<Sample>(48000, 48000.0, 440.0, 0.5);
+    rig.run(start, start);
+    double lowest = 100.0;
+    const auto whole = sine<Sample>(48000 * 4, 48000.0, 440.0, 0.5);
+    for (std::size_t offset = 48000; offset + 480 <= whole.size(); offset += 480)
+    {
+        const auto position = whole.begin() + static_cast<std::ptrdiff_t>(offset);
+        const std::vector<Sample> block(position, position + 480);
+        rig.params.timeMs = std::min(500.0, rig.params.timeMs + 1.3);
+        rig.run(block, block);
+        lowest = std::min(lowest, toDb(rms(rig.left, 0, 480) / 0.35355));
+    }
+    std::printf("  lowest 10 ms: %.2f dB\n", lowest);
+    check(lowest > -1.0, "the level dips while Time is turned");
+
+    const std::vector<Sample> silence(48000 * 4, Sample(0));
+    rig.run(silence, silence);
+    std::vector<Sample> click(48000, Sample(0));
+    click[0] = Sample(1);
+    rig.run(click, click);
+    const auto loudest = std::max_element(rig.left.begin(), rig.left.end(), [](Sample a, Sample b) { return std::abs(a) < std::abs(b); });
+    check(std::abs(static_cast<double>(loudest - rig.left.begin()) - 24000.0) <= 3.0, "the echo did not settle on the exact time");
+}
+
+template <typename Sample>
+void testBlockSizeDoesNotChangeTheSound()
+{
+    std::printf("[test] block sizes from 1 to 512 samples give the same output\n");
+    juce::Random random(99);
+    std::vector<Sample> in(48000), out(48000), unused(48000);
+    for (auto& x : in) x = static_cast<Sample>(random.nextFloat() * 0.6f - 0.3f);
+    for (const double timeMs : { 1.0, 80.0 })
+    {
+        auto p = wetOnly();
+        p.timeMs = timeMs;
+        p.feedback = 0.8f;
+        p.drive = 0.7f;
+        p.driveType = 3;
+        p.wobble = p.lfoAmount = 1.0f;
+        p.env = -1.0f;
+        p.diffusionOn = p.pingPong = true;
+        Rig<Sample> reference(48000.0, p), chopped(48000.0, p);
+        reference.params.filterFreqHz = chopped.params.filterFreqHz = 700.0f; // the filter sweeps from the first block on
+        reference.run(in, in);
+        const int sizes[8] { 1, 3, 7, 13, 37, 113, 257, 512 };
+        for (int offset = 0; offset < 48000;)
+        {
+            const int count = std::min(sizes[random.nextInt(8)], 48000 - offset);
+            chopped.engine.process(chopped.params, in.data() + offset, in.data() + offset, out.data() + offset, unused.data() + offset, count);
+            offset += count;
+        }
+        double difference = 0.0;
+        for (std::size_t i = 0; i < in.size(); ++i)
+            difference = std::max(difference, std::abs(static_cast<double>(out[i]) - static_cast<double>(reference.left[i])));
+        std::printf("  Time %.0f ms: largest difference %.2g\n", timeMs, difference);
+        check(difference <= 1.0e-6, "the output depends on the block size");
+    }
+}
+
+template <typename Sample>
+void runAll()
+{
+    testDryPathHeadroom<Sample>();
+    testWetPathIsLinear<Sample>();
+    testDelayTimeAccuracy<Sample>();
+    testPingPongAndGate<Sample>();
+    testKeepPitchIsClickFree<Sample>();
+    testResetIsDeterministic<Sample>();
+    testHostileInputAndControls<Sample>();
+    testSelfOscillationStaysAtZeroDb<Sample>();
+    testLoudResonanceStaysBelowTheSafetyClamp<Sample>();
+    testDriveTypeSwitchIsClickFree<Sample>();
+    testStateLoadClearsTail<Sample>();
+    testDriveDoesNotChangeFeedback<Sample>();
+    testAliasing<Sample>();
+    testPingPongBouncesAtCentre<Sample>();
+    testWobbleDepth<Sample>();
+    testTubeHasEvenHarmonics<Sample>();
+    testKeepPitchHoldsLevelAndTime<Sample>();
+    testBlockSizeDoesNotChangeTheSound<Sample>();
+}
+}
+
+void* operator new(std::size_t size)
+{
+    if (countAllocations)
+        ++allocations;
+    if (void* memory = std::malloc(size == 0 ? 1 : size))
+        return memory;
+    throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+
+int main()
+{
+    std::printf("== float ==\n");
+    runAll<float>();
+    std::printf("== double ==\n");
+    runAll<double>();
+    check(allocations == 0, "process() allocated on the heap");
+    std::printf("EchoEcho DSP tests: %s (%d failure(s))\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+}

@@ -778,7 +778,7 @@ void EchoEchoEditor::refreshMeters()
     // ---- roll readout --------------------------------------------------
     if (rollRaw != nullptr)
     {
-        const auto rollText = juce::String (juce::roundToInt (rollRaw->load (std::memory_order_relaxed)));
+        const auto rollText = juce::String (juce::roundToInt (rollRaw->load (std::memory_order_relaxed))) + "%";
         if (rollText != lastRollText)
         {
             lastRollText = rollText;
