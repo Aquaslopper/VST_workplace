@@ -948,8 +948,10 @@ void setApvtsExtremes (PluginProcessor& proc)
 }
 
 // Runs the seed tone at 50 % feedback, then silence while Feedback is
-// automated 50 % -> 200 % -> 0 %. Returns the output peak; sets finiteOk
-// and processAllocations from the in-place processBlock calls.
+// automated 50 % -> 100 % -> 0 % (the scenario requests up to 200 %,
+// which the control clamps to its 100 % unity maximum).
+// Returns the output peak; sets finiteOk and processAllocations from
+// the in-place processBlock calls.
 template <typename Sample>
 double runProcessorScenario (PluginProcessor& proc, int channels, bool& finiteOk, int& processAllocations)
 {
@@ -1049,6 +1051,147 @@ void testPluginProcessorInPlaceAndApvts()
         check (finiteOk, "PluginProcessor (float mono) produced a NaN or Inf");
         check (peak <= 0.95, "PluginProcessor (float mono) exceeded 0.95 (< 0 dBFS)");
         check (processAllocations == 0, "PluginProcessor (float mono) allocated during processBlock");
+    }
+}
+
+// Every knob, against docs/DSP_RULES.md rule 7: declared endpoints,
+// declared defaults, declared skew centres, the unity feedback bound
+// (including the right-channel offset sum), and bounded output at
+// min / default / max. A fresh processor per knob position keeps the
+// knobs isolated; everything else stays at its default.
+void testEveryKnobHonoursDspRules()
+{
+    std::printf ("[test] every knob honours the DSP rules (ranges, skew, unity feedback)\n");
+
+    struct KnobSpec
+    {
+        const char* id;
+        float min, def, max;
+        bool skewed;
+        float centre; // only when skewed
+    };
+
+    static const KnobSpec knobs[]
+    {
+        { "roll",              0.0f,    0.0f,  100.0f,  false,    0.0f },
+        { "time",              1.0f,  250.0f, 1000.0f,  true,  100.0f },
+        { "offset_time",        0.0f,    0.0f, 1000.0f,  true,  100.0f },
+        { "pan",             -100.0f,   0.0f,  100.0f,  false,    0.0f },
+        { "feedback",           0.0f,   50.0f,  100.0f,  true,   50.0f },
+        { "feedback_offset_r", -100.0f,   0.0f,  100.0f,  false,    0.0f },
+        { "spread",             0.0f,   50.0f,  100.0f,  false,    0.0f },
+        { "diffusion_amount",   0.0f,   50.0f,  100.0f,  false,    0.0f },
+        { "drive",              0.0f,    0.0f,  100.0f,  false,    0.0f },
+        { "filter_freq",      100.0f, 2000.0f, 12000.0f, true, 1000.0f },
+        { "filter_reso",        0.0f,    0.0f,  100.0f,  false,    0.0f },
+        { "env",              -100.0f,   0.0f,  100.0f,  false,    0.0f },
+        { "wobble",             0.0f,    0.0f,  100.0f,  false,    0.0f },
+        { "lfo_rate",          0.02f,    1.0f,   20.0f,  true,    1.0f },
+        { "lfo_amount",         0.0f,    0.0f,  100.0f,  false,    0.0f },
+        { "dry_wet",            0.0f,   50.0f,  100.0f,  false,    0.0f },
+        { "ducking",            0.0f,    0.0f,  100.0f,  false,    0.0f },
+    };
+
+    // Seed tone, then silence, with the given knob settings applied.
+    const auto runScenario = [] (std::initializer_list<std::pair<const char*, float>> settings)
+    {
+        PluginProcessor proc;
+        proc.prepareToPlay (48000.0, 256);
+        for (const auto& [id, value] : settings)
+            setApvtsValue (proc, id, value);
+
+        constexpr int block = 256;
+        const auto seed = sine<float> (19 * block, 48000.0, 440.0, 0.0158); // -36 dBFS
+        juce::AudioBuffer<float> buffer (2, block);
+        juce::MidiBuffer midi;
+        double peak = 0.0;
+        bool finiteOk = true;
+        const auto fill = [&] (const float* source)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < block; ++i)
+                    buffer.setSample (ch, i, source != nullptr ? source[i] : 0.0f);
+        };
+        const auto process = [&]()
+        {
+            proc.processBlock (buffer, midi);
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < block; ++i)
+                {
+                    const double v = static_cast<double> (buffer.getSample (ch, i));
+                    finiteOk = finiteOk && std::isfinite (v);
+                    peak = std::max (peak, std::abs (v));
+                }
+        };
+        for (std::size_t offset = 0; offset < seed.size(); offset += static_cast<std::size_t> (block))
+        {
+            fill (seed.data() + offset);
+            process ();
+        }
+        for (int i = 0; i < 8; ++i)
+        {
+            fill (nullptr);
+            process ();
+        }
+        return std::pair<bool, double> { finiteOk, peak };
+    };
+
+    for (const auto& knob : knobs)
+    {
+        PluginProcessor proc;
+        auto* param = proc.apvts.getParameter (knob.id);
+        check (param != nullptr, "knob is missing from APVTS");
+        if (param == nullptr)
+            continue;
+
+        // Endpoints: the control must span exactly the declared range.
+        check (std::abs (param->convertFrom0to1 (0.0f) - knob.min)
+                   <= 1e-4f * std::max (1.0f, std::abs (knob.min)),
+               "knob minimum does not match its declared range");
+        check (std::abs (param->convertFrom0to1 (1.0f) - knob.max)
+                   <= 1e-4f * std::max (1.0f, std::abs (knob.max)),
+               "knob maximum does not match its declared range");
+
+        // Default: a fresh processor must sit on the declared default.
+        check (std::abs (param->convertFrom0to1 (param->getValue()) - knob.def)
+                   <= std::max (0.01f, 1e-4f * std::abs (knob.def)),
+               "knob default does not match its declared default");
+
+        // Skew: convertFrom0to1(0.5) must be the declared centre.
+        if (knob.skewed)
+            check (std::abs (param->convertFrom0to1 (0.5f) - knob.centre)
+                       <= std::max (0.01f, 1e-4f * std::abs (knob.centre)),
+                   "knob skew centre does not match its declared centre");
+
+        // min / default / max must all process finitely and inside 0.95.
+        for (const float value : { knob.min, knob.def, knob.max })
+        {
+            const auto [finiteOk, peak] = runScenario ({ { knob.id, value } });
+            check (finiteOk, "knob position produced a NaN or Inf");
+            check (peak <= 0.95, "knob position exceeded 0.95 (< 0 dBFS)");
+        }
+    }
+
+    // Feedback must stop at unity: requesting 200 % clamps to 100 %.
+    {
+        PluginProcessor proc;
+        auto* feedback = proc.apvts.getParameter ("feedback");
+        check (feedback != nullptr, "feedback parameter is missing");
+        if (feedback != nullptr)
+        {
+            setApvtsValue (proc, "feedback", 200.0f);
+            check (feedback->convertFrom0to1 (feedback->getValue()) <= 100.0f + 1e-4f,
+                   "feedback control accepted more than 100 %");
+        }
+    }
+
+    // The right channel must not exceed unity either: feedback 100 %
+    // plus offset +100 % is capped at 100 % in the DSP.
+    {
+        const auto [finiteOk, peak] = runScenario ({ { "feedback", 100.0f },
+                                                     { "feedback_offset_r", 100.0f } });
+        check (finiteOk, "feedback 100 % + offset R 100 % produced a NaN or Inf");
+        check (peak <= 0.95, "feedback 100 % + offset R 100 % exceeded 0.95 (< 0 dBFS)");
     }
 }
 
@@ -1152,6 +1295,7 @@ int main()
     std::printf("== double ==\n");
     runAll<double>();
     testPluginProcessorInPlaceAndApvts();
+    testEveryKnobHonoursDspRules();
     check(allocations == 0, "process() allocated on the heap");
     std::printf("EchoEcho DSP tests: %s (%d failure(s))\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

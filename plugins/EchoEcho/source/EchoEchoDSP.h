@@ -909,10 +909,13 @@ private:
                     sendDriveGain += (driveGain - sendDriveGain) * sendGainAlpha;
                 const double safeDriveGain = sendDriveGain;
                 const double fbL = static_cast<double>(feedback.getNextValue());
-                const double fbR = fbL + static_cast<double>(feedbackOffset.getNextValue());
-                // The true feedback gain, unwarped: Feedback means what it
-                // says, above 100 % as below. The loop is bounded physically
-                // by the static softClip on the feedback product below
+                // The right-channel offset is a +-100 % addition, so cap
+                // the sum at unity: the right channel must never exceed
+                // 100 % feedback either (no 200 % on the right).
+                const double fbR = std::min(1.0, fbL + static_cast<double>(feedbackOffset.getNextValue()));
+                // The feedback gain is used as given, divided by the
+                // drive gain only. The loop is bounded physically by the
+                // static softClip on the feedback product below
                 // (docs/DSP_RULES.md rule 2), not by any parameter cap.
                 const double sendL = fbL / safeDriveGain;
                 const double sendR = fbR / safeDriveGain;
