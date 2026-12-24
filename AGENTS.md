@@ -23,6 +23,7 @@ stop and ask first.
 ## Mandatory JUCE references and verification
 - Before writing audio code, read `docs/juce-dsp-catalog.md` and `docs/realtime-safety-rules.md`; also read `docs/synth-and-osc-blueprint.md` for synths.
 - EchoEcho DSP work: read `docs/DSP_RULES.md` (and the EchoEcho-specific `plugins/EchoEcho/DSP_RULES.md`) before touching `plugins/EchoEcho/source/EchoEchoDSP.h` — these rules are non-negotiable (no AGC/parameter caps, mandatory DC blocking, bounded filter states, slew-limited divisors, interpolator margins).
+- EchoEcho parameter work: `docs/echoecho-parameters.md` is the parameter record (range / default / skew / DSP logic / source). Never invent a parameter value — trace it to the The Echo manual, the code, or `docs/DSP_RULES.md`.
 - Before building or modifying any plugin UI, meter, visualizer, keyboard, or file browser, read `docs/juce-ui-catalog.md`.
 - Use JUCE DSP primitives rather than implementing manual biquads, naive un-bandlimited oscillators, raw delay buffers, or custom compressors from scratch, unless the user explicitly requests a specific algorithm unavailable in `juce::dsp`. Audit native APIs for real-time safety: JUCE Synthesiser uses locks.
 - Use native JUCE UI components (`MidiKeyboardComponent`, `AudioVisualiserComponent`, `AudioThumbnail`, `TabbedComponent`, `Slider`, `FileChooser`, etc.) styled with `HardwareLookAndFeel` rather than hand-coding custom keyboards, waveform renderers, or modal dialogs from scratch—while preserving existing custom `<PluginName>Editor` layouts when modernizing existing plugins.
