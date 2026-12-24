@@ -116,3 +116,18 @@ Consequences, all mandatory to respect:
   `tools/headless-test/plugins/EchoEcho/tests.cpp` verifies every
   row of this table: endpoints, skew centres, defaults, the `100 %`
   feedback clamp, and bounded output at min / default / max.
+
+## 8. Never Change Existing Sound & Golden-Reference Regression
+
+- Do not change the sound of an existing plugin unless that is the point of
+  the issue. Bugfix PRs must be null/difference-clean against a
+  golden-reference render (fixed input, fixed parameters, stored reference
+  output compared within tolerance). If a sound change is the point, say so
+  in the PR and ship before/after renders.
+- Golden-reference files live in `tools/headless-test/plugins/<Name>/`
+  (small fixtures, in the repo). A golden mismatch is a DSP bug until
+  proven otherwise — never regenerate the golden to make CI green without
+  a design note. This extends rule 6 (test integrity) to stored renders.
+- Saved-state compatibility: parameter IDs and the XML root tag stay stable
+  (`AGENTS.md` §4). A state-format change needs a version bump, a migration
+  path for the old form, and a test that loads the old form.

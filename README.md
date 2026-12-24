@@ -5,6 +5,8 @@ The goal is to develop VST3 plugins that can be used in FL Studio and other Wind
 
 Target **Windows only**
 
+Agent and DSP rules live in `AGENTS.md` and `docs/` (index: `docs/README.md`).
+
 Plugins in this workspace share a default hardware-style UI base set (`shared/` -> `PluginUI` with `BasePluginEditor`, `HardwareLookAndFeel`, fluted rotary knobs, brushed charcoal panel texture, and embedded `Satoshi` typography) so every plugin ships with a consistent, real-time-safe rotary interface automatically.
 
 ## Workflow (Adding a Plugin)
