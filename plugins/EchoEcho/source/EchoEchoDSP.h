@@ -969,13 +969,20 @@ private:
             }
     }
 
+    // Input gain into the tanh shaper, unity at d == 0. The four modes
+    // mirror The Echo's Color section (LIM / OVDR / DIST / TUBE); its
+    // manual publishes no numeric gains, so the maxima follow the
+    // saturation practice they model: overdrive stays transparent
+    // (max +12 dB), distortion goes harder (max +18 dB), tube stays in
+    // the even-harmonic zone (max +12 dB, asymmetry from the 0.5
+    // negative ceiling in driveShape()).
     static double tanhGain(double d, int type) noexcept
     {
         switch (type)
         {
-            case static_cast<int>(DriveType::Overdrive):  return 1.5 + 6.5 * d;
-            case static_cast<int>(DriveType::Distortion): return 3.0 + 12.0 * d;
-            default:                                      return 1.5 + 5.0 * d;
+            case static_cast<int>(DriveType::Overdrive):  return 1.0 + 3.0 * d; // max 4x (+12 dB)
+            case static_cast<int>(DriveType::Distortion): return 1.0 + 7.0 * d; // max 8x (+18 dB)
+            default:                                      return 1.0 + 3.0 * d; // Tube: max 4x (+12 dB)
         }
     }
 
@@ -996,10 +1003,13 @@ private:
             return (1.0 - d) * x + d * shaper.process(tanhGain(d, type) * x, negativeCeiling);
         }
 
-        const double knee = 1.4 - 1.25 * d;
+        // Unity-gain soft limiter: transparent below the knee, asymptote
+        // at 0 dBFS. The knee moves from -2.5 dBFS (d == 0) down to
+        // -12 dBFS (d == 1), so full Drive only catches loud peaks.
+        const double knee = 0.75 - 0.5 * d;
         const double a = std::abs(x);
         if (a <= knee) return x;
-        const double ceiling = 1.5;
+        const double ceiling = 1.0;
         const double shaped = knee + (ceiling - knee)
             * std::tanh((a - knee) / (ceiling - knee));
         return x < 0.0 ? -shaped : shaped;
