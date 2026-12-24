@@ -154,7 +154,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                               timeAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"offset_time", 1}, "Offset Time", offsetRange, 0.0f,
                                               offsetAttributes));
-    layout.add (std::make_unique<BoolParam> (juce::ParameterID {"keep_pitch", 1}, "Keep Pitch", true));
+    layout.add (std::make_unique<BoolParam> (juce::ParameterID {"keep_pitch", 1}, "Keep Pitch", false));
     layout.add (std::move (syncParam));
     layout.add (std::make_unique<BoolParam> (juce::ParameterID {"ping_pong", 1}, "Ping-Pong", false));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"pan", 1}, "Pan", bipolarRange, 0.0f,
@@ -184,7 +184,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
                                               rateAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"lfo_amount", 1}, "LFO Amount", percentRange, 0.0f,
                                               percentAttributes));
-    layout.add (std::make_unique<FloatParam> (juce::ParameterID {"dry_wet", 1}, "Dry/Wet", percentRange, 50.0f,
+    layout.add (std::make_unique<FloatParam> (juce::ParameterID {"dry_wet", 1}, "Dry/Wet", percentRange, 100.0f,
                                               percentAttributes));
     layout.add (std::make_unique<FloatParam> (juce::ParameterID {"ducking", 1}, "Ducking", percentRange, 0.0f,
                                               percentAttributes));

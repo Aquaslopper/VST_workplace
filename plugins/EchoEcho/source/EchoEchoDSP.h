@@ -67,7 +67,7 @@ struct Params
     float roll = 0.0f;                
     double timeMs = 250.0;           
     double offsetMs = 0.0;            
-    bool keepPitch = true;            
+    bool keepPitch = false;           // opt-in, as in The Echo
     bool pingPong = false;            
     float pan = 0.0f;                
     float feedback = 0.5f;            
@@ -83,7 +83,7 @@ struct Params
     float wobble = 0.0f;             
     float lfoRateHz = 1.0f;          
     float lfoAmount = 0.0f;          
-    float dryWet = 0.5f;             
+    float dryWet = 1.0f;             // 100 % wet, as in The Echo
     float ducking = 0.0f;            
 };
 
@@ -302,17 +302,20 @@ private:
             const Sample xR = finiteOr(inR[n], Sample(0));
 
             // ---- delay-time modulation ----
+            const double timeNow = timeMs.getNextValue();
+            advanceHeads(p.keepPitch, { delaySamples(timeNow), delaySamples(timeNow + offsetMs.getNextValue()) });
+
             const double levelNow = std::min(4.0, static_cast<double>(std::max(std::abs(xL), std::abs(xR))));
             const double wobbleNow = guardedStep(
                 wobbleFilter, 1, guardedStep(wobbleFilter, 0, noise.nextDouble() * 2.0 - 1.0));
             const double sharedMod = sampleRate * 0.010 * env.getNextValue() * guardedStep(envelope, 0, levelNow)
                                    + wobbleScale * wobble.getNextValue() * wobbleNow;
-            const double lfoDepth = sampleRate * 0.004 * lfoAmount.getNextValue();
-            const double modL = sharedMod + lfoDepth * lfo[0].processSample(0.0);
-            const double modR = sharedMod + lfoDepth * lfo[1].processSample(0.0);
-
-            const double timeNow = timeMs.getNextValue();
-            advanceHeads(p.keepPitch, { delaySamples(timeNow), delaySamples(timeNow + offsetMs.getNextValue()) });
+            // LFO depth is relative to the delay time (+-2 % at full
+            // Amount), as in The Echo: an absolute depth in samples is
+            // 19 % of a 1 ms delay but inaudible on a 1 s delay.
+            const double lfoAmountNow = lfoAmount.getNextValue();
+            const double modL = sharedMod + 0.02 * heads[0] * lfoAmountNow * lfo[0].processSample(0.0);
+            const double modR = sharedMod + 0.02 * heads[1] * lfoAmountNow * lfo[1].processSample(0.0);
 
             // ---- delay read and diffusion ----
             Sample echoL = readDelay(0, modL);
@@ -342,7 +345,6 @@ private:
             const Sample gateNow = gate.getNextValue();
             const Sample rollMixNow = static_cast<Sample>(guardedStep(rollMix, 0, rollMixTarget(p, late)));
             const Sample cross = crossNow[0];
-            const Sample panNow = pan.getNextValue();
             const Sample bounceNow = bounce.getNextValue();
             const Sample monoIn = (xL + xR) * Sample(0.5);
             const Sample injL = xL + cross * (monoIn * (Sample(1) - bounceNow) * Sample(0.5) - xL);
@@ -358,12 +360,12 @@ private:
 
             const Sample wetL = (Sample(1) - rollMixNow) * xL + rollMixNow * colorL;
             const Sample wetR = (Sample(1) - rollMixNow) * xR + rollMixNow * colorR;
-            const Sample balanceL = Sample(1) - (Sample(1) - cross) * std::max(panNow, Sample(0));
-            const Sample balanceR = Sample(1) + (Sample(1) - cross) * std::min(panNow, Sample(0));
-
+            // No output pan here: Pan only controls the ping-pong bounce
+            // (see the injection above), as in The Echo. Panning the wet
+            // output in normal mode made Pan do two different things.
             const Sample dw = dryWet.getNextValue();
-            outL[n] = xL * (Sample(1) - dw) + wetL * balanceL * duckNow * dw;
-            outR[n] = xR * (Sample(1) - dw) + wetR * balanceR * duckNow * dw;
+            outL[n] = xL * (Sample(1) - dw) + wetL * duckNow * dw;
+            outR[n] = xR * (Sample(1) - dw) + wetR * duckNow * dw;
         }
 
         if (tail.getCurrentValue() <= Sample(0))
@@ -656,7 +658,7 @@ private:
         p.wobble = bounded(p.wobble, 0.0f, 1.0f, 0.0f);
         p.lfoRateHz = bounded(p.lfoRateHz, 0.02f, 20.0f, 1.0f);
         p.lfoAmount = bounded(p.lfoAmount, 0.0f, 1.0f, 0.0f);
-        p.dryWet = bounded(p.dryWet, 0.0f, 1.0f, 0.5f);
+        p.dryWet = bounded(p.dryWet, 0.0f, 1.0f, 1.0f);
         p.ducking = bounded(p.ducking, 0.0f, 1.0f, 0.0f);
         return p;
     }
@@ -687,10 +689,11 @@ private:
         set(feedback, static_cast<Sample>(rollMode ? std::max(p.feedback, p.roll) : p.feedback));
         set(feedbackOffset, static_cast<Sample>(p.feedbackOffsetR));
         set(pan, static_cast<Sample>(p.pan));
-        // Ping-Pong start side: -1 is hard left, +1 hard right. C starts left at half width, because a
-        // start in the middle would give both sides the same echo.
-        const float width = 0.5f + 0.5f * std::abs(p.pan);
-        set(bounce, static_cast<Sample>(p.pan > 0.0f ? width : -width));
+        // Ping-Pong start side: linear pan law. Pan 0 splits the input
+        // equally (no width, as in The Echo), +-1 puts the first repeat
+        // hard on one side. A forced minimum width made Pan 0 a 75/25
+        // left-biased split instead of an equal one.
+        set(bounce, static_cast<Sample>(p.pan));
         set(pingPong, p.pingPong ? Sample(1) : Sample(0));
         set(drive, static_cast<Sample>(p.drive));
         set(dryWet, static_cast<Sample>(p.dryWet));

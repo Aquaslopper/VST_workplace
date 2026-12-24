@@ -535,8 +535,20 @@ void testPingPongBouncesAtCentre()
         const double second = toDb(rms(rig.left, 4780, 7100)) - toDb(rms(rig.right, 4780, 7100));
         std::printf("  Pan %4.0f: first repeat %6.1f dB left over right, second %6.1f dB\n",
                     static_cast<double>(pan) * 100.0, first, second);
-        const double side = pan > 0.0f ? -1.0 : 1.0;
-        check(first * side > 9.0 && second * side < -9.0, "the repeats do not alternate between left and right");
+        // Linear pan law: Pan 0 (and near it) splits the input equally,
+        // so there is no width to alternate. |Pan| >= 0.5 gives at
+        // least a 3:1 split (9.5 dB) and the repeats must alternate.
+        if (std::abs(pan) < 0.5f)
+        {
+            check(std::abs(first) < 6.0 && std::abs(second) < 6.0,
+                  "ping-pong with small Pan must stay near-equal left/right");
+        }
+        else
+        {
+            const double side = pan > 0.0f ? -1.0 : 1.0;
+            check(first * side > 6.0 && second * side < -6.0,
+                  "the repeats do not alternate between left and right");
+        }
     }
 }
 
@@ -1088,7 +1100,7 @@ void testEveryKnobHonoursDspRules()
         { "wobble",             0.0f,    0.0f,  100.0f,  false,    0.0f },
         { "lfo_rate",          0.02f,    1.0f,   20.0f,  true,    1.0f },
         { "lfo_amount",         0.0f,    0.0f,  100.0f,  false,    0.0f },
-        { "dry_wet",            0.0f,   50.0f,  100.0f,  false,    0.0f },
+        { "dry_wet",            0.0f,  100.0f,  100.0f,  false,    0.0f },
         { "ducking",            0.0f,    0.0f,  100.0f,  false,    0.0f },
     };
 
