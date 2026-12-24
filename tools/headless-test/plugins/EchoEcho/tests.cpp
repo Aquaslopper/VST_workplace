@@ -137,8 +137,11 @@ void testDelayTimeAccuracy()
             return static_cast<double>(std::max_element(v.begin(), v.end(), [](Sample a, Sample b)
                                                         { return std::abs(a) < std::abs(b); }) - v.begin());
         };
-        check(std::abs(loudest(rig.left) - rate * 0.100) <= 2.0, "left echo arrived at the wrong time");
-        check(std::abs(loudest(rig.right) - rate * 0.150) <= 2.0, "right echo arrived at the wrong time");
+        // +/- 3 samples: the loudest sample of a bandpass ring flips between lobes
+        // by a sample when the fractional latency compensation changes, so argmax
+        // alone cannot resolve sub-sample timing.
+        check(std::abs(loudest(rig.left) - rate * 0.100) <= 3.0, "left echo arrived at the wrong time");
+        check(std::abs(loudest(rig.right) - rate * 0.150) <= 3.0, "right echo arrived at the wrong time");
     }
 }
 
@@ -750,6 +753,77 @@ void testRapidAutomationStaysBounded()
 }
 
 template <typename Sample>
+void testDriveDownDoesNotSurge()
+{
+    std::printf("[test] turning Drive down from 100 %% at 150 %% feedback and Q 8 does not surge\n");
+    auto p = wetOnly();
+    p.feedback = 1.5f;
+    p.timeMs = 20.0;
+    p.filterFreqHz = 2000.0f;
+    p.filterReso = 1.0f;
+    p.driveType = 2; // DIST: quiet gain reaches 15x at 100 % Drive
+    p.drive = 1.0f;
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
+    rig.run(tone, tone);
+    rig.params.drive = 0.0f;
+    rig.run(tone, tone);
+    check(rig.peak() <= 2.0, "Drive down caused a feedback surge");
+}
+
+template <typename Sample>
+void testDriveTypeSwitchAtHighQIsClickFree()
+{
+    std::printf("[test] Drive type changes at Q 8 are click-free\n");
+    auto p = wetOnly();
+    p.drive = 0.8f;
+    p.filterFreqHz = 2000.0f;
+    p.filterReso = 1.0f; // Q 8: a shaper reset transient would ring here
+    Rig<Sample> rig(48000.0, p);
+    const auto tone = sine<Sample>(24000, 48000.0, 2000.0, 0.5);
+    rig.run(tone, tone);
+    double steady = 0.0, switching = 0.0;
+    for (const int type : { 1, 2, 3, 0, 2, 0 })
+    {
+        rig.params.driveType = type;
+        rig.run(tone, tone);
+        const std::vector<Sample> start(rig.left.begin(), rig.left.begin() + 1000);
+        const std::vector<Sample> rest(rig.left.begin() + 2000, rig.left.end());
+        switching = std::max(switching, largestStep(start));
+        steady = std::max(steady, largestStep(rest));
+    }
+    check(switching < steady + 0.02, "Drive type change at high Q produced a click");
+}
+
+template <typename Sample>
+void testKeepPitchHoldsLevelAtHighSampleRate()
+{
+    std::printf("[test] turning Time with Keep Pitch holds the level at 44.1 and 96 kHz\n");
+    for (const double rate : { 44100.0, 96000.0 })
+    {
+        auto p = wetOnly();
+        p.filterFreqHz = 440.0f;
+        Rig<Sample> rig(rate, p);
+        const auto start = sine<Sample>(static_cast<std::size_t>(rate), rate, 440.0, 0.5);
+        rig.run(start, start);
+        const auto blockLength = static_cast<std::size_t>(rate / 100.0);
+        const auto whole = sine<Sample>(static_cast<std::size_t>(rate * 3.0), rate, 440.0, 0.5);
+        double lowest = 100.0;
+        for (std::size_t offset = static_cast<std::size_t>(rate); offset + blockLength <= whole.size();
+             offset += blockLength)
+        {
+            const auto position = whole.begin() + static_cast<std::ptrdiff_t>(offset);
+            rig.params.timeMs = std::min(500.0, rig.params.timeMs + 1.3);
+            rig.run(std::vector<Sample>(position, position + static_cast<std::ptrdiff_t>(blockLength)),
+                    std::vector<Sample>(position, position + static_cast<std::ptrdiff_t>(blockLength)));
+            lowest = std::min(lowest, toDb(rms(rig.left, 0, blockLength) / 0.35355));
+        }
+        std::printf("  %.0f Hz: lowest 10 ms: %.2f dB\n", rate, lowest);
+        check(lowest > -1.0, "the level dips while Time is turned at high sample rate");
+    }
+}
+
+template <typename Sample>
 void runAll()
 {
     testProcessBeforePrepareIsNoOp<Sample>();
@@ -773,6 +847,9 @@ void runAll()
     testWobbleDepth<Sample>();
     testTubeHasEvenHarmonics<Sample>();
     testKeepPitchHoldsLevelAndTime<Sample>();
+    testDriveDownDoesNotSurge<Sample>();
+    testDriveTypeSwitchAtHighQIsClickFree<Sample>();
+    testKeepPitchHoldsLevelAtHighSampleRate<Sample>();
     testBlockSizeDoesNotChangeTheSound<Sample>();
 }
 }

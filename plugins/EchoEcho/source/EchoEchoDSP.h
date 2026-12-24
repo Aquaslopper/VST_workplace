@@ -141,8 +141,12 @@ public:
         loopLowpass.prepare({ sampleRate, blockSize, 4 });
         loopLowpass.setCutoffFrequency(lowRate ? sampleRate * 0.45 : sampleRate * 0.40);
         // The steep stage and the lowpass delay 1 kHz by about 0.2 and 12 kHz by about 2 samples more than
-        // getLatencyInSamples() reports. One whole sample covers that without an interpolated read.
-        colorLatency = oversampler.getLatencyInSamples() + (lowRate ? 1.0 : 0.0);
+        // getLatencyInSamples() reports. One whole sample covers that at low rates; the loopLowpass
+        // still adds roughly half a sample of group delay at 96/192 kHz, so keep a 0.5-sample
+        // allowance there too, otherwise short delays read up to a sample early.
+        colorLatency = oversampler.getLatencyInSamples() + (lowRate ? 1.0 : 0.5);
+        // One-pole coefficient for the feedback-send drive gain (50 ms tau).
+        sendGainAlpha = 1.0 - std::exp(-1.0 / (0.05 * sampleRate));
         colorFilter.prepare(sampleRate * static_cast<double>(oversampler.getOversamplingFactor()));
         envelope.prepare(mono);
         duckEnvelope.prepare(mono);
@@ -195,6 +199,9 @@ public:
     {
         const Params p = sanitizeParams(params);
 
+        // quietGain() is >= 1, so 1.0 is a safe floor: the first processColor()
+        // snaps sendDriveGain up to the current driveGain instantly.
+        sendDriveGain = 1.0;
         clearHistory();
         tail.setCurrentAndTargetValue(Sample(1));
         driveType = previousType = p.driveType;
@@ -441,12 +448,19 @@ private:
             const double firstNew = target[i] - static_cast<double>(range * matchStep);
             const double ahead = std::min({ static_cast<double>(length * matchStep), spliceFrom[i] - newest, firstNew - newest });
             const auto channel = static_cast<int>(i);
+            // Probe the same samples readDelay() will output: it reads at
+            // head + offset with offset already reduced by colorLatency.
+            // Searching without that shift aligns the wrong phase at high
+            // oversampling latency. readHistory() clamps the shifted
+            // positions safely into [2, maxDelay].
             for (int k = 0; k < length; ++k)
                 matchOld[i][static_cast<std::size_t>(k)] = static_cast<float>(
-                    readHistory(channel, spliceFrom[i] - ahead + static_cast<double>(k * matchStep)));
+                    readHistory(channel, spliceFrom[i] - colorLatency - ahead
+                                     + static_cast<double>(k * matchStep)));
             for (int k = 0; k < length + 2 * range; ++k)
                 matchNew[i][static_cast<std::size_t>(k)] = static_cast<float>(
-                    readHistory(channel, firstNew - ahead + static_cast<double>(k * matchStep)));
+                    readHistory(channel, firstNew - colorLatency - ahead
+                                     + static_cast<double>(k * matchStep)));
         }
 
         const auto similarityAt = [this, length, range](int offset)
@@ -501,8 +515,27 @@ private:
     // The curve is steepest at zero, where its gain is 1.
     struct TanhShaper
     {
+        // Seeds the antiderivative state from the actual signal, so the first
+        // sample after a reset returns the steady-state curve value instead of
+        // integrating from zero, which made (nextArea - 0) / step ring through
+        // the resonant bandpass on a Drive type switch.
+        void resetTo(double x, double negativeCeiling) noexcept
+        {
+            const double ceiling = x < 0.0 && negativeCeiling > 0.0 ? negativeCeiling : 1.0;
+            lastX = x;
+            lastArea = area(x, negativeCeiling);
+            lastHalf = ceiling * std::tanh(x / ceiling);
+            initialized = true;
+        }
+
         double process(double x, double negativeCeiling) noexcept
         {
+            if (! initialized)
+            {
+                resetTo(x, negativeCeiling);
+                return lastHalf;
+            }
+
             const double before = lastHalf;
             const double first = average(0.5 * (lastX + x), negativeCeiling);
             lastHalf = average(x, negativeCeiling);
@@ -533,6 +566,7 @@ private:
         }
 
         double lastX = 0.0, lastArea = 0.0, lastHalf = 0.0;
+        bool initialized = false;
     };
 
     // State-variable bandpass with the same TPT structure as juce::dsp::StateVariableTPTFilter, which
@@ -807,9 +841,18 @@ private:
                 // The feedback send is divided by the gain Drive gives to quiet signals. Drive therefore
                 // does not raise the gain of the echo loop.
                 const double driveGain = quietGain(d, previousType) + fade * (quietGain(d, driveType) - quietGain(d, previousType));
+                // Follow driveGain instantly upward (the send drops, which is safe), but lag it
+                // downward: turning Drive down must not raise the send up to 15x while loud
+                // saturated audio is still circulating, which is what the raw divisor did.
+                // Steady state is unchanged, so Drive still does not alter the feedback decay.
+                if (driveGain >= sendDriveGain)
+                    sendDriveGain = driveGain;
+                else
+                    sendDriveGain += (driveGain - sendDriveGain) * sendGainAlpha;
+                const double safeDriveGain = sendDriveGain;
                 const double fb = static_cast<double>(feedback.getNextValue());
-                const double sendL = fb / driveGain;
-                const double sendR = (fb + static_cast<double>(feedbackOffset.getNextValue())) / driveGain;
+                const double sendL = fb / safeDriveGain;
+                const double sendR = (fb + static_cast<double>(feedbackOffset.getNextValue())) / safeDriveGain;
 
                 for (std::size_t i = n * factor; i < (n + 1) * factor; ++i)
                 {
@@ -953,6 +996,7 @@ private:
     juce::dsp::Oversampling<double> oversampler { 4 };
     juce::dsp::LinkwitzRileyFilter<double> loopLowpass;
     double colorLatency = 0.0, wobbleScale = 0.0;
+    double sendDriveGain = 1.0, sendGainAlpha = 0.0; // slew-limited driveGain for the feedback send
     std::array<TanhShaper, 2> shapers, previousShapers;
     ResonantBandpass colorFilter;
 
