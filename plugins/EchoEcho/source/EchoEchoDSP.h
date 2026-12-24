@@ -816,6 +816,8 @@ private:
             // Holds the level for signals of the measured similarity: a plain crossfade would dip.
             // The similarity compensation exceeds unity (up to 1.414x, +3 dB) for uncorrelated
             // signals, so clamp it: splicing must never inject energy into the feedback loop.
+            // With in + out == 1 and gain <= 1, the weights satisfy
+            // (gain * out) + (gain * in) == gain <= 1.0 at all times.
             const double in = splice.getCurrentValue();
             const double out = 1.0 - in;
             const double gain = std::min(1.0, 1.0 / std::sqrt(in * in + out * out
@@ -908,21 +910,12 @@ private:
                 const double safeDriveGain = sendDriveGain;
                 const double fbL = static_cast<double>(feedback.getNextValue());
                 const double fbR = fbL + static_cast<double>(feedbackOffset.getNextValue());
-                // Feedback up to 100 % stays completely linear. Above that,
-                // only the excess over 1.0 is soft-limited: softClip's knee
-                // sits at 0.75 * ceiling, so a ceiling of 0.2 puts the knee
-                // at 0.15 and the effective feedback asymptotes smoothly at
-                // 1.2 instead of doubling every 1 ms round trip. At 1.2 the
-                // loop grows at most +1.6 dB per round trip, so a 1 ms
-                // self-oscillation blooms over tens of milliseconds rather
-                // than exploding in a few. Stability still comes from the
-                // bounded filter state, the oversampled soft-clip below,
-                // and the DC blocker in the safety pass.
-                const auto limitExcess = [](double fb) noexcept {
-                    return std::min(fb, 1.0) + softClip(std::max(0.0, fb - 1.0), 0.2);
-                };
-                const double sendL = limitExcess(fbL) / safeDriveGain;
-                const double sendR = limitExcess(fbR) / safeDriveGain;
+                // The true feedback gain, unwarped: Feedback means what it
+                // says, above 100 % as below. The loop is bounded physically
+                // by the static softClip on the feedback product below
+                // (docs/DSP_RULES.md rule 2), not by any parameter cap.
+                const double sendL = fbL / safeDriveGain;
+                const double sendR = fbR / safeDriveGain;
 
                 for (std::size_t i = n * factor; i < (n + 1) * factor; ++i)
                 {
@@ -938,13 +931,13 @@ private:
                     }
                     const double fromL = x[0][i] * sendL;
                     const double fromR = x[1][i] * sendR;
-                    // The feedback channels saturate at 0.6, not 1.0: a loop
-                    // saturated to +/-1 makes the bandpass output a
-                    // fundamental peaking at 4/pi * 1.0 = 1.27, so a 0.6
-                    // ceiling keeps even a fully self-oscillating 1 ms loop
-                    // below 0 dBFS with no output limiter or AGC.
-                    x[2][i] = softClip(fromL + cross * (fromR - fromL), 0.6);
-                    x[3][i] = softClip(fromR + cross * (fromL - fromR), 0.6);
+                    // Soft-clip the feedback product (delayed * feedback)
+                    // at 0.35 (~-9 dBFS) right before the write back into
+                    // the delay buffer: the loop's self-oscillation is
+                    // bounded physically, with no parameter cap, AGC, or
+                    // output limiter.
+                    x[2][i] = softClip(fromL + cross * (fromR - fromL), 0.35);
+                    x[3][i] = softClip(fromR + cross * (fromL - fromR), 0.35);
                 }
             }
 
