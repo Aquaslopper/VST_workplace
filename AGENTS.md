@@ -22,6 +22,7 @@ stop and ask first.
 
 ## Mandatory JUCE references and verification
 - Before writing audio code, read `docs/juce-dsp-catalog.md` and `docs/realtime-safety-rules.md`; also read `docs/synth-and-osc-blueprint.md` for synths.
+- Before any PR, read `docs/agent-workflow.md` (scope, style, warnings, sound/state compatibility, design gate) and `docs/architecture-layers.md` (include layers, JUCE-free DSP headers, ODR prevention). DSP PRs also follow the reviewer checklist in `docs/agent-roles.md`. Full index: `docs/README.md`; rule provenance: `docs/external-references.md`.
 - EchoEcho DSP work: read `docs/DSP_RULES.md` (and the EchoEcho-specific `plugins/EchoEcho/DSP_RULES.md`) before touching `plugins/EchoEcho/source/EchoEchoDSP.h` — these rules are non-negotiable (no AGC/parameter caps, mandatory DC blocking, bounded filter states, slew-limited divisors, interpolator margins).
 - Parameter work: `docs/parameter-rules.md` is the general parameter standard (range / default / skew / mapping per parameter type). Never invent a parameter value — trace it to the The Echo manual, the code, or `docs/DSP_RULES.md`. EchoEcho's instantiation is `docs/echoecho-parameters.md`.
 - Before building or modifying any plugin UI, meter, visualizer, keyboard, or file browser, read `docs/juce-ui-catalog.md`.
@@ -82,5 +83,10 @@ stop and ask first.
 - **NaN / Inf & Blowup Sanitization**: Remember that `/fp:fast` is enabled in Release builds—never rely on `std::isnan()` or `std::isinf()` to catch blowups. Instead, sanitize state variables (biquad states, delay taps, envelopes) using bitwise checks or explicit magnitude clamping (e.g., resetting state to `0.0` if `!(val >= -100.0 && val <= 100.0)`).
 - **Mandatory Output Safety Guard**: Every non-transparent DSP plugin MUST include a final per-sample hard safety clamp at the very end of `processBlock()` at **`[-2.0, 2.0]` (`+6 dBFS`)** (NOT `±1.0` / `0 dBFS`) so a math bug can never blast the DAW master bus. **No hidden output limiters**: do NOT put an unrequested `tanh` / soft-clipper or arbitrary gain cut on the master output bus — `tanh` saturates at `±1.0` (`0 dBFS`), which silently brickwalls transients, steals headroom, and makes the `[-2.0, 2.0]` safety clamp unreachable. Only use saturation inside feedback loops or where explicitly part of the plugin's sound/controls.
 - **Gain Staging & Initial States**: Ensure default parameter values never produce excessive gain jumps on plugin load, and zero-initialize all DSP history/delay buffers so uninitialized memory never outputs loud static bursts.
+
+## 8. Agent Workflow, Scope & Compatibility
+- One issue, one PR: no drive-by refactors, no threading/architecture overhauls in a fix PR, never push to `main` directly. Full rules in `docs/agent-workflow.md`.
+- Never change an existing plugin's sound or saved state unless the issue says so; bugfix PRs must be golden-reference clean (`docs/DSP_RULES.md` §8). New DSP needs a short design note before any `.cpp` (`docs/agent-workflow.md` §5).
+- Respect the include layers and ODR rule (`docs/architecture-layers.md`); new DSP engines SHOULD be JUCE-free headers. DSP PRs follow the reviewer checklist in `docs/agent-roles.md`.
 
 
