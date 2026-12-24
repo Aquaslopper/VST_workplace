@@ -2,8 +2,8 @@
 
 Mandatory DSP reference for this repository. If a fix needs to break one of
 these rules, stop and ask first. These rules describe the canonical feedback
-delay architecture; plugin-specific details (e.g. `plugins/EchoEcho/DSP_RULES.md`)
-may add constraints but must not contradict them.
+delay architecture; plugin-specific details may add constraints but
+must not contradict them.
 
 ## 1. Canonical Feedback Loop Order (Per Sample)
 
@@ -96,8 +96,9 @@ Consequences, all mandatory to respect:
 - The right-channel offset (`feedback_offset_r`, `−100…+100 %`) is a
   *sum* with the left feedback. The DSP clamps that sum to
   `[0, 100 %]`, so the right channel can never exceed `100 %`
-  feedback, and never goes negative either: a feedback *amount* is
-  never below zero.
+  feedback, and never goes negative either. This clamp is a house
+  convention: the manual only says the knob adds/subtracts feedback
+  on the right channel and publishes no range or clamp.
 - Every `setSkewForCentre` call must have an interior centre and a
   documented reason. Audit table (EchoEcho, the only plugin using
   skews):
