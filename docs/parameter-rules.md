@@ -6,19 +6,11 @@ skewed and mapped, so that no plugin invents its own conventions —
 and, just as importantly, so that no value is presented as a
 standard when no source actually fixes it.
 
-> **Status:** this revision replaces the previous version of this
-> file in full. The previous numeric table is withdrawn. Its ranges,
-> defaults, skew centres and formulas were copied from a single
-> in-development plugin's parameter layout and re-labelled as
-> general "convention" / "practice" / "manual + code". None of those
-> numbers is a standard, and none of them is carried over below
-> unless a source in §1 independently supports it. Appendix A lists
-> each withdrawn claim and why it was wrong.
 
 ## 1. Sources and basis tags
 
 Every statement and value in this file carries a basis. If a value
-has no basis, it does not belong in a plugin either.
+has no basis, it needs to be researched online.
 
 | Tag | Meaning |
 |---|---|
@@ -409,36 +401,5 @@ inherit PassThrough's −24…+24 dB range as a standard.
 - A parameter that does nothing (smoother never advanced, value
   read but unused) is a failed test, not a silent knob (§2.2).
 
-## Appendix A — Correction log (previous version → this revision)
-
-| Previous claim | Verdict | Correction |
-|---|---|---|
-| Time 1–1000 ms / default 250 / centre 100 is the standard; same-number rows for frequency (100–12000 Hz / 1000 Hz), LFO rate (0.02–20 Hz / 1 Hz), feedback (50 %), spread (50 %) | One plugin's layout presented as general law; no source | All such values → [DESIGN] per-plugin record (§4, §7). The file's own provenance ("Manual + code") pointed at that one plugin. |
-| Skew gives a "logarithmic taper (equal knob steps = equal time ratios)"; frequency centre is "the geometric centre" | False. JUCE skew is a power law (§3.1); ratios are unequal (worked example), and 1000 Hz was not even the geometric centre (≈1095 Hz) of its range | §3.1–3.2: power law stated exactly; true log taper needs custom remap functions; symmetric skew documented (previously missing). |
-| "Centring a percent skew on its default is a no-op numerically" | False unless the default is the midpoint. Feedback centre 50 on 0–100 *is* the midpoint (skew = 1) — the one case where it is a no-op, presented as if general | §3.1, §5: centre = value at knob centre; midpoint centre ⇒ linear. |
-| Skew centre "JUCE asserts otherwise" (as if enforced) | Half-true: `jassert` is debug-only; Release computes garbage | §3.2: interior is a design/test rule, not a runtime guard. |
-| Resonance: `Q = 0.7071·(8/0.7071)^norm` as the standard mapping | Max Q = 8 and the exponential law appear in no source; JUCE fixes only Q = 1/√2 as the standard/Butterworth point for its SVF | §4 Q/resonance rows: 0.71 kept [DEF/JUCE/REPO §6]; %→Q mapping → [DESIGN]. Matching correction in `docs/juce-dsp-catalog.md`. |
-| Drive maxima "+12 dB overdrive / +18 dB distortion / +12 dB asymmetric tube" | Invented precision, no source | §4: mapping and maximum are [DESIGN]; only "0 % exactly linear *if* clean-at-0 is the design" is sourced [bkohagen]. |
-| Sync divisions "1/128…½, 11 divisions", default 1/4, "offset index 0 = no offset" | One plugin's choice list + offset convention as universal | §4: formula kept [DEF]; list, default and offset semantics → [DESIGN]; bpm≤0 fallback required. |
-| LFO amount "±2 % of delay time at 100 %" | One plugin's wobble depth as universal | §4: depth unit = destination unit; max depth → [DESIGN]. |
-| "Modulation depth is relative, never an absolute sample count" | Wrong as stated (cents/Hz depths are absolute; sample counts are the banned form for a different reason) | §2.1 physical-units rule; §4 destination-unit rule. |
-| "No over-unity ranges on feedback-like controls" / feedback stops at 100 % universally | Over-generalised from the repo's feedback-*delay* rule | §2.4 + §6: universal requirement is a bounded loop; the unity cap binds only this repo's feedback delays [REPO]. |
-| Engine `sanitize()` bounds "may be wider, never narrower"; helper `percentToUnit` | Names from one plugin's code, presented as general architecture/APIs (neither exists in JUCE or shared code) | §2.1/§2.4: one-definition rule + documented-clamp rule, no borrowed symbol names. |
-| Dry/wet defaults "100 % send / 50 % insert"; pan "linear law" | Contradicted `AGENTS.md` §6 (insert Mix 100 %) and JUCE (multiple pan laws) | §4: repo §6 default kept; pan law → JUCE `Panner` rule choice [JUCE], recorded. |
-| Pan range "−100…+100" with law stated in "±1" | Unit confusion inside one row | §4: internal −1…1 [JUCE] vs display L/C/R [REPO §6] separated. |
-| Bools default off / choices default index 0 as rules | Conventions at best; JUCE examples are not standards | §4: safe-on-load + recorded DESIGN default; choice order frozen (§2.3). |
-| (missing) Int parameters, steps/intervals, symmetric skew, custom mappings, JUCE attributes, ParameterID versioning, smoothing of continuous vs discrete, threshold/ratio/knee/ceiling/makeup, filter type/slope, width anchors, pitch/detune/pulse-width/unison, oversampling/quality, bypass semantics, lookahead+latency, state-freeze for ranges/skews/defaults | Missing types and rules | Added: §2.2–2.5, §3.2–3.3, §4 rows, §7, §9. |
-| Instantiation: a per-plugin doc for the in-development plugin, as the model record | That plugin is unfinished and its code must not be used as a reference; the named doc did not even exist in the tree | §8: only the verified template-plugin record is listed; other plugins write their own §7 record. |
-
-## Appendix B — Sources checked for this revision
-
-| Source | What was taken into §1–§9 | What was **not** taken |
-|---|---|---|
-| JUCE pinned source 8.0.18-security (`juce_NormalisableRange.h`, RangedAudioParameter, AudioParameter*, `dsp::Panner`, SVF headers) | §3 mechanics, §4 pan/Q facts | Any range/default (JUCE fixes none) |
-| Surge `sst-basic-blocks/doc/AGENTS-SHARED.md` + Surge `AGENTS.md` | §2.3 state/sound freezing, version-bump+migration+old-form test | Surge's fixed-parameter-set-for-1.x policy (repo allows feature-PR parameters, `agent-workflow.md` §4) |
-| krate-audio root + `dsp/CLAUDE.md` | §2.1 physical units, exact neutrals by branch; §2.2 double smoother state | Its layer/SIMD/lint machinery (already handled in `architecture-layers.md`) |
-| `lesliecharlesmusic/plugin-workflow` | §2.2 smoothed-automatable rule (corrected to continuous-smooth + discrete-crossfade); §9 golden/neutral testing ethos | Its phase/skill ceremony for fixes (see `docs/external-references.md`) |
-| `bkohagen/Audio` `.claude/skills/audio-plugin/SKILL.md` | §2.2 crossfade/bit-exact bypass, §3.3 Choice-vs-Float, §4 lookahead/oversampling/bypass rows, ID-freeze | Its APVTS prohibition (this repo standardises on APVTS, `AGENTS.md` §§4–5; its root-cause warning is recorded in `realtime-safety-rules.md`) |
-| `orizonaudio/Sineless` PR #1 (`CLAUDE.md`) | §2.1 defined-once numbers, shared level helpers, engine-as-truth; "no value ≠ 0" distinction | NaN sentinel (rejected: `/fp:fast`, §2.1) |
 | `Tracktion/pluginval` `CLAUDE.md` | §2.4/§9 parameter-fuzz expectation (upstream has `ParameterFuzzTests`) | Any claim that rtcheck runs in this repo's Windows CI — upstream rtcheck is macOS-only; repo CI runs pluginval strictness 10 on Windows (`.github/workflows/build.yml`) |
 | CMajor `AGENTS.md`; HISE `CLAUDE.md`; Musicable PR #80; iPlug3 skills marketplace; dsp-engineer/skill collections (§2 of the task list) | — | Nothing. None contains numeric parameter standards; citing them for values would be invention. |
