@@ -36,8 +36,10 @@ convention is invented — do not do that.
 - The Engine's internal `sanitize()` bounds may be wider than the
   controls, never narrower. Physical bounds live in the DSP, not in
   parameter caps.
-- Modulation depth is relative to the modulated parameter (e.g. a
-  fraction of the delay time), never an absolute sample count.
+- Modulation depth is absolute in time: a depth in seconds converted
+  to samples with the current sample rate (e.g. LFO ±5 ms at 100 %).
+  It is never a fraction of the modulated delay time and never a
+  bare sample count (which would change meaning with sample rate).
 
 ## Parameter types
 
@@ -54,7 +56,7 @@ convention is invented — do not do that.
 | Drive / saturation | 0–100 % | 0 | — | Unity at 0; input gain into the shaper, maxima from saturation practice: overdrive +12 dB (4×), distortion +18 dB (8×), tube +12 dB (4×, asymmetric) | Practice |
 | Resonance | 0–100 % | 0 | — | Exponential Q: `0.7071 · (8 / 0.7071)^norm` | Convention |
 | LFO rate | 0.02–20 Hz | 1 Hz | 1 | Logarithmic taper | Convention |
-| LFO amount / modulation depth | 0–100 % | 0 | — | Fraction of the modulated parameter (e.g. ±2 % of the delay time at 100 %) | DSP_RULES (relative depth) |
+| LFO amount / modulation depth | 0–100 % | 0 | — | Absolute time depth (EchoEcho LFO: ±5 ms at 100 %), converted seconds → samples at the current sample rate | Code convention (manual publishes no depth) |
 | Dry / Wet | 0–100 % | 100 % wet (send-style) / 50 % (insert-style) — state which | — | Linear mix of dry and wet | Convention |
 | Pan | −100 … +100 | 0 | — | Linear law: centre = equal left/right, ±1 = hard side. Only where defined (e.g. ping-pong bounce) | Convention |
 | Gain (dB) | stated per device (e.g. −24 … +24 dB) | 0 dB | — | Linear in dB (never in linear gain) | Convention |

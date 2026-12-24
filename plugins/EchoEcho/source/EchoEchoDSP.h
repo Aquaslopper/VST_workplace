@@ -308,14 +308,20 @@ private:
             const double levelNow = std::min(4.0, static_cast<double>(std::max(std::abs(xL), std::abs(xR))));
             const double wobbleNow = guardedStep(
                 wobbleFilter, 1, guardedStep(wobbleFilter, 0, noise.nextDouble() * 2.0 - 1.0));
-            const double sharedMod = sampleRate * 0.010 * env.getNextValue() * guardedStep(envelope, 0, levelNow)
+            const double sharedMod = kEnvDepthSeconds * sampleRate * env.getNextValue() * guardedStep(envelope, 0, levelNow)
                                    + wobbleScale * wobble.getNextValue() * wobbleNow;
-            // LFO depth is relative to the delay time (+-2 % at full
-            // Amount), as in The Echo: an absolute depth in samples is
-            // 19 % of a 1 ms delay but inaudible on a 1 s delay.
-            const double lfoAmountNow = lfoAmount.getNextValue();
-            const double modL = sharedMod + 0.02 * heads[0] * lfoAmountNow * lfo[0].processSample(0.0);
-            const double modR = sharedMod + 0.02 * heads[1] * lfoAmountNow * lfo[1].processSample(0.0);
+            // LFO depth is absolute in time: +-kLfoDepthSeconds at 100 %
+            // Amount, independent of the delay time and (via the
+            // seconds -> samples conversion) of the sample rate. The
+            // manual only says Amount "sets the amount of LFO" and
+            // publishes no depth, so the maximum is a code convention,
+            // not a manual fact. readDelay() still bends the summed
+            // modulation near very short delays so the effective delay
+            // never crosses zero; that is physical headroom, it does
+            // not scale the knob.
+            const double lfoDepthSamples = kLfoDepthSeconds * sampleRate * lfoAmount.getNextValue();
+            const double modL = sharedMod + lfoDepthSamples * lfo[0].processSample(0.0);
+            const double modR = sharedMod + lfoDepthSamples * lfo[1].processSample(0.0);
 
             // ---- delay read and diffusion ----
             Sample echoL = readDelay(0, modL);
@@ -360,9 +366,11 @@ private:
 
             const Sample wetL = (Sample(1) - rollMixNow) * xL + rollMixNow * colorL;
             const Sample wetR = (Sample(1) - rollMixNow) * xR + rollMixNow * colorR;
-            // No output pan here: Pan only controls the ping-pong bounce
-            // (see the injection above), as in The Echo. Panning the wet
-            // output in normal mode made Pan do two different things.
+            // No output pan here: the manual describes Pan under
+            // Ping-Pong (width + initial side), so Pan only controls
+            // the ping-pong bounce (see the injection above). Panning
+            // the wet output in normal mode made Pan do two different
+            // things.
             const Sample dw = dryWet.getNextValue();
             outL[n] = xL * (Sample(1) - dw) + wetL * duckNow * dw;
             outR[n] = xR * (Sample(1) - dw) + wetR * duckNow * dw;
@@ -382,7 +390,13 @@ private:
 
     static constexpr int kChunk = 32;
     static constexpr double kWobbleHz = 2.5;
-    static constexpr double kWobbleSeconds = 0.0005;
+    static constexpr double kWobbleSeconds = 0.0005; // 0.5 ms RMS at 100 % Wobble
+    // Modulation depths are absolute in time (seconds), never a
+    // fraction of the delay time. Env: +-10 ms at Env +-100 % with a
+    // full-scale (1.0) envelope. LFO: +-5 ms at Amount 100 % (the depth
+    // the old +-2 %-of-delay law gave at the 250 ms default Time).
+    static constexpr double kEnvDepthSeconds = 0.010;
+    static constexpr double kLfoDepthSeconds = 0.005;
     static constexpr double kSpliceSeconds = 0.025;
     static constexpr int kCoarse = 4; // the splice search tries every 4th offset, then those next to the best
 
@@ -690,9 +704,9 @@ private:
         set(feedbackOffset, static_cast<Sample>(p.feedbackOffsetR));
         set(pan, static_cast<Sample>(p.pan));
         // Ping-Pong start side: linear pan law. Pan 0 splits the input
-        // equally (no width, as in The Echo), +-1 puts the first repeat
-        // hard on one side. A forced minimum width made Pan 0 a 75/25
-        // left-biased split instead of an equal one.
+        // equally, +-1 puts the first repeat hard on one side. A forced
+        // minimum width made Pan 0 a 75/25 left-biased split instead of
+        // an equal one.
         set(bounce, static_cast<Sample>(p.pan));
         set(pingPong, p.pingPong ? Sample(1) : Sample(0));
         set(drive, static_cast<Sample>(p.drive));
@@ -834,11 +848,12 @@ private:
     void updateDiffusion(double spreadNow, bool moving)
     {
         // Schroeder allpass bank: prime delay lengths (7 / 11 / 17 / 23 ms
-        // at Spread 50 %, so repeats never coincide), Spread only widens
-        // the spacing. The feedback coefficient stays at the canonical
-        // 0.7 for every Spread value: in The Echo, Amount and Spread are
-        // independent, and coupling g to Spread would turn the spacing
-        // knob into a diffusion-strength knob as well.
+        // at Spread 50 %, so repeats never coincide), Spread only scales
+        // those lengths (0.35x-1.65x) and never touches the coefficient,
+        // so Amount and Spread stay independent controls (the manual
+        // describes Amount as adding near repeats and Spread as spacing
+        // them wider). The coefficient 0.7 is the standard Schroeder
+        // value chosen here; the manual publishes no diffusion numbers.
         constexpr std::array<double, 4> baseSeconds {{ 0.007, 0.011, 0.017, 0.023 }};
         const double scale = (0.35 + 1.30 * spreadNow) * sampleRate;
         for (std::size_t i = 0; i < diffusers.size(); ++i)
@@ -918,10 +933,11 @@ private:
                     sendDriveGain += (driveGain - sendDriveGain) * sendGainAlpha;
                 const double safeDriveGain = sendDriveGain;
                 const double fbL = static_cast<double>(feedback.getNextValue());
-                // The right-channel offset is a +-100 % addition, so cap
-                // the sum at unity: the right channel must never exceed
-                // 100 % feedback either (no 200 % on the right).
-                const double fbR = std::min(1.0, fbL + static_cast<double>(feedbackOffset.getNextValue()));
+                // Offset R is an additive +-100 % on the left feedback,
+                // clamped to the feedback amount range [0, 1]: the right
+                // channel never exceeds 100 % feedback (no 200 % on the
+                // right) and never goes negative either.
+                const double fbR = std::clamp(fbL + static_cast<double>(feedbackOffset.getNextValue()), 0.0, 1.0);
                 // The feedback gain is used as given, divided by the
                 // drive gain only. The loop is bounded physically by the
                 // static softClip on the feedback product below

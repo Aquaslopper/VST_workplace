@@ -589,6 +589,84 @@ void testWobbleDepth()
 }
 
 template <typename Sample>
+void testLfoDepthIsAbsolute()
+{
+    std::printf("[test] LFO depth is absolute in time, independent of delay time\n");
+    // +-5 ms at 100 % Amount, 1 Hz: the pitch deviation peaks at
+    // 2*pi*1*0.005 = 3.1 % (~54 cents, ~38 cents RMS) at any delay
+    // time. The old +-2 %-of-delay law gave ~15 cents RMS at 100 ms
+    // and ~146 cents RMS at 1000 ms.
+    double depths[2] {};
+    int caseIndex = 0;
+    for (const double delayMs : { 100.0, 1000.0 })
+    {
+        constexpr double rate = 48000.0;
+        auto p = wetOnly();
+        p.timeMs = delayMs;
+        p.lfoAmount = 1.0f;
+        p.lfoRateHz = 1.0f;
+        Rig<Sample> rig(rate, p);
+        const auto tone = sine<Sample>(static_cast<std::size_t>(rate * 13.0), rate, 2000.0, 0.5);
+        rig.run(tone, tone);
+
+        const auto window = static_cast<std::size_t>(rate * 0.01);
+        std::complex<double> last;
+        double sum = 0.0;
+        int count = 0;
+        for (std::size_t start = static_cast<std::size_t>(rate * 2.0); start + window <= tone.size(); start += window)
+        {
+            std::complex<double> now;
+            for (std::size_t i = start; i < start + window; ++i)
+                now += static_cast<double>(rig.left[i]) * std::polar(1.0, -juce::MathConstants<double>::twoPi * 2000.0 * static_cast<double>(i) / rate);
+            if (count++ > 0)
+            {
+                const double hz = std::arg(now / last) * rate / (juce::MathConstants<double>::twoPi * static_cast<double>(window));
+                const double cents = 1200.0 * std::log2(1.0 + hz / 2000.0);
+                sum += cents * cents;
+            }
+            last = now;
+        }
+        const double depth = std::sqrt(sum / static_cast<double>(count - 1));
+        depths[caseIndex++] = depth;
+        std::printf("  Time %.0f ms: %.1f cents RMS at 100 %%\n", delayMs, depth);
+        check(depth > 25.0 && depth < 55.0, "LFO depth is not +-5 ms at 100 % Amount");
+    }
+    check(depths[0] < depths[1] * 1.33 && depths[1] < depths[0] * 1.33,
+          "LFO depth changes with delay time");
+}
+
+template <typename Sample>
+void testFeedbackOffsetRClampsAtZero()
+{
+    std::printf("[test] Feedback Offset R clamps the right feedback sum at zero\n");
+    // Feedback 50 % + Offset R -100 %: fbR = clamp(0.5 - 1, 0, 1) = 0, so
+    // the right channel has a first repeat but no repeats after that.
+    // Without the lower clamp fbR would be -50 % and the right channel
+    // would keep repeating, inverted.
+    auto p = wetOnly();
+    p.timeMs = 50.0;
+    p.feedback = 0.5f;
+    p.feedbackOffsetR = -1.0f;
+    Rig<Sample> rig(48000.0, p);
+    std::vector<Sample> click(9600, Sample(0));
+    click[0] = Sample(1);
+    rig.run(click, click);
+    const auto energy = [](const std::vector<Sample>& v, std::size_t from, std::size_t to)
+    {
+        double sum = 0.0;
+        for (std::size_t i = from; i < to; ++i) sum += static_cast<double>(v[i]) * static_cast<double>(v[i]);
+        return sum;
+    };
+    const double leftFirst = energy(rig.left, 2350, 4700);
+    const double rightFirst = energy(rig.right, 2350, 4700);
+    const double leftSecond = energy(rig.left, 4750, 7100);
+    const double rightSecond = energy(rig.right, 4750, 7100);
+    check(rightFirst > leftFirst * 0.01, "right channel lost its first repeat");
+    check(leftSecond > leftFirst * 0.01, "left channel lost its repeats");
+    check(rightSecond < leftSecond * 0.01, "right channel repeats with negative feedback");
+}
+
+template <typename Sample>
 void testTubeHasEvenHarmonics()
 {
     std::printf("[test] TUBE adds even harmonics, OVDR does not, and neither leaves DC\n");
@@ -1278,6 +1356,8 @@ void runAll()
     testAliasing<Sample>();
     testPingPongBouncesAtCentre<Sample>();
     testWobbleDepth<Sample>();
+    testLfoDepthIsAbsolute<Sample>();
+    testFeedbackOffsetRClampsAtZero<Sample>();
     testTubeHasEvenHarmonics<Sample>();
     testKeepPitchHoldsLevelAndTime<Sample>();
     testDriveDownDoesNotSurge<Sample>();
