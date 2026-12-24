@@ -2,8 +2,8 @@
 
 Mandatory DSP reference for this repository. If a fix needs to break one of
 these rules, stop and ask first. These rules describe the canonical feedback
-delay architecture; plugin-specific details (e.g. `plugins/EchoEcho/DSP_RULES.md`)
-may add constraints but must not contradict them.
+delay architecture; plugin-specific documents may add constraints but must
+not contradict them.
 
 ## 1. Canonical Feedback Loop Order (Per Sample)
 
@@ -61,61 +61,71 @@ Never loosen test assertions or raise peak / dBFS thresholds in
 
 ## 7. Control Mapping: No Over-Unity Feedback, Skew Semantics
 
-A control skew only changes knob geometry. The DSP always sees raw
-parameter values, so a skew never warps a gain. What a skew may not do
-is invent range the DSP rules forbid.
+A control skew changes only the normalised↔raw mapping (knob travel
+and host-automation resolution); the DSP always consumes the
+de-normalised raw value in physical units, so feedback gain itself
+stays linear — a parameter means what it says (rule 2). What a skew
+may not do is invent range the DSP rules forbid.
 
-### JUCE `setSkewForCentre` semantics (verified against JUCE source)
+### JUCE `setSkewForCentre` semantics
+
+Verified against the pinned JUCE source (`juce_NormalisableRange.h`,
+tag `8.0.18-security`). Full parameter treatment:
+`docs/parameter-rules.md` §3. Summary for this rule set:
 
 `juce::NormalisableRange::setSkewForCentre(centre)` sets the mapping so
-that `convertFrom0to1(0.5)` returns `centre`:
+that `convertFrom0to1(0.5)` returns `centre` (non-symmetric skew, no
+custom remap functions):
 
 ```
 skew = log(0.5) / log((centre - start) / (end - start))
-convertFrom0to1(x) = start + (end - start) * exp(log(x) / skew)
+convertFrom0to1(x):  p = clamp(x, 0, 1)
+                     if skew != 1 && p > 0: p = exp(log(p) / skew)
+                     return start + (end - start) * p
+convertTo0to1(v):    p = clamp((v - start) / (end - start), 0, 1)
+                     return skew == 1 ? p : pow(p, skew)
 ```
 
 Consequences, all mandatory to respect:
 
-- `centre` must be strictly interior (`start < centre < end`); the
-  function asserts otherwise. A centre at an endpoint is meaningless.
-- A centre at the range midpoint is linear (`skew == 1.0`).
+- `centre` must be strictly interior (`start < centre < end`). JUCE
+  expresses this as a debug-only `jassert`; in Release an endpoint
+  centre computes `log(0)`/division-by-zero garbage. Interior is a
+  design/test rule here, not a runtime guard. A centre at an endpoint
+  is meaningless.
+- A centre at the range midpoint is linear (`skew == 1.0`) — a no-op.
 - A centre below the midpoint gives fine resolution at the low end
   and coarse resolution near the top; above the midpoint, the reverse.
-- `convertTo0to1` clamps out-of-range values into `[0, 1]` first, so
+- A skew is a **power law** in normalised space, not a logarithmic
+  taper: equal knob steps are not equal ratios. For a true log taper
+  use JUCE custom remap functions (which replace the skew formula).
+  See `docs/parameter-rules.md` §3.1.
+- `convertTo0to1`/`convertFrom0to1` clamp into `[0, 1]` first, so
   requesting a raw value beyond the range silently clamps to the
   endpoint. Range maxima are therefore hard limits, not suggestions.
 
-### The rules
+### The rules (feedback-delay plugins in this repo)
 
-- Feedback ranges stop at unity: `feedback` is `0–100 %`, never
-  `200 %`. No over-unity range on any feedback control.
-- The feedback skew is centred on the default (`50 %`), so the knob's
-  centre position is the default value. Feedback gain itself stays
-  linear — a parameter means what it says (rule 2).
-- The right-channel offset (`feedback_offset_r`, `−100…+100 %`) is a
-  *sum* with the left feedback. The DSP caps that sum at unity, so the
-  right channel can never exceed `100 %` feedback either.
-- Every `setSkewForCentre` call must have an interior centre and a
-  documented reason. Audit table (EchoEcho, the only plugin using
-  skews):
+Scoped to the canonical feedback-delay architecture above. These are
+repo rules for feedback delays, not a universal law for every
+feedback-like control (filters, resonators — see
+`docs/parameter-rules.md` §2.4):
 
-  | Control | Range | Default | Skew centre |
-  |---|---|---|---|
-  | `time` | 1–1000 ms | 250 | 100 |
-  | `offset_time` | 0–1000 ms | 0 | 100 |
-  | `feedback` | 0–100 % | 50 | 50 |
-  | `filter_freq` | 100–12000 Hz | 2000 | 1000 |
-  | `lfo_rate` | 0.02–20 Hz | 1 | 1 |
-
-  All other controls (`roll`, `pan`, `spread`, `drive`, `filter_reso`,
-  `env`, `wobble`, `lfo_amount`, `dry_wet`, `ducking`,
-  `diffusion_amount`, `feedback_offset_r`) are linear percent / bipolar
-  ranges with no skew.
-- `testEveryKnobHonoursDspRules()` in
-  `tools/headless-test/plugins/EchoEcho/tests.cpp` verifies every
-  row of this table: endpoints, skew centres, defaults, the `100 %`
-  feedback clamp, and bounded output at min / default / max.
+- The feedback *parameter* stops at unity: `feedback` is `0–100 %`,
+  never `200 %`. The loop is bounded physically by rule 2, not by
+  warping the gain meaning: the DSP uses the feedback gain as given
+  (a parameter means what it says), and any per-channel offset a
+  plugin adds is bounded in the DSP so the total loop gain stays
+  within the documented design.
+- Every `setSkewForCentre` call — and every symmetric-skew or custom
+  remap choice — must have an interior centre (where applicable) and
+  a documented reason in the plugin's parameter record
+  (`docs/parameter-rules.md` §7). No plugin's current knob values are
+  listed here: this file states the semantics, the plugin's record
+  states its values.
+- The plugin's headless suite verifies its own record: endpoints,
+  skew centres, defaults, the `100 %` feedback bound above, and
+  bounded output at min / default / max (`docs/parameter-rules.md` §9).
 
 ## 8. Never Change Existing Sound & Golden-Reference Regression
 

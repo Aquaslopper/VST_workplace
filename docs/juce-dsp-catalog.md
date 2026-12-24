@@ -18,10 +18,9 @@ component's channel, parameter, and thread-safety requirements.
 - `juce::dsp::LinkwitzRileyFilter`: crossover low/high/all-pass filtering.
 
 ### Filter Parameter & Topology Rules (Mandatory)
-- **Resonance Scaling (`StateVariableTPTFilter` & `LadderFilter`):**
-  - `StateVariableTPTFilter::setResonance(Q)` expects a Q-factor where `0.70710678` (\(1/\sqrt{2}\)) is flat Butterworth (0% resonance). Never map `0..1` linearly below `0.7071` or invert it.
-  - Always map a normalized `0.0 .. 1.0` resonance knob exponentially:
-    `const double q = 0.7071067811865476 * std::pow(8.0 / 0.7071067811865476, std::clamp(resoNorm, 0.0, 1.0));`
+- **Resonance Scaling:**
+  - `StateVariableTPTFilter::setResonance(Q)` expects a Q-factor. JUCE documents `1 / sqrt (2)` (`0.70710678...`) as the standard 12 dB/octave (Butterworth) point and uses it as the member default. That value is definitional; nothing in JUCE fixes a maximum Q or a mandatory knob mapping.
+  - If a plugin exposes a Resonance % knob instead of Q directly, the %->Q endpoints and curve are a per-plugin design decision recorded in its parameter record (`docs/parameter-rules.md` sections 4/7). Exponential interpolation between a chosen minimum Q (not below the flat 0.7071 point for this filter) and a chosen maximum Q is one legitimate choice - it is not a JUCE requirement, and Q = 8 as a maximum is not sourced. Never invert the direction (higher knob must not mean lower Q than the flat point).
 - **Notch / Band-Stop Filters:**
   - `StateVariableTPTFilter` only supports `lowpass`, `bandpass`, and `highpass`.
   - When a **Notch** filter is needed, either use `juce::dsp::IIR::Filter` with `juce::dsp::IIR::Coefficients::makeNotch(sampleRate, cutoffHz, q)` (updating coefficients safely) or sum **one `lowpass` + one `highpass`** `StateVariableTPTFilter` at the exact same cutoff and Q (never `highpass + highpass`).

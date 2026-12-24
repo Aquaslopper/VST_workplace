@@ -29,8 +29,8 @@ gates. DSP math lives in `DSP_RULES.md`; thread safety in
 ## 2. Code style
 
 - Match the file you are in: naming, brace style, includes, namespaces.
-  When in doubt, copy the nearest similar code (e.g. `EchoEchoDSP.h`:
-  namespace `echo_echo`, `#pragma once`, 4-space indent).
+  When in doubt, copy the nearest similar code in the same plugin
+  (namespace, `#pragma once`, 4-space indent).
 - Use clear, full variable names. Single letters only for loop indices and
   DSP maths that follow a published formula.
 - `#pragma once` for headers (repo convention; do not switch to `#ifndef`

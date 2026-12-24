@@ -97,5 +97,7 @@ New headless suites SHOULD trap allocations during `processBlock`: override
 `operator new` / `malloc` (or ASan allocator hooks) to fail the test if
 called between `prepare` and the end of block processing. ASan+UBSan alone
 do not prove real-time safety. The two gates are complementary: the headless
-suite is the DSP gate, pluginval's rtcheck (CI already runs pluginval at
-strictness 10) is the real-time-safety gate; neither replaces the other.
+suite is the DSP gate, pluginval strictness-10 validation in CI
+(`.github/workflows/build.yml`, Windows) is the host-compatibility gate;
+neither replaces the other. (Upstream pluginval's rtcheck is macOS-only
+and is not claimed as a gate in this repo's Windows CI.)
