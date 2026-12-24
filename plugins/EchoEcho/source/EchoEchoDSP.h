@@ -932,12 +932,19 @@ private:
                     const double fromL = x[0][i] * sendL;
                     const double fromR = x[1][i] * sendR;
                     // Soft-clip the feedback product (delayed * feedback)
-                    // at 0.35 (~-9 dBFS) right before the write back into
-                    // the delay buffer: the loop's self-oscillation is
-                    // bounded physically, with no parameter cap, AGC, or
-                    // output limiter.
-                    x[2][i] = softClip(fromL + cross * (fromR - fromL), 0.35);
-                    x[3][i] = softClip(fromR + cross * (fromL - fromR), 0.35);
+                    // right before the write back into the delay buffer:
+                    // the loop's self-oscillation is bounded physically,
+                    // with no parameter cap, AGC, or output limiter. The
+                    // ceiling is 0.35 (~-9 dBFS), but never above
+                    // 0.85 / driveGain: the wet output takes the shaped
+                    // signal directly, and a saturated 1 ms loop boosted
+                    // by the shaper's small-signal gain would otherwise
+                    // push it to 0 dBFS. Feedback itself stays true
+                    // (sendL/sendR above); only the writeback bound
+                    // accounts for the shaper gain.
+                    const double feedbackCeiling = std::min(0.35, 0.85 / safeDriveGain);
+                    x[2][i] = softClip(fromL + cross * (fromR - fromL), feedbackCeiling);
+                    x[3][i] = softClip(fromR + cross * (fromL - fromR), feedbackCeiling);
                 }
             }
 

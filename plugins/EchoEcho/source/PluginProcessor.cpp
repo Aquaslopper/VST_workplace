@@ -134,6 +134,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
     Range percentRange (0.0f, 100.0f, 1.0f);
     Range driveRange (0.0f, 100.0f, 1.0f);
     Range feedbackRange (0.0f, 200.0f, 1.0f);
+    // Unity gain (100 %) at the centre of the control: fine resolution
+    // through the stable 0-100 % region, the over-unity 100-200 %
+    // self-oscillation region compressed into the upper half.
+    feedbackRange.setSkewForCentre (100.0f);
     Range bipolarRange (-100.0f, 100.0f, 1.0f);
     Range freqRange (100.0f, 12000.0f, 1.0f);
     freqRange.setSkewForCentre (1000.0f);
