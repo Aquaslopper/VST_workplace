@@ -67,7 +67,7 @@ struct Params
     float roll = 0.0f;                
     double timeMs = 250.0;           
     double offsetMs = 0.0;            
-    bool keepPitch = true;            
+    bool keepPitch = false;           // opt-in, as in The Echo
     bool pingPong = false;            
     float pan = 0.0f;                
     float feedback = 0.5f;            
@@ -83,7 +83,7 @@ struct Params
     float wobble = 0.0f;             
     float lfoRateHz = 1.0f;          
     float lfoAmount = 0.0f;          
-    float dryWet = 0.5f;             
+    float dryWet = 1.0f;             // 100 % wet, as in The Echo
     float ducking = 0.0f;            
 };
 
@@ -114,9 +114,18 @@ public:
 
         constexpr double maxSyncedDelaySeconds =
             2.0 * kDivisionFractions.back() * 240.0 / kMinimumSyncBpm + 0.1;
-        delay.setMaximumDelayInSamples(static_cast<int>(std::ceil(sampleRate * maxSyncedDelaySeconds)) + 64);
-        delay.prepare(stereo);
-        maxDelay = static_cast<double>(delay.getMaximumDelayInSamples() - 8);
+        // Deterministic power-of-two ring buffer (no separate read/write
+        // pointers to desync): writePos is the only cursor, and reads are
+        // indexed relative to it plus the current chunk offset.
+        const int neededSamples = static_cast<int>(std::ceil(sampleRate * maxSyncedDelaySeconds)) + 64;
+        std::size_t ringSize = 256;
+        while (ringSize < static_cast<std::size_t>(std::max(1, neededSamples)))
+            ringSize <<= 1;
+        delayBuffer[0].assign(ringSize, 0.0);
+        delayBuffer[1].assign(ringSize, 0.0);
+        delayMask = ringSize - 1;
+        writePos = 0;
+        maxDelay = static_cast<double>(ringSize - 8);
 
         for (auto& stage : diffusers)
         {
@@ -140,9 +149,20 @@ public:
         oversampler.initProcessing(kChunk);
         loopLowpass.prepare({ sampleRate, blockSize, 4 });
         loopLowpass.setCutoffFrequency(lowRate ? sampleRate * 0.45 : sampleRate * 0.40);
+        // DC blocker for the feedback channels only (color[2]/color[3]): asymmetric
+        // waveshaping (Tube/Tanh) in a short loop accumulates DC offset that
+        // pushes the delay line into saturation; a 10 Hz highpass stops it at
+        // the source without touching audio frequencies.
+        dcBlocker.prepare({ sampleRate, blockSize, 2 });
+        dcBlocker.setType(juce::dsp::FirstOrderTPTFilter<double>::Type::highpass);
+        dcBlocker.setCutoffFrequency(10.0);
         // The steep stage and the lowpass delay 1 kHz by about 0.2 and 12 kHz by about 2 samples more than
-        // getLatencyInSamples() reports. One whole sample covers that without an interpolated read.
-        colorLatency = oversampler.getLatencyInSamples() + (lowRate ? 1.0 : 0.0);
+        // getLatencyInSamples() reports. One whole sample covers that at low rates; the loopLowpass
+        // still adds roughly half a sample of group delay at 96/192 kHz, so keep a 0.5-sample
+        // allowance there too, otherwise short delays read up to a sample early.
+        colorLatency = oversampler.getLatencyInSamples() + (lowRate ? 1.0 : 0.5);
+        // One-pole coefficient for the feedback-send drive gain (50 ms tau).
+        sendGainAlpha = 1.0 - std::exp(-1.0 / (0.05 * sampleRate));
         colorFilter.prepare(sampleRate * static_cast<double>(oversampler.getOversamplingFactor()));
         envelope.prepare(mono);
         duckEnvelope.prepare(mono);
@@ -195,6 +215,9 @@ public:
     {
         const Params p = sanitizeParams(params);
 
+        // quietGain() is >= 1, so 1.0 is a safe floor: the first processColor()
+        // snaps sendDriveGain up to the current driveGain instantly.
+        sendDriveGain = 1.0;
         clearHistory();
         tail.setCurrentAndTargetValue(Sample(1));
         driveType = previousType = p.driveType;
@@ -252,16 +275,13 @@ public:
             previousShapers = std::exchange(shapers, {});
         }
 
-        // The feedback of a chunk is written after the whole chunk was read, so no read may reach into
-        // it. Modulation takes up to 45 % off the delay, and a splice offset up to 25 % before that.
-        const double shortestTarget = delaySamples(std::min(timeMs.getCurrentValue(), p.timeMs));
-        for (int start = 0; start < numSamples;)
+        // Uniform kChunk blocks: writePos advances once per sample inside
+        // processChunk(), so the ring-buffer reads do not depend on chunk
+        // boundaries and the output is independent of host block sizes.
+        for (int start = 0; start < numSamples; start += std::min(numSamples - start, kChunk))
         {
-            const double shortest = std::min({ shortestTarget, heads[0], heads[1], spliceFrom[0], spliceFrom[1] });
-            const int safeLength = static_cast<int>(0.55 * 0.75 * shortest - colorLatency) - 2;
-            const int count = std::min(numSamples - start, std::clamp(safeLength, 1, kChunk));
+            const int count = std::min(numSamples - start, kChunk);
             processChunk(p, diffusing, inL + start, inR + start, outL + start, outR + start, count);
-            start += count;
         }
     }
 
@@ -269,24 +289,33 @@ private:
     void processChunk(const Params& p, bool diffusing, const Sample* inL, const Sample* inR,
                       Sample* outL, Sample* outR, int count)
     {
-        std::array<double, kChunk> level;
+        // One sample at a time: read the echo, colour it, then write input +
+        // feedback and advance writePos before the next read. The 4.0 read
+        // floor is then always on already-written samples, feedback is
+        // visible to the very next read, and nothing depends on chunk or
+        // host block boundaries. processColor(1) is bit-identical to a
+        // batched call: the oversampler stages, loopLowpass and dcBlocker
+        // are all streaming.
         for (int n = 0; n < count; ++n)
         {
-            const auto i = static_cast<std::size_t>(n);
+            const Sample xL = finiteOr(inL[n], Sample(0));
+            const Sample xR = finiteOr(inR[n], Sample(0));
 
             // ---- delay-time modulation ----
-            level[i] = std::min(4.0, static_cast<double>(std::max(std::abs(finiteOr(inL[n], Sample(0))),
-                                                                  std::abs(finiteOr(inR[n], Sample(0))))));
-            const double wobbleNow = guardedStep(
-                wobbleFilter, 1, guardedStep(wobbleFilter, 0, noise.nextDouble() * 2.0 - 1.0));
-            const double sharedMod = sampleRate * 0.010 * env.getNextValue() * guardedStep(envelope, 0, level[i])
-                                   + wobbleScale * wobble.getNextValue() * wobbleNow;
-            const double lfoDepth = sampleRate * 0.004 * lfoAmount.getNextValue();
-            const double modL = sharedMod + lfoDepth * lfo[0].processSample(0.0);
-            const double modR = sharedMod + lfoDepth * lfo[1].processSample(0.0);
-
             const double timeNow = timeMs.getNextValue();
             advanceHeads(p.keepPitch, { delaySamples(timeNow), delaySamples(timeNow + offsetMs.getNextValue()) });
+
+            const double levelNow = std::min(4.0, static_cast<double>(std::max(std::abs(xL), std::abs(xR))));
+            const double wobbleNow = guardedStep(
+                wobbleFilter, 1, guardedStep(wobbleFilter, 0, noise.nextDouble() * 2.0 - 1.0));
+            const double sharedMod = sampleRate * 0.010 * env.getNextValue() * guardedStep(envelope, 0, levelNow)
+                                   + wobbleScale * wobble.getNextValue() * wobbleNow;
+            // LFO depth is relative to the delay time (+-2 % at full
+            // Amount), as in The Echo: an absolute depth in samples is
+            // 19 % of a 1 ms delay but inaudible on a 1 s delay.
+            const double lfoAmountNow = lfoAmount.getNextValue();
+            const double modL = sharedMod + 0.02 * heads[0] * lfoAmountNow * lfo[0].processSample(0.0);
+            const double modR = sharedMod + 0.02 * heads[1] * lfoAmountNow * lfo[1].processSample(0.0);
 
             // ---- delay read and diffusion ----
             Sample echoL = readDelay(0, modL);
@@ -303,49 +332,40 @@ private:
                 echoL = diffuse(0, echoL, amount);
                 echoR = diffuse(1, echoR, amount);
             }
-            color[0][i] = static_cast<double>(echoL);
-            color[1][i] = static_cast<double>(echoR);
-        }
+            color[0][0] = static_cast<double>(echoL);
+            color[1][0] = static_cast<double>(echoR);
+            crossNow[0] = pingPong.getNextValue();
+            processColor(1);
+            const Sample colorL = static_cast<Sample>(color[0][0]);
+            const Sample colorR = static_cast<Sample>(color[1][0]);
 
-        processColor(count);
-
-        for (int n = 0; n < count; ++n)
-        {
-            const auto i = static_cast<std::size_t>(n);
-            const Sample xL = finiteOr(inL[n], Sample(0));
-            const Sample xR = finiteOr(inR[n], Sample(0));
-            const Sample colorL = static_cast<Sample>(color[0][i]);
-            const Sample colorR = static_cast<Sample>(color[1][i]);
-
-            // ---- roll / trigger gating ----
+            // ---- roll / trigger gating and input injection ----
             const double late = guardedStep(rollLate, 0, static_cast<double>(p.roll));
             gate.setTargetValue(gateTarget(p, late));
             const Sample gateNow = gate.getNextValue();
             const Sample rollMixNow = static_cast<Sample>(guardedStep(rollMix, 0, rollMixTarget(p, late)));
-
-            // ---- input injection and delay write ----
-            const Sample cross = crossNow[i];
-            const Sample panNow = pan.getNextValue();
+            const Sample cross = crossNow[0];
             const Sample bounceNow = bounce.getNextValue();
             const Sample monoIn = (xL + xR) * Sample(0.5);
             const Sample injL = xL + cross * (monoIn * (Sample(1) - bounceNow) * Sample(0.5) - xL);
             const Sample injR = xR + cross * (monoIn * (Sample(1) + bounceNow) * Sample(0.5) - xR);
-            delay.pushSample(0, boundedState(injL * gateNow + static_cast<Sample>(color[2][i])));
-            delay.pushSample(1, boundedState(injR * gateNow + static_cast<Sample>(color[3][i])));
+            delayBuffer[0][writePos] = clampedFeedback(injL * gateNow + static_cast<Sample>(color[2][0]));
+            delayBuffer[1][writePos] = clampedFeedback(injR * gateNow + static_cast<Sample>(color[3][0]));
+            writePos = (writePos + 1) & delayMask;
 
             // ---- output ----
             const double duckTarget = 1.0 - static_cast<double>(p.ducking)
-                * std::min(1.0, 2.0 * guardedStep(duckEnvelope, 0, level[i]));
+                * std::min(1.0, 2.0 * guardedStep(duckEnvelope, 0, levelNow));
             const Sample duckNow = static_cast<Sample>(guardedStep(duckGain, 0, duckTarget));
 
             const Sample wetL = (Sample(1) - rollMixNow) * xL + rollMixNow * colorL;
             const Sample wetR = (Sample(1) - rollMixNow) * xR + rollMixNow * colorR;
-            const Sample balanceL = Sample(1) - (Sample(1) - cross) * std::max(panNow, Sample(0));
-            const Sample balanceR = Sample(1) + (Sample(1) - cross) * std::min(panNow, Sample(0));
-
+            // No output pan here: Pan only controls the ping-pong bounce
+            // (see the injection above), as in The Echo. Panning the wet
+            // output in normal mode made Pan do two different things.
             const Sample dw = dryWet.getNextValue();
-            outL[n] = xL * (Sample(1) - dw) + wetL * balanceL * duckNow * dw;
-            outR[n] = xR * (Sample(1) - dw) + wetR * balanceR * duckNow * dw;
+            outL[n] = xL * (Sample(1) - dw) + wetL * duckNow * dw;
+            outR[n] = xR * (Sample(1) - dw) + wetR * duckNow * dw;
         }
 
         if (tail.getCurrentValue() <= Sample(0))
@@ -395,7 +415,9 @@ private:
             return;
         }
 
-        if (std::abs(target[0] + slip - heads[0]) > 0.5 || std::abs(target[1] + slip - heads[1]) > 0.5)
+        // One sample of hysteresis: sub-sample jitter in the target (automation, BPM
+        // rounding) must not re-trigger a splice on every sample.
+        if (std::abs(target[0] + slip - heads[0]) > 1.0 || std::abs(target[1] + slip - heads[1]) > 1.0)
         {
             spliceFrom = heads;
             slip = findSplicePoint(target);
@@ -420,9 +442,18 @@ private:
     // Lengths and offsets in here count steps of matchStep samples.
     double findSplicePoint(const std::array<double, 2>& target)
     {
+        // prepare() fills these; process() before prepare() (or a size mismatch) must
+        // never index empty vectors or underflow the size subtraction below.
+        if (matchStep <= 0 || matchOld.size() < heads.size() || matchNew.size() < heads.size()
+            || matchOld[0].empty() || matchNew[0].empty() || matchOld[1].empty() || matchNew[1].empty()
+            || matchNew[0].size() < matchOld[0].size() || matchNew[1].size() < matchOld[1].size())
+            return 0.0;
+
         const int length = static_cast<int>(matchOld[0].size());
-        const int range = std::min(static_cast<int>(matchNew[0].size() - matchOld[0].size()) / 2,
-                                   static_cast<int>(0.25 * std::min(target[0], target[1]) / matchStep));
+        const int excess = std::min(static_cast<int>(matchNew[0].size() - matchOld[0].size()),
+                                    static_cast<int>(matchNew[1].size() - matchOld[1].size()));
+        const int range = std::max(0, std::min(excess / 2,
+            static_cast<int>(0.25 * std::min(target[0], target[1]) / static_cast<double>(matchStep))));
         for (std::size_t i = 0; i < heads.size(); ++i)
         {
             // The samples the heads are about to play, or the latest ones if those do not exist yet.
@@ -430,12 +461,19 @@ private:
             const double firstNew = target[i] - static_cast<double>(range * matchStep);
             const double ahead = std::min({ static_cast<double>(length * matchStep), spliceFrom[i] - newest, firstNew - newest });
             const auto channel = static_cast<int>(i);
+            // Probe the same samples readDelay() will output: it reads at
+            // head + offset with offset already reduced by colorLatency.
+            // Searching without that shift aligns the wrong phase at high
+            // oversampling latency. readHistory() clamps the shifted
+            // positions safely into [4, maxDelay].
             for (int k = 0; k < length; ++k)
                 matchOld[i][static_cast<std::size_t>(k)] = static_cast<float>(
-                    readHistory(channel, spliceFrom[i] - ahead + static_cast<double>(k * matchStep)));
+                    readHistory(channel, spliceFrom[i] - colorLatency - ahead
+                                     + static_cast<double>(k * matchStep)));
             for (int k = 0; k < length + 2 * range; ++k)
                 matchNew[i][static_cast<std::size_t>(k)] = static_cast<float>(
-                    readHistory(channel, firstNew - ahead + static_cast<double>(k * matchStep)));
+                    readHistory(channel, firstNew - colorLatency - ahead
+                                     + static_cast<double>(k * matchStep)));
         }
 
         const auto similarityAt = [this, length, range](int offset)
@@ -490,8 +528,27 @@ private:
     // The curve is steepest at zero, where its gain is 1.
     struct TanhShaper
     {
+        // Seeds the antiderivative state from the actual signal, so the first
+        // sample after a reset returns the steady-state curve value instead of
+        // integrating from zero, which made (nextArea - 0) / step ring through
+        // the resonant bandpass on a Drive type switch.
+        void resetTo(double x, double negativeCeiling) noexcept
+        {
+            const double ceiling = x < 0.0 && negativeCeiling > 0.0 ? negativeCeiling : 1.0;
+            lastX = x;
+            lastArea = area(x, negativeCeiling);
+            lastHalf = ceiling * std::tanh(x / ceiling);
+            initialized = true;
+        }
+
         double process(double x, double negativeCeiling) noexcept
         {
+            if (! initialized)
+            {
+                resetTo(x, negativeCeiling);
+                return lastHalf;
+            }
+
             const double before = lastHalf;
             const double first = average(0.5 * (lastX + x), negativeCeiling);
             lastHalf = average(x, negativeCeiling);
@@ -522,6 +579,7 @@ private:
         }
 
         double lastX = 0.0, lastArea = 0.0, lastHalf = 0.0;
+        bool initialized = false;
     };
 
     // State-variable bandpass with the same TPT structure as juce::dsp::StateVariableTPTFilter, which
@@ -565,7 +623,9 @@ private:
             damping = 1.0 / q;
             h = 1.0 / (1.0 + damping * g + g * g);
             // A 0 dB sine drives the states up to Q * sqrt(1 + g^2); that is where saturation starts.
-            ceiling = (4.0 / 3.0) * std::max(1.0, q) * std::sqrt(1.0 + g * g);
+            // Cap at 2.0: at Q 8 the uncapped ceiling reached 10.67, letting the states
+            // store resonant energy that discharged abruptly when parameters moved.
+            ceiling = std::min(2.0, (4.0 / 3.0) * std::max(1.0, q) * std::sqrt(1.0 + g * g));
         }
 
         double sampleRate = 44100.0;
@@ -598,7 +658,7 @@ private:
         p.wobble = bounded(p.wobble, 0.0f, 1.0f, 0.0f);
         p.lfoRateHz = bounded(p.lfoRateHz, 0.02f, 20.0f, 1.0f);
         p.lfoAmount = bounded(p.lfoAmount, 0.0f, 1.0f, 0.0f);
-        p.dryWet = bounded(p.dryWet, 0.0f, 1.0f, 0.5f);
+        p.dryWet = bounded(p.dryWet, 0.0f, 1.0f, 1.0f);
         p.ducking = bounded(p.ducking, 0.0f, 1.0f, 0.0f);
         return p;
     }
@@ -629,10 +689,11 @@ private:
         set(feedback, static_cast<Sample>(rollMode ? std::max(p.feedback, p.roll) : p.feedback));
         set(feedbackOffset, static_cast<Sample>(p.feedbackOffsetR));
         set(pan, static_cast<Sample>(p.pan));
-        // Ping-Pong start side: -1 is hard left, +1 hard right. C starts left at half width, because a
-        // start in the middle would give both sides the same echo.
-        const float width = 0.5f + 0.5f * std::abs(p.pan);
-        set(bounce, static_cast<Sample>(p.pan > 0.0f ? width : -width));
+        // Ping-Pong start side: linear pan law. Pan 0 splits the input
+        // equally (no width, as in The Echo), +-1 puts the first repeat
+        // hard on one side. A forced minimum width made Pan 0 a 75/25
+        // left-biased split instead of an equal one.
+        set(bounce, static_cast<Sample>(p.pan));
         set(pingPong, p.pingPong ? Sample(1) : Sample(0));
         set(drive, static_cast<Sample>(p.drive));
         set(dryWet, static_cast<Sample>(p.dryWet));
@@ -662,19 +723,28 @@ private:
 
     double delaySamples(double milliseconds) const noexcept
     {
-        return std::clamp(milliseconds * 0.001 * sampleRate, 4.0, maxDelay);
+        // Heads must stay clear of the oversampler latency and of a full
+        // chunk of pending writes: at least kChunk + 6 samples, and
+        // colorLatency + 8. At 44.1 kHz that is 38 samples (0.86 ms),
+        // still below the 1.0 ms UI minimum, so process() can always
+        // run uniform kChunk blocks.
+        const double minDelaySamples = std::min(
+            std::max(colorLatency + 8.0, static_cast<double>(kChunk + 6)), maxDelay);
+        return std::clamp(milliseconds * 0.001 * sampleRate, minDelaySamples, maxDelay);
     }
 
-    // Constant-time for the long delay line: a few zeros cover the interpolator, and readDelay()
-    // treats everything older as silence, so the audio thread never clears megabytes of history.
+    // Zero the whole ring buffer and resynchronise the write position.
+    // Pushing only a few zeros was not enough: recorded counts read
+    // iterations, which run up to a chunk ahead of the pushes, so with a
+    // delay shorter than that lag readHistory() could pass the
+    // position <= recorded check and read stale pre-clear audio.
     void clearHistory()
     {
-        for (int i = 0; i < 4; ++i)
-            for (const int channel : { 0, 1 })
-            {
-                delay.popSample(channel);
-                delay.pushSample(channel, Sample(0));
-            }
+        if (! delayBuffer[0].empty())
+            std::fill(delayBuffer[0].begin(), delayBuffer[0].end(), 0.0);
+        if (! delayBuffer[1].empty())
+            std::fill(delayBuffer[1].begin(), delayBuffer[1].end(), 0.0);
+        writePos = 0;
         recorded = kInitialRecorded;
         for (auto& stage : diffusers)
             stage.reset();
@@ -682,39 +752,93 @@ private:
         loopLowpass.reset();
         shapers = previousShapers = {};
         colorFilter.reset();
+        dcBlocker.reset();
     }
 
-    // Read-before-write, so position d returns the input from exactly d samples ago.
-    Sample readHistory(int channel, double position)
+    // Causal ring-buffer read: samples at index (writePos - delay),
+    // using Lagrange3rd interpolation. writePos advances once per
+    // sample, immediately after the read, so a 4.0 floor keeps every
+    // Lagrange tap on already-written samples regardless of chunk size.
+    // Never advances any cursor: both taps in readDelay() share the same
+    // read position, and findSplicePoint() probes without moving it.
+    Sample readRingBuffer(int channel, double delayInSamples) const
     {
-        position = std::clamp(position, 2.0, maxDelay);
-        const Sample value = delay.popSample(channel, static_cast<Sample>(position), false);
-        return position <= recorded ? value : Sample(0);
+        if (channel < 0 || channel > 1 || maxDelay <= 0.0 || delayMask == 0)
+            return Sample(0);
+
+        delayInSamples = std::clamp(delayInSamples, 4.0, maxDelay);
+        const double readIdx = static_cast<double>(writePos) - delayInSamples;
+        const std::vector<double>& buf = delayBuffer[static_cast<std::size_t>(channel)];
+        const auto wrapped = [this](double idx) -> std::size_t
+        {
+            // floor(idx) is in [-(size - 8), size - 1]; adding size once and
+            // masking wraps both signs into [0, size - 1].
+            return (static_cast<std::size_t>(std::floor(idx)) + delayMask + 1) & delayMask;
+        };
+        const std::size_t base = wrapped(readIdx);
+        const double t = readIdx - std::floor(readIdx);
+        // Lagrange3rd taps at base - 1, base, base + 1, base + 2, evaluated
+        // at t between base and base + 1 (same basis as JUCE's DelayLine).
+        const double x0 = buf[(base - 1) & delayMask];
+        const double x1 = buf[base];
+        const double x2 = buf[(base + 1) & delayMask];
+        const double x3 = buf[(base + 2) & delayMask];
+        return static_cast<Sample>(
+            -t * (t - 1.0) * (t - 2.0) / 6.0 * x0
+            + (t + 1.0) * (t - 1.0) * (t - 2.0) / 2.0 * x1
+            - (t + 1.0) * t * (t - 2.0) / 2.0 * x2
+            + (t + 1.0) * t * (t - 1.0) / 6.0 * x3);
+    }
+
+    // Wrapper used by findSplicePoint(): probes are taken before the
+    // current sample is written, so the 4.0 floor keeps them on
+    // already-written samples.
+    Sample readHistory(int channel, double position) const
+    {
+        if (channel < 0 || channel > 1 || maxDelay <= 0.0)
+            return Sample(0);
+        position = std::clamp(position, 4.0, maxDelay);
+        return position <= recorded ? readRingBuffer(channel, position) : Sample(0);
     }
 
     Sample readDelay(int channel, double mod)
     {
+        if (channel < 0 || channel > 1)
+            return Sample(0);
+
         const auto index = static_cast<std::size_t>(channel);
         // Bends the modulation smoothly towards 45 % of the delay time, so the head never stops dead.
         const double limit = 0.45 * heads[index];
         const double offset = mod / std::sqrt(1.0 + (mod / limit) * (mod / limit)) - colorLatency;
 
-        Sample echo = readHistory(channel, heads[index] + offset);
+        // Both taps are read from the same writePos, so they share one
+        // read index; writePos advances once per sample after both taps.
+        Sample echo = readRingBuffer(channel, heads[index] + offset);
         if (splice.isSmoothing())
         {
             // Holds the level for signals of the measured similarity: a plain crossfade would dip.
+            // The similarity compensation exceeds unity (up to 1.414x, +3 dB) for uncorrelated
+            // signals, so clamp it: splicing must never inject energy into the feedback loop.
+            // With in + out == 1 and gain <= 1, the weights satisfy
+            // (gain * out) + (gain * in) == gain <= 1.0 at all times.
             const double in = splice.getCurrentValue();
             const double out = 1.0 - in;
-            const double gain = 1.0 / std::sqrt(in * in + out * out + 2.0 * in * out * spliceSimilarity);
-            echo = static_cast<Sample>(gain * out) * readHistory(channel, spliceFrom[index] + offset)
+            const double gain = std::min(1.0, 1.0 / std::sqrt(in * in + out * out
+                                                            + 2.0 * in * out * spliceSimilarity));
+            echo = static_cast<Sample>(gain * out) * readRingBuffer(channel, spliceFrom[index] + offset)
                  + static_cast<Sample>(gain * in) * echo;
         }
-        delay.popSample(channel); // moves the read pointer on by one sample
         return echo;
     }
 
     void updateDiffusion(double spreadNow, bool moving)
     {
+        // Schroeder allpass bank: prime delay lengths (7 / 11 / 17 / 23 ms
+        // at Spread 50 %, so repeats never coincide), Spread only widens
+        // the spacing. The feedback coefficient stays at the canonical
+        // 0.7 for every Spread value: in The Echo, Amount and Spread are
+        // independent, and coupling g to Spread would turn the spacing
+        // knob into a diffusion-strength knob as well.
         constexpr std::array<double, 4> baseSeconds {{ 0.007, 0.011, 0.017, 0.023 }};
         const double scale = (0.35 + 1.30 * spreadNow) * sampleRate;
         for (std::size_t i = 0; i < diffusers.size(); ++i)
@@ -722,7 +846,7 @@ private:
             const double length = std::max(2.0, baseSeconds[i] * scale);
             diffusers[i].setDelay(static_cast<Sample>(moving ? length : std::round(length)));
         }
-        diffusionCoeff = static_cast<Sample>(0.55 + 0.30 * spreadNow);
+        diffusionCoeff = kDiffusionCoeff;
     }
 
     Sample diffuse(int channel, Sample x, Sample amount)
@@ -743,51 +867,101 @@ private:
     // there and the feedback in color[2] and color[3]. readDelay() compensates the resampling latency.
     void processColor(int count)
     {
+        if (count <= 0 || count > kChunk)
+            return;
+
         const auto length = static_cast<std::size_t>(count);
+        // The oversampler was built for four channels, so give it valid input on all four.
+        // Channels 2 and 3 carry feedback, not input: zero them here and overwrite every
+        // upsampled sample with the feedback below before downsampling. Upsampling only
+        // a 2-channel subset left channels 2 and 3 dependent on whatever the stage
+        // buffers happened to hold, and downsampling all four read that state back.
+        std::fill(color[2].begin(), color[2].begin() + static_cast<std::ptrdiff_t>(length), 0.0);
+        std::fill(color[3].begin(), color[3].begin() + static_cast<std::ptrdiff_t>(length), 0.0);
+
         const std::array<double*, 4> channels {{ color[0].data(), color[1].data(), color[2].data(), color[3].data() }};
         juce::dsp::AudioBlock<double> base(channels.data(), 4, length);
-        auto block = oversampler.processSamplesUp(base.getSubsetChannelBlock(0, 2));
-        const std::array<double*, 4> x {{ block.getChannelPointer(0), block.getChannelPointer(1),
-                                          block.getChannelPointer(2), block.getChannelPointer(3) }};
+        auto block = oversampler.processSamplesUp(base);
         const auto factor = oversampler.getOversamplingFactor();
+        // processSamplesUp() returns an empty block when not ready (process() before
+        // prepare()); only touch x[0]..x[3] when the block really has all four
+        // channels and at least length * factor samples.
+        const bool blockValid = factor > 0 && block.getNumChannels() >= 4
+                             && block.getNumSamples() >= length * factor;
 
-        for (std::size_t n = 0; n < length; ++n)
+        if (blockValid)
         {
-            if (cutoffHz.isSmoothing() || reso.isSmoothing())
-                updateColorFilter(cutoffHz.getNextValue(), reso.getNextValue());
-            const double d = static_cast<double>(drive.getNextValue());
-            const double fade = static_cast<double>(typeFade.getNextValue());
-            const double tailNow = static_cast<double>(tail.getNextValue());
-            crossNow[n] = pingPong.getNextValue();
-            const double cross = static_cast<double>(crossNow[n]);
+            const std::array<double*, 4> x {{ block.getChannelPointer(0), block.getChannelPointer(1),
+                                              block.getChannelPointer(2), block.getChannelPointer(3) }};
 
-            // The feedback send is divided by the gain Drive gives to quiet signals. Drive therefore
-            // does not raise the gain of the echo loop.
-            const double driveGain = quietGain(d, previousType) + fade * (quietGain(d, driveType) - quietGain(d, previousType));
-            const double fb = static_cast<double>(feedback.getNextValue());
-            const double sendL = fb / driveGain;
-            const double sendR = (fb + static_cast<double>(feedbackOffset.getNextValue())) / driveGain;
-
-            for (std::size_t i = n * factor; i < (n + 1) * factor; ++i)
+            for (std::size_t n = 0; n < length; ++n)
             {
-                for (std::size_t c = 0; c < 2; ++c)
-                {
-                    double shaped = driveShape(x[c][i], d, driveType, shapers[c]);
-                    if (fade < 1.0) // crossfade, so a Drive type change does not click
-                    {
-                        const double previous = driveShape(x[c][i], d, previousType, previousShapers[c]);
-                        shaped = previous + fade * (shaped - previous);
-                    }
-                    x[c][i] = tailNow * guardedStep(colorFilter, static_cast<int>(c), shaped);
-                }
-                const double fromL = x[0][i] * sendL;
-                const double fromR = x[1][i] * sendR;
-                x[2][i] = softClip(fromL + cross * (fromR - fromL));
-                x[3][i] = softClip(fromR + cross * (fromL - fromR));
-            }
-        }
+                if (cutoffHz.isSmoothing() || reso.isSmoothing())
+                    updateColorFilter(cutoffHz.getNextValue(), reso.getNextValue());
+                const double d = static_cast<double>(drive.getNextValue());
+                const double fade = static_cast<double>(typeFade.getNextValue());
+                const double tailNow = static_cast<double>(tail.getNextValue());
+                // crossNow[n] was advanced in processChunk()'s read loop,
+                // where the input injection also needs it.
+                const double cross = static_cast<double>(crossNow[n]);
 
-        oversampler.processSamplesDown(base);
+                // The feedback send is divided by the gain Drive gives to quiet signals. Drive therefore
+                // does not raise the gain of the echo loop.
+                const double driveGain = quietGain(d, previousType) + fade * (quietGain(d, driveType) - quietGain(d, previousType));
+                // Follow driveGain instantly upward (the send drops, which is safe), but lag it
+                // downward: turning Drive down must not raise the send up to 15x while loud
+                // saturated audio is still circulating, which is what the raw divisor did.
+                // Steady state is unchanged, so Drive still does not alter the feedback decay.
+                if (driveGain >= sendDriveGain)
+                    sendDriveGain = driveGain;
+                else
+                    sendDriveGain += (driveGain - sendDriveGain) * sendGainAlpha;
+                const double safeDriveGain = sendDriveGain;
+                const double fbL = static_cast<double>(feedback.getNextValue());
+                // The right-channel offset is a +-100 % addition, so cap
+                // the sum at unity: the right channel must never exceed
+                // 100 % feedback either (no 200 % on the right).
+                const double fbR = std::min(1.0, fbL + static_cast<double>(feedbackOffset.getNextValue()));
+                // The feedback gain is used as given, divided by the
+                // drive gain only. The loop is bounded physically by the
+                // static softClip on the feedback product below
+                // (docs/DSP_RULES.md rule 2), not by any parameter cap.
+                const double sendL = fbL / safeDriveGain;
+                const double sendR = fbR / safeDriveGain;
+
+                for (std::size_t i = n * factor; i < (n + 1) * factor; ++i)
+                {
+                    for (std::size_t c = 0; c < 2; ++c)
+                    {
+                        double shaped = driveShape(x[c][i], d, driveType, shapers[c]);
+                        if (fade < 1.0) // crossfade, so a Drive type change does not click
+                        {
+                            const double previous = driveShape(x[c][i], d, previousType, previousShapers[c]);
+                            shaped = previous + fade * (shaped - previous);
+                        }
+                        x[c][i] = tailNow * guardedStep(colorFilter, static_cast<int>(c), shaped);
+                    }
+                    const double fromL = x[0][i] * sendL;
+                    const double fromR = x[1][i] * sendR;
+                    // Soft-clip the feedback product (delayed * feedback)
+                    // right before the write back into the delay buffer:
+                    // the loop's self-oscillation is bounded physically,
+                    // with no parameter cap, AGC, or output limiter. The
+                    // ceiling is 0.35 (~-9 dBFS), but never above
+                    // 0.85 / driveGain: the wet output takes the shaped
+                    // signal directly, and a saturated 1 ms loop boosted
+                    // by the shaper's small-signal gain would otherwise
+                    // push it to 0 dBFS. Feedback itself stays true
+                    // (sendL/sendR above); only the writeback bound
+                    // accounts for the shaper gain.
+                    const double feedbackCeiling = std::min(0.35, 0.85 / safeDriveGain);
+                    x[2][i] = softClip(fromL + cross * (fromR - fromL), feedbackCeiling);
+                    x[3][i] = softClip(fromR + cross * (fromL - fromR), feedbackCeiling);
+                }
+            }
+
+            oversampler.processSamplesDown(base);
+        }
         for (std::size_t c = 0; c < color.size(); ++c)
             for (std::size_t n = 0; n < length; ++n)
             {
@@ -797,16 +971,27 @@ private:
                     color[c][n] = 0.0;
                 }
                 color[c][n] = guardedStep(loopLowpass, static_cast<int>(c), color[c][n]);
+                // Feedback channels only: strip DC from the circulating signal
+                // before it re-enters the delay line.
+                if (c >= 2)
+                    color[c][n] = guardedStep(dcBlocker, static_cast<int>(c - 2), color[c][n]);
             }
     }
 
+    // Input gain into the tanh shaper, unity at d == 0. The four modes
+    // mirror The Echo's Color section (LIM / OVDR / DIST / TUBE); its
+    // manual publishes no numeric gains, so the maxima follow the
+    // saturation practice they model: overdrive stays transparent
+    // (max +12 dB), distortion goes harder (max +18 dB), tube stays in
+    // the even-harmonic zone (max +12 dB, asymmetry from the 0.5
+    // negative ceiling in driveShape()).
     static double tanhGain(double d, int type) noexcept
     {
         switch (type)
         {
-            case static_cast<int>(DriveType::Overdrive):  return 1.5 + 6.5 * d;
-            case static_cast<int>(DriveType::Distortion): return 3.0 + 12.0 * d;
-            default:                                      return 1.5 + 5.0 * d;
+            case static_cast<int>(DriveType::Overdrive):  return 1.0 + 3.0 * d; // max 4x (+12 dB)
+            case static_cast<int>(DriveType::Distortion): return 1.0 + 7.0 * d; // max 8x (+18 dB)
+            default:                                      return 1.0 + 3.0 * d; // Tube: max 4x (+12 dB)
         }
     }
 
@@ -827,10 +1012,13 @@ private:
             return (1.0 - d) * x + d * shaper.process(tanhGain(d, type) * x, negativeCeiling);
         }
 
-        const double knee = 1.4 - 1.25 * d;
+        // Unity-gain soft limiter: transparent below the knee, asymptote
+        // at 0 dBFS. The knee moves from -2.5 dBFS (d == 0) down to
+        // -12 dBFS (d == 1), so full Drive only catches loud peaks.
+        const double knee = 0.75 - 0.5 * d;
         const double a = std::abs(x);
         if (a <= knee) return x;
-        const double ceiling = 1.5;
+        const double ceiling = 1.0;
         const double shaped = knee + (ceiling - knee)
             * std::tanh((a - knee) / (ceiling - knee));
         return x < 0.0 ? -shaped : shaped;
@@ -859,6 +1047,19 @@ private:
         return isSafeState(state) ? state : Value(0);
     }
 
+    // Safety clamp for the feedback write path only: even 200 % Feedback at
+    // Q 8.0 cannot push more than +/-2 into the delay line. This stays a hard
+    // clamp, not a soft-clip: the write carries the (possibly loud) input
+    // injection, and soft-clipping it at base rate would distort loud inputs
+    // before the oversampled stage. Saturation is already smooth there
+    // (processColor() soft-clips the feedback to +/-1), and the >100 %
+    // feedback damping keeps 1 ms self-oscillation near 0 dBFS.
+    template <typename Value>
+    static Value clampedFeedback(Value state) noexcept
+    {
+        return std::clamp(boundedState(state), Value(-2), Value(2));
+    }
+
     template <typename Filter, typename Value>
     static Value guardedStep(Filter& filter, int channel, Value x)
     {
@@ -881,7 +1082,11 @@ private:
     double recorded = kInitialRecorded; // samples in the delay line since it was last cleared
     int driveType = 0, previousType = 0;
 
-    juce::dsp::DelayLine<Sample, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd> delay;
+    // Power-of-two stereo ring buffer for the main delay line. writePos is
+    // the next index to write; reads use (writePos - delay).
+    std::array<std::vector<double>, 2> delayBuffer;
+    std::size_t delayMask = 0;
+    std::size_t writePos = 0;
     std::array<double, 2> heads {}, spliceFrom {}; // read positions in samples, left and right
     std::array<juce::dsp::FirstOrderTPTFilter<double>, 2> glides;
     juce::SmoothedValue<double> splice { 1.0 };
@@ -890,7 +1095,8 @@ private:
     int matchStep = 1;
 
     std::array<juce::dsp::DelayLine<Sample, juce::dsp::DelayLineInterpolationTypes::Linear>, 4> diffusers;
-    Sample diffusionCoeff { 0 };
+    static constexpr Sample kDiffusionCoeff { static_cast<Sample>(0.7) };
+    Sample diffusionCoeff { kDiffusionCoeff };
     bool wasDiffusing = false;
 
     // Echo left and right, feedback left and right.
@@ -899,6 +1105,8 @@ private:
     juce::dsp::Oversampling<double> oversampler { 4 };
     juce::dsp::LinkwitzRileyFilter<double> loopLowpass;
     double colorLatency = 0.0, wobbleScale = 0.0;
+    double sendDriveGain = 1.0, sendGainAlpha = 0.0; // slew-limited driveGain for the feedback send
+    juce::dsp::FirstOrderTPTFilter<double> dcBlocker; // 10 Hz highpass on the feedback channels only
     std::array<TanhShaper, 2> shapers, previousShapers;
     ResonantBandpass colorFilter;
 
