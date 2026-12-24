@@ -827,7 +827,7 @@ void testKeepPitchHoldsLevelAtHighSampleRate()
 template <typename Sample>
 void testShortDelaySelfOscillationStaysBounded()
 {
-    std::printf("[test] 1 ms self-oscillation with a rapid feedback sweep stays below -3 dBFS in steady state\n");
+    std::printf("[test] 1 ms feedback sweep stays bounded and DC-free (no AGC, no feedback caps)\n");
     for (const float reso : { 0.0f, 1.0f })
         for (const bool keepPitch : { true, false })
         {
@@ -857,30 +857,32 @@ void testShortDelaySelfOscillationStaysBounded()
                         steadyPeak = std::max({ steadyPeak, l, r });
                 }
             }
-            // During input the direct echo alone is at unity, so the sweep is
-            // only bounded, not below -3 dBFS; steady self-oscillation (below)
-            // is the quantity that must stay under 0.7.
+            // Clean architecture: no AGC or feedback caps, so a 200 % loop
+            // sustains at the soft-clip ceiling (fundamental up to 4/pi) but
+            // must stay bounded, finite, and DC-free via the DC blocker.
             check(peak <= 2.0, "1 ms feedback sweep spiked past +6 dBFS");
-            check(steadyPeak <= 1.5, "1 ms feedback sweep spiked past +3.5 dBFS in steady state");
+            check(steadyPeak <= 1.75, "1 ms feedback sweep spiked past +4.9 dBFS in steady state");
 
             const std::vector<Sample> silence(48000, Sample(0));
             rig.run(silence, silence); // feedback loop only, last setting 180 %
-            double tailSteady = 0.0;
+            double tailSteady = 0.0, dcSum = 0.0;
             for (std::size_t i = 43200; i < rig.left.size(); ++i)
             {
                 tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
                     echo_echo::finiteOr(rig.left[i], Sample(1.0e9)))));
                 tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
                     echo_echo::finiteOr(rig.right[i], Sample(1.0e9)))));
+                dcSum += 0.5 * (static_cast<double>(rig.left[i]) + static_cast<double>(rig.right[i]));
             }
-            check(tailSteady <= 0.7, "1 ms self-oscillation settled above -3 dBFS");
+            check(tailSteady <= 1.5, "1 ms self-oscillation spiked past +3.5 dBFS");
+            check(std::abs(dcSum / 4800.0) <= 0.01, "1 ms self-oscillation drifted into DC offset");
         }
 }
 
 template <typename Sample>
 void testShortDelayAllResoAndDriveTypesStayControlled()
 {
-    std::printf("[test] 1 ms feedback sweep across Reso and Drive types stays controlled below -6 dBFS\n");
+    std::printf("[test] 1 ms feedback sweep across Reso and Drive types stays bounded and DC-free\n");
     for (const float reso : { 0.0f, 0.5f, 1.0f })
         for (const int type : { 0, 1, 2, 3 })
         {
@@ -908,19 +910,21 @@ void testShortDelayAllResoAndDriveTypesStayControlled()
                         std::abs(static_cast<double>(echo_echo::finiteOr(outR[index], Sample(1.0e9)))) });
                 }
             }
-            check(peak <= 1.5, "1 ms feedback sweep spiked past +3.5 dBFS");
+            check(peak <= 1.6, "1 ms feedback sweep spiked past +4.1 dBFS");
 
             const std::vector<Sample> silence(48000, Sample(0));
             rig.run(silence, silence); // self-oscillation only, last setting 180 %
-            double tailSteady = 0.0;
+            double tailSteady = 0.0, dcSum = 0.0;
             for (std::size_t i = 43200; i < rig.left.size(); ++i)
             {
                 tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
                     echo_echo::finiteOr(rig.left[i], Sample(1.0e9)))));
                 tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
                     echo_echo::finiteOr(rig.right[i], Sample(1.0e9)))));
+                dcSum += 0.5 * (static_cast<double>(rig.left[i]) + static_cast<double>(rig.right[i]));
             }
-            check(tailSteady <= 0.5, "1 ms self-oscillation settled above -6 dBFS");
+            check(tailSteady <= 1.5, "1 ms self-oscillation spiked past +3.5 dBFS");
+            check(std::abs(dcSum / 4800.0) <= 0.01, "1 ms self-oscillation drifted into DC offset");
         }
 }
 
