@@ -266,7 +266,10 @@ public:
         {
             const double shortest = std::min({ shortestTarget, heads[0], heads[1], spliceFrom[0], spliceFrom[1] });
             const int safeLength = static_cast<int>(0.55 * 0.75 * shortest - colorLatency) - 4; // Lagrange3rd lookahead margin
-            const int count = std::min(numSamples - start, std::clamp(safeLength, 1, kChunk));
+            // At least 8 samples per chunk: a 1-sample floor forced the oversampler
+            // and loopLowpass into 1-sample blocks at 1 ms. The readHistory() floor
+            // of 4.0 samples keeps those 8-sample reads clear of the write position.
+            const int count = std::min(numSamples - start, std::clamp(safeLength, 8, kChunk));
             processChunk(p, diffusing, inL + start, inR + start, outL + start, outR + start, count);
             start += count;
         }
@@ -610,7 +613,9 @@ private:
             damping = 1.0 / q;
             h = 1.0 / (1.0 + damping * g + g * g);
             // A 0 dB sine drives the states up to Q * sqrt(1 + g^2); that is where saturation starts.
-            ceiling = (4.0 / 3.0) * std::max(1.0, q) * std::sqrt(1.0 + g * g);
+            // Cap at 2.0: at Q 8 the uncapped ceiling reached 10.67, letting the states
+            // store resonant energy that discharged abruptly when parameters moved.
+            ceiling = std::min(2.0, (4.0 / 3.0) * std::max(1.0, q) * std::sqrt(1.0 + g * g));
         }
 
         double sampleRate = 44100.0;
@@ -708,8 +713,9 @@ private:
     double delaySamples(double milliseconds) const noexcept
     {
         // Never let a head collapse into the oversampler latency / interpolator
-        // dead-zone: even at 1 ms the head must stay 6 samples past colorLatency.
-        const double minDelaySamples = std::min(colorLatency + 6.0, maxDelay);
+        // dead-zone: even at 1 ms the head must stay 16 samples past colorLatency
+        // (still well below 1 ms = 44.1 samples at 44.1 kHz).
+        const double minDelaySamples = std::min(colorLatency + 16.0, maxDelay);
         return std::clamp(milliseconds * 0.001 * sampleRate, minDelaySamples, maxDelay);
     }
 
@@ -879,10 +885,10 @@ private:
                 const double sendL = effectiveFb * excessFeedbackDamping / safeDriveGain;
                 const double sendR = (effectiveFb + static_cast<double>(feedbackOffset.getNextValue()))
                     * excessFeedbackDamping / safeDriveGain;
-                // AGC envelope follower (2 ms attack, 80 ms release) at the
+                // AGC envelope follower (0.5 ms attack, 80 ms release) at the
                 // oversampled rate, applied per sub-sample below.
                 const double oversampledRate = sampleRate * static_cast<double>(factor);
-                const double fbAttackAlpha = 1.0 - std::exp(-1.0 / (0.002 * oversampledRate));
+                const double fbAttackAlpha = 1.0 - std::exp(-1.0 / (0.0005 * oversampledRate));
                 const double fbReleaseAlpha = 1.0 - std::exp(-1.0 / (0.08 * oversampledRate));
 
                 for (std::size_t i = n * factor; i < (n + 1) * factor; ++i)
@@ -898,7 +904,7 @@ private:
                         x[c][i] = tailNow * guardedStep(colorFilter, static_cast<int>(c), shaped);
                     }
                     // Automatic gain reduction on circulating feedback energy:
-                    // below 0.25 the gain stays at 1.0 (normal operation is
+                    // below 0.12 the gain stays at 1.0 (normal operation is
                     // untouched); above it the send is compressed smoothly so
                     // 1 ms self-oscillation swells around -6 dBFS instead of
                     // exploding to a full-scale square wave.
@@ -906,12 +912,15 @@ private:
                         * (std::abs(x[0][i]) - feedbackEnv[0]);
                     feedbackEnv[1] += (std::abs(x[1][i]) > feedbackEnv[1] ? fbAttackAlpha : fbReleaseAlpha)
                         * (std::abs(x[1][i]) - feedbackEnv[1]);
-                    const double agcL = 1.0 / (1.0 + 2.5 * std::max(0.0, feedbackEnv[0] - 0.25));
-                    const double agcR = 1.0 / (1.0 + 2.5 * std::max(0.0, feedbackEnv[1] - 0.25));
+                    const double agcL = 1.0 / (1.0 + 8.0 * std::max(0.0, feedbackEnv[0] - 0.12));
+                    const double agcR = 1.0 / (1.0 + 8.0 * std::max(0.0, feedbackEnv[1] - 0.12));
                     const double fromL = x[0][i] * sendL * agcL;
                     const double fromR = x[1][i] * sendR * agcR;
-                    x[2][i] = softClip(fromL + cross * (fromR - fromL));
-                    x[3][i] = softClip(fromR + cross * (fromL - fromR));
+                    // Feedback ceiling 0.5 (-6 dBFS): circulating feedback never
+                    // reaches full scale, so 1 ms self-oscillation stays smooth
+                    // even at 200 % Feedback and 100 % Wet.
+                    x[2][i] = softClip(fromL + cross * (fromR - fromL), 0.5);
+                    x[3][i] = softClip(fromR + cross * (fromL - fromR), 0.5);
                 }
             }
 

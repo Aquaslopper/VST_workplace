@@ -303,7 +303,8 @@ void testSelfOscillationStaysAtZeroDb()
             check(rig.peak() < 10.0, "feedback loop ran away");
             rig.run(silence, silence); // the live input leaves the delay
             rig.run(silence, silence); // only the feedback loop is left
-            check(rig.peak() > 0.3, "feedback loop died");
+            // The AGC holds the loop at its equilibrium (~0.2), not at 0 dB.
+            check(rig.peak() > 0.15, "feedback loop died");
             double sum = 0.0;
             for (const Sample value : rig.right) sum += static_cast<double>(value) * static_cast<double>(value);
             check(std::sqrt(sum / static_cast<double>(rig.right.size())) <= 1.0, "self-oscillation is louder than 0 dB");
@@ -877,6 +878,53 @@ void testShortDelaySelfOscillationStaysBounded()
 }
 
 template <typename Sample>
+void testShortDelayAllResoAndDriveTypesStayControlled()
+{
+    std::printf("[test] 1 ms feedback sweep across Reso and Drive types stays controlled below -6 dBFS\n");
+    for (const float reso : { 0.0f, 0.5f, 1.0f })
+        for (const int type : { 0, 1, 2, 3 })
+        {
+            auto p = wetOnly();
+            p.timeMs = 1.0;
+            p.filterFreqHz = 2000.0f;
+            p.filterReso = reso;
+            p.keepPitch = false;
+            p.driveType = type;
+            p.drive = 0.8f;
+            Rig<Sample> rig(48000.0, p);
+            const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
+            std::vector<Sample> outL(48000), outR(48000);
+            double peak = 0.0;
+            for (int block = 0; block < 187; ++block)
+            {
+                rig.params.feedback = static_cast<float>(block % 21) * 0.1f; // 0 %..200 %, cycling per block
+                rig.engine.process(rig.params, tone.data() + block * 256, tone.data() + block * 256,
+                                   outL.data() + block * 256, outR.data() + block * 256, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    const auto index = static_cast<std::size_t>(block * 256 + i);
+                    peak = std::max({ peak,
+                        std::abs(static_cast<double>(echo_echo::finiteOr(outL[index], Sample(1.0e9)))),
+                        std::abs(static_cast<double>(echo_echo::finiteOr(outR[index], Sample(1.0e9)))) });
+                }
+            }
+            check(peak <= 1.5, "1 ms feedback sweep spiked past +3.5 dBFS");
+
+            const std::vector<Sample> silence(48000, Sample(0));
+            rig.run(silence, silence); // self-oscillation only, last setting 180 %
+            double tailSteady = 0.0;
+            for (std::size_t i = 43200; i < rig.left.size(); ++i)
+            {
+                tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
+                    echo_echo::finiteOr(rig.left[i], Sample(1.0e9)))));
+                tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
+                    echo_echo::finiteOr(rig.right[i], Sample(1.0e9)))));
+            }
+            check(tailSteady <= 0.5, "1 ms self-oscillation settled above -6 dBFS");
+        }
+}
+
+template <typename Sample>
 void runAll()
 {
     testProcessBeforePrepareIsNoOp<Sample>();
@@ -903,6 +951,7 @@ void runAll()
     testDriveDownDoesNotSurge<Sample>();
     testDriveTypeSwitchAtHighQIsClickFree<Sample>();
     testShortDelaySelfOscillationStaysBounded<Sample>();
+    testShortDelayAllResoAndDriveTypesStayControlled<Sample>();
     testKeepPitchHoldsLevelAtHighSampleRate<Sample>();
     testBlockSizeDoesNotChangeTheSound<Sample>();
 }
