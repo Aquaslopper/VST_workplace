@@ -133,9 +133,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout PluginProcessor::createParam
 
     Range percentRange (0.0f, 100.0f, 1.0f);
     Range driveRange (0.0f, 100.0f, 1.0f);
-    // Feedback stops at unity (100 %): no over-unity range on the
-    // control. Skew centred on the 50 % default, so the knob's centre
-    // position is the default value.
     Range feedbackRange (0.0f, 100.0f, 1.0f);
     feedbackRange.setSkewForCentre (50.0f);
     Range bipolarRange (-100.0f, 100.0f, 1.0f);
@@ -198,22 +195,13 @@ void PluginProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     cachedBpm.store (120.0f, std::memory_order_relaxed);
     const int blockSize = juce::jmax (1, samplesPerBlock);
     const auto params = readParams (120.0);
-    // Both engines are prepared identically from the same params and sample rate;
-    // processInternal() only ever uses the one matching the buffer's sample type.
     engineFloat.prepare (sampleRate, blockSize, params);
     engineDouble.prepare (sampleRate, blockSize, params);
 
     bypassMix.reset (sampleRate, 0.02);
     bypassMix.setCurrentAndTargetValue (bypassValue->load (std::memory_order_relaxed) >= 0.5f ? 1.0f : 0.0f);
-
-    // Scratch (dry L/R + mono wet-R) is sized only here, never on the audio thread.
-    // processInternal() chunks any block larger than this into scratch-sized pieces,
-    // so a host block exceeding samplesPerBlock cannot overrun it.
     bypassScratchFloat.setSize (3, blockSize, false, true, true);
     bypassScratchDouble.setSize (3, blockSize, false, true, true);
-    // setSize(..., clearExistingData=false, ...) keeps the old contents on
-    // re-preparation, so zero explicitly: channel 2 (mono wet-R) must never
-    // contain stale samples from a previous block size / session.
     bypassScratchFloat.clear();
     bypassScratchDouble.clear();
 }
@@ -396,13 +384,9 @@ void PluginProcessor::processInternal (juce::AudioBuffer<Sample>& buffer)
                     return bypassScratchFloat;
             }();
             const int scratchCapacity = scratch.getNumSamples();
-            // Mono output and bypass blending borrow scratch channels 0..2, so they
-            // must be processed in scratch-sized chunks even when the host block is
-            // larger than the samplesPerBlock prepareToPlay() was told. Stereo without
-            // blending never touches the scratch. Never reallocate here.
             if ((blendBypass || mainOutput.getNumChannels() == 1) && scratchCapacity <= 0)
             {
-                buffer.clear(); // prepareToPlay() was never called; nothing safe to run
+                buffer.clear(); 
                 return;
             }
             const int chunkSize = (blendBypass || mainOutput.getNumChannels() == 1)
@@ -487,8 +471,6 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
 
     auto xml = getXmlFromBinary (data, sizeInBytes);
 
-    // The root tag "Echo Echo" is frozen for project compatibility, but its space makes the
-    // saved XML unparseable for JUCE, so rename it in memory before reading (8-byte JUCE header).
     const auto* text = static_cast<const char*> (data) + 8;
     if (xml == nullptr && juce::CharPointer_UTF8::isValidString (text, sizeInBytes - 8))
         xml = juce::parseXML (juce::String::fromUTF8 (text, sizeInBytes - 8)
@@ -501,16 +483,11 @@ void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
     juce::ValueTree restored (apvts.state.getType());
     restored.copyPropertiesAndChildrenFrom (juce::ValueTree::fromXml (*xml), nullptr);
 
-    // Older builds saved "nan" for some parameters: drop those values so the defaults load.
-    // Only inspect parameters that actually carry a "value": casting a missing
-    // property to double would invent a 0.0 that replaceState() then applies.
     for (auto parameter : restored)
         if (parameter.hasProperty ("value")
             && ! echo_echo::isFiniteValue (static_cast<double> (parameter.getProperty ("value"))))
             parameter.removeProperty ("value", nullptr);
 
-    // Flag first, so the audio thread starts fading the old delay tail out
-    // immediately, before the new parameter values take effect below.
     stateRestored.store (true, std::memory_order_release);
     apvts.replaceState (restored);
 }
