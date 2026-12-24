@@ -27,10 +27,10 @@ rules below are enforced by review and by headless-test compilation.
 
 - New DSP engines SHOULD live in a JUCE-free header
   (`plugins/<Name>/source/<Name>DSP.h` including only the standard library:
-  `<algorithm>`, `<cmath>`, `<cstdint>`, etc.), templated on `float`/`double`
-  like `EchoEchoDSP.h`, so headless tests compile with plain `g++`
+  `<algorithm>`, `<cmath>`, `<cstdint>`, etc.), templated on `float`/`double`,
+  so headless tests compile with plain `g++`
   (`AGENTS.md` §5, `tools/headless-test/README.md`).
-- Existing JUCE-coupled headers (e.g. `EchoEchoDSP.h` includes
+- Existing JUCE-coupled DSP headers (including
   `juce_audio_basics`/`juce_dsp`) are grandfathered; do not refactor them to
   JUCE-free as a drive-by. Refactor only when the issue asks for it.
 - The engine is the source of truth: parameter defaults and ranges live
