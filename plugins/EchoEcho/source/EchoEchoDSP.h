@@ -729,6 +729,7 @@ private:
         loopLowpass.reset();
         shapers = previousShapers = {};
         colorFilter.reset();
+        feedbackEnv = {};
     }
 
     // Read-before-write, so position d returns the input from exactly d samples ago.
@@ -774,7 +775,11 @@ private:
         // The one read-pointer advance for this sample, done after both taps above so
         // they share a read position. Exactly one advance per sample, matching the
         // one pushSample() per sample in processChunk(), keeps read/write in sync.
-        delay.popSample(channel);
+        // Advance with an explicit 4.0-sample delay instead of the default
+        // popSample(channel): the advance then never depends on whatever delay
+        // the last readHistory() left in the line, and Lagrange3rd taps stay
+        // at least three samples behind the write position.
+        delay.popSample(channel, static_cast<Sample>(4.0), true);
         return echo;
     }
 
@@ -858,14 +863,27 @@ private:
                     sendDriveGain += (driveGain - sendDriveGain) * sendGainAlpha;
                 const double safeDriveGain = sendDriveGain;
                 const double fb = static_cast<double>(feedback.getNextValue());
+                // At ultra-short delays the loop repeats so often that 200 % Feedback
+                // would apply 1000x more energy per second than at 1 s. Compress the
+                // excess above 0.98 towards 0.98 as the delay approaches 1 ms, so
+                // runaway growth takes ~200 ms instead of a few repeats; at >= 20 ms
+                // the full feedback is available.
+                const double shortDelayFactor = std::clamp((timeMs.getCurrentValue() - 1.0) / 19.0, 0.0, 1.0);
+                const double maxExcess = 0.04 + 0.96 * shortDelayFactor;
+                const double effectiveFb = fb <= 0.98 ? fb : 0.98 + std::min(fb - 0.98, maxExcess);
                 // Above 100 % Feedback, gently damp the send so self-oscillation
                 // settles near 0 dBFS instead of jumping straight to the loop
                 // ceiling (4/pi = 1.27 fundamental peak) on every repeat.
                 // No damping at or below 100 %, so the decay rate is untouched.
-                const double excessFeedbackDamping = 1.0 / (1.0 + 0.5 * std::max(0.0, fb - 1.0));
-                const double sendL = fb * excessFeedbackDamping / safeDriveGain;
-                const double sendR = (fb + static_cast<double>(feedbackOffset.getNextValue()))
+                const double excessFeedbackDamping = 1.0 / (1.0 + 0.5 * std::max(0.0, effectiveFb - 1.0));
+                const double sendL = effectiveFb * excessFeedbackDamping / safeDriveGain;
+                const double sendR = (effectiveFb + static_cast<double>(feedbackOffset.getNextValue()))
                     * excessFeedbackDamping / safeDriveGain;
+                // AGC envelope follower (2 ms attack, 80 ms release) at the
+                // oversampled rate, applied per sub-sample below.
+                const double oversampledRate = sampleRate * static_cast<double>(factor);
+                const double fbAttackAlpha = 1.0 - std::exp(-1.0 / (0.002 * oversampledRate));
+                const double fbReleaseAlpha = 1.0 - std::exp(-1.0 / (0.08 * oversampledRate));
 
                 for (std::size_t i = n * factor; i < (n + 1) * factor; ++i)
                 {
@@ -879,8 +897,19 @@ private:
                         }
                         x[c][i] = tailNow * guardedStep(colorFilter, static_cast<int>(c), shaped);
                     }
-                    const double fromL = x[0][i] * sendL;
-                    const double fromR = x[1][i] * sendR;
+                    // Automatic gain reduction on circulating feedback energy:
+                    // below 0.25 the gain stays at 1.0 (normal operation is
+                    // untouched); above it the send is compressed smoothly so
+                    // 1 ms self-oscillation swells around -6 dBFS instead of
+                    // exploding to a full-scale square wave.
+                    feedbackEnv[0] += (std::abs(x[0][i]) > feedbackEnv[0] ? fbAttackAlpha : fbReleaseAlpha)
+                        * (std::abs(x[0][i]) - feedbackEnv[0]);
+                    feedbackEnv[1] += (std::abs(x[1][i]) > feedbackEnv[1] ? fbAttackAlpha : fbReleaseAlpha)
+                        * (std::abs(x[1][i]) - feedbackEnv[1]);
+                    const double agcL = 1.0 / (1.0 + 2.5 * std::max(0.0, feedbackEnv[0] - 0.25));
+                    const double agcR = 1.0 / (1.0 + 2.5 * std::max(0.0, feedbackEnv[1] - 0.25));
+                    const double fromL = x[0][i] * sendL * agcL;
+                    const double fromR = x[1][i] * sendR * agcR;
                     x[2][i] = softClip(fromL + cross * (fromR - fromL));
                     x[3][i] = softClip(fromR + cross * (fromL - fromR));
                 }
@@ -1013,6 +1042,7 @@ private:
     juce::dsp::LinkwitzRileyFilter<double> loopLowpass;
     double colorLatency = 0.0, wobbleScale = 0.0;
     double sendDriveGain = 1.0, sendGainAlpha = 0.0; // slew-limited driveGain for the feedback send
+    std::array<double, 2> feedbackEnv {}; // per-channel AGC envelope follower (L, R)
     std::array<TanhShaper, 2> shapers, previousShapers;
     ResonantBandpass colorFilter;
 

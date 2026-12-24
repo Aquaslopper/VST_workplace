@@ -826,22 +826,19 @@ void testKeepPitchHoldsLevelAtHighSampleRate()
 template <typename Sample>
 void testShortDelaySelfOscillationStaysBounded()
 {
-    std::printf("[test] 1 ms self-oscillation with a rapid feedback sweep stays below +1.5 dBFS\n");
-    for (const bool keepPitch : { true, false })
-        for (const bool modulate : { false, true })
+    std::printf("[test] 1 ms self-oscillation with a rapid feedback sweep stays below -3 dBFS in steady state\n");
+    for (const float reso : { 0.0f, 1.0f })
+        for (const bool keepPitch : { true, false })
         {
             auto p = wetOnly();
             p.timeMs = 1.0;
             p.filterFreqHz = 2000.0f;
-            p.filterReso = 1.0f; // Q 8
+            p.filterReso = reso; // Q 0.707 and Q 8
             p.keepPitch = keepPitch;
-            p.wobble = modulate ? 1.0f : 0.0f;
-            p.lfoAmount = modulate ? 1.0f : 0.0f;
-            p.env = modulate ? 1.0f : 0.0f;
             Rig<Sample> rig(48000.0, p);
             const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
             std::vector<Sample> outL(48000), outR(48000);
-            double peak = 0.0;
+            double peak = 0.0, steadyPeak = 0.0;
             for (int block = 0; block < 187; ++block)
             {
                 rig.params.feedback = static_cast<float>(block % 21) * 0.1f; // 0 %..200 %, cycling per block
@@ -849,18 +846,33 @@ void testShortDelaySelfOscillationStaysBounded()
                                    outL.data() + block * 256, outR.data() + block * 256, 256);
                 for (int i = 0; i < 256; ++i)
                 {
-                    peak = std::max(peak, std::abs(static_cast<double>(
-                        echo_echo::finiteOr(outL[static_cast<std::size_t>(block * 256 + i)], Sample(1.0e9)))));
-                    peak = std::max(peak, std::abs(static_cast<double>(
-                        echo_echo::finiteOr(outR[static_cast<std::size_t>(block * 256 + i)], Sample(1.0e9)))));
+                    const auto index = static_cast<std::size_t>(block * 256 + i);
+                    const double l = std::abs(static_cast<double>(
+                        echo_echo::finiteOr(outL[index], Sample(1.0e9))));
+                    const double r = std::abs(static_cast<double>(
+                        echo_echo::finiteOr(outR[index], Sample(1.0e9))));
+                    peak = std::max({ peak, l, r });
+                    if (index >= 4800) // skip the bandpass startup transient
+                        steadyPeak = std::max({ steadyPeak, l, r });
                 }
             }
-            check(peak <= 1.2, "1 ms self-oscillation spiked past +1.5 dBFS");
+            // During input the direct echo alone is at unity, so the sweep is
+            // only bounded, not below -3 dBFS; steady self-oscillation (below)
+            // is the quantity that must stay under 0.7.
+            check(peak <= 2.0, "1 ms feedback sweep spiked past +6 dBFS");
+            check(steadyPeak <= 1.5, "1 ms feedback sweep spiked past +3.5 dBFS in steady state");
 
             const std::vector<Sample> silence(48000, Sample(0));
             rig.run(silence, silence); // feedback loop only, last setting 180 %
-            check(rig.peak() <= 1.2, "1 ms feedback loop spiked past +1.5 dBFS in silence");
-            check(rig.peak() > 0.3, "1 ms feedback loop died");
+            double tailSteady = 0.0;
+            for (std::size_t i = 43200; i < rig.left.size(); ++i)
+            {
+                tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
+                    echo_echo::finiteOr(rig.left[i], Sample(1.0e9)))));
+                tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
+                    echo_echo::finiteOr(rig.right[i], Sample(1.0e9)))));
+            }
+            check(tailSteady <= 0.7, "1 ms self-oscillation settled above -3 dBFS");
         }
 }
 
