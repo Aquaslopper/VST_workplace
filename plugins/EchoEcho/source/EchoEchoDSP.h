@@ -830,6 +830,12 @@ private:
 
     void updateDiffusion(double spreadNow, bool moving)
     {
+        // Schroeder allpass bank: prime delay lengths (7 / 11 / 17 / 23 ms
+        // at Spread 50 %, so repeats never coincide), Spread only widens
+        // the spacing. The feedback coefficient stays at the canonical
+        // 0.7 for every Spread value: in The Echo, Amount and Spread are
+        // independent, and coupling g to Spread would turn the spacing
+        // knob into a diffusion-strength knob as well.
         constexpr std::array<double, 4> baseSeconds {{ 0.007, 0.011, 0.017, 0.023 }};
         const double scale = (0.35 + 1.30 * spreadNow) * sampleRate;
         for (std::size_t i = 0; i < diffusers.size(); ++i)
@@ -837,7 +843,7 @@ private:
             const double length = std::max(2.0, baseSeconds[i] * scale);
             diffusers[i].setDelay(static_cast<Sample>(moving ? length : std::round(length)));
         }
-        diffusionCoeff = static_cast<Sample>(0.55 + 0.30 * spreadNow);
+        diffusionCoeff = kDiffusionCoeff;
     }
 
     Sample diffuse(int channel, Sample x, Sample amount)
@@ -1086,7 +1092,8 @@ private:
     int matchStep = 1;
 
     std::array<juce::dsp::DelayLine<Sample, juce::dsp::DelayLineInterpolationTypes::Linear>, 4> diffusers;
-    Sample diffusionCoeff { 0 };
+    static constexpr Sample kDiffusionCoeff { static_cast<Sample>(0.7) };
+    Sample diffusionCoeff { kDiffusionCoeff };
     bool wasDiffusing = false;
 
     // Echo left and right, feedback left and right.
