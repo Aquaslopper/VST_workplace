@@ -5,6 +5,7 @@
 // and does not instantiate the APVTS or GUI wrapper.
 
 #include "EchoEchoDSP.h"
+#include "PluginProcessor.h"
 
 #include <algorithm>
 #include <cmath>
@@ -827,56 +828,228 @@ void testKeepPitchHoldsLevelAtHighSampleRate()
 template <typename Sample>
 void testShortDelaySelfOscillationStaysBounded()
 {
-    std::printf("[test] 1 ms feedback sweep stays bounded and DC-free (no AGC, no feedback caps)\n");
-    for (const float reso : { 0.0f, 1.0f })
-        for (const bool keepPitch : { true, false })
-        {
-            auto p = wetOnly();
-            p.timeMs = 1.0;
-            p.filterFreqHz = 2000.0f;
-            p.filterReso = reso; // Q 0.707 and Q 8
-            p.keepPitch = keepPitch;
-            Rig<Sample> rig(48000.0, p);
-            const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
-            std::vector<Sample> outL(48000), outR(48000);
-            double peak = 0.0, steadyPeak = 0.0;
-            for (int block = 0; block < 187; ++block)
-            {
-                rig.params.feedback = static_cast<float>(block % 21) * 0.1f; // 0 %..200 %, cycling per block
-                rig.engine.process(rig.params, tone.data() + block * 256, tone.data() + block * 256,
-                                   outL.data() + block * 256, outR.data() + block * 256, 256);
-                for (int i = 0; i < 256; ++i)
-                {
-                    const auto index = static_cast<std::size_t>(block * 256 + i);
-                    const double l = std::abs(static_cast<double>(
-                        echo_echo::finiteOr(outL[index], Sample(1.0e9))));
-                    const double r = std::abs(static_cast<double>(
-                        echo_echo::finiteOr(outR[index], Sample(1.0e9))));
-                    peak = std::max({ peak, l, r });
-                    if (index >= 4800) // skip the bandpass startup transient
-                        steadyPeak = std::max({ steadyPeak, l, r });
-                }
-            }
-            // Clean architecture: no AGC or feedback caps, so a 200 % loop
-            // sustains at the soft-clip ceiling (fundamental up to 4/pi) but
-            // must stay bounded, finite, and DC-free via the DC blocker.
-            check(peak <= 2.0, "1 ms feedback sweep spiked past +6 dBFS");
-            check(steadyPeak <= 1.75, "1 ms feedback sweep spiked past +4.9 dBFS in steady state");
+    // Real DAW usage: a quiet tone seeds the loop, the input drops to
+    // silence, and Feedback is swept 50 % -> 200 % -> 0 %. The output must
+    // never clip, must never jump by more than +6 dB per 128-sample block
+    // once it is above -30 dBFS, and must stay DC-free.
+    std::printf("[test] 1 ms feedback sweep from silence: no bursts, no DC drift\n");
+    constexpr double rate = 48000.0;
+    constexpr int block = 128;
+    constexpr double seedSeconds = 0.5;
+    constexpr double sweepSeconds = 1.0;
+    const auto seed = sine<Sample>(static_cast<std::size_t>(seedSeconds * rate / block) * block,
+                                   rate, 440.0, 0.0158); // -36 dBFS, whole 128-sample blocks
+    const std::vector<Sample> silence(static_cast<std::size_t>(sweepSeconds * rate), Sample(0));
 
-            const std::vector<Sample> silence(48000, Sample(0));
-            rig.run(silence, silence); // feedback loop only, last setting 180 %
-            double tailSteady = 0.0, dcSum = 0.0;
-            for (std::size_t i = 43200; i < rig.left.size(); ++i)
+    for (const float reso : { 0.0f, 0.5f, 1.0f })
+        for (const bool keepPitch : { true, false })
+            for (const float drive : { 0.0f, 0.8f })
+                for (const int type : { 0, 1, 2, 3 })
+                    for (const float pan : { -1.0f, 0.0f, 1.0f })
+                    {
+                        auto p = wetOnly();
+                        p.timeMs = 1.0;
+                        p.filterFreqHz = 2000.0f;
+                        p.filterReso = reso;
+                        p.keepPitch = keepPitch;
+                        p.drive = drive;
+                        p.driveType = type;
+                        p.pan = pan;
+                        p.diffusionOn = true;
+                        p.diffusionSpread = 0.5f;
+                        p.diffusionAmount = 0.5f;
+                        Rig<Sample> rig(rate, p);
+
+                        double peak = 0.0;
+                        double prevBlockDb = 0.0;
+                        bool havePrevBlock = false;
+                        const auto processBlock = [&](const Sample* inL, const Sample* inR,
+                                                      Sample* outL, Sample* outR, double feedback)
+                        {
+                            rig.params.feedback = static_cast<float>(feedback);
+                            rig.engine.process(rig.params, inL, inR, outL, outR, block);
+                            double sumSquares = 0.0;
+                            for (int i = 0; i < block; ++i)
+                            {
+                                const double l = static_cast<double>(echo_echo::finiteOr(
+                                    outL[i], Sample(1.0e9)));
+                                const double r = static_cast<double>(echo_echo::finiteOr(
+                                    outR[i], Sample(1.0e9)));
+                                peak = std::max({ peak, std::abs(l), std::abs(r) });
+                                sumSquares += l * l + r * r;
+                            }
+                            const double rms = std::sqrt(sumSquares / (2.0 * block));
+                            const double blockDb = 20.0 * std::log10(rms + 1.0e-12);
+                            if (havePrevBlock && rms > 0.0316) // above -30 dBFS
+                                check(blockDb - prevBlockDb <= 6.0,
+                                      "1 ms feedback sweep jumped by more than +6 dB in one block");
+                            prevBlockDb = blockDb;
+                            havePrevBlock = true;
+                        };
+
+                        std::vector<Sample> outL(block), outR(block);
+                        for (std::size_t offset = 0; offset < seed.size(); offset += static_cast<std::size_t>(block))
+                            processBlock(seed.data() + offset, seed.data() + offset,
+                                         outL.data(), outR.data(), 0.5);
+
+                        std::vector<Sample> lastL, lastR;
+                        const auto tailStart = static_cast<std::size_t>(0.1 * rate); // last 100 ms
+                        for (std::size_t offset = 0; offset < silence.size(); offset += static_cast<std::size_t>(block))
+                        {
+                            const double t = static_cast<double>(offset) / rate / sweepSeconds;
+                            const double feedback = t < 0.5 ? 0.5 + 1.5 * (t / 0.5)
+                                                            : 2.0 * (1.0 - (t - 0.5) / 0.5);
+                            const bool inTail = offset + static_cast<std::size_t>(block) > silence.size() - tailStart;
+                            std::vector<Sample> blockL(block), blockR(block);
+                            processBlock(silence.data() + offset, silence.data() + offset,
+                                         blockL.data(), blockR.data(), feedback);
+                            if (inTail)
+                            {
+                                lastL.insert(lastL.end(), blockL.begin(), blockL.end());
+                                lastR.insert(lastR.end(), blockR.begin(), blockR.end());
+                            }
+                        }
+
+                        check(peak <= 0.85, "1 ms feedback sweep exceeded 0.85 (-1.4 dBFS)");
+                        double meanL = 0.0, meanR = 0.0;
+                        for (std::size_t i = 0; i < lastL.size(); ++i)
+                        {
+                            meanL += static_cast<double>(lastL[i]);
+                            meanR += static_cast<double>(lastR[i]);
+                        }
+                        meanL /= static_cast<double>(lastL.size());
+                        meanR /= static_cast<double>(lastR.size());
+                        check(std::abs(meanL) <= 0.005, "1 ms self-oscillation drifted into DC offset (L)");
+                        check(std::abs(meanR) <= 0.005, "1 ms self-oscillation drifted into DC offset (R)");
+                    }
+}
+
+namespace
+{
+
+void setApvtsValue (PluginProcessor& proc, const char* id, float rawValue)
+{
+    if (auto* param = proc.apvts.getParameter (id))
+        param->setValue (param->convertTo0to1 (rawValue));
+}
+
+void setApvtsExtremes (PluginProcessor& proc)
+{
+    setApvtsValue (proc, "time", 1.0f);         // 1 ms
+    setApvtsValue (proc, "filter_freq", 2000.0f);
+    setApvtsValue (proc, "filter_reso", 100.0f);
+    setApvtsValue (proc, "drive", 100.0f);
+    setApvtsValue (proc, "drive_type", 3.0f);    // TUBE
+    setApvtsValue (proc, "pan", 100.0f);
+    setApvtsValue (proc, "diffusion", 1.0f);
+    setApvtsValue (proc, "dry_wet", 100.0f);
+    setApvtsValue (proc, "keep_pitch", 1.0f);
+    setApvtsValue (proc, "feedback", 50.0f);
+}
+
+// Runs the seed tone at 50 % feedback, then silence while Feedback is
+// automated 50 % -> 200 % -> 0 %. Returns the output peak; sets finiteOk
+// and processAllocations from the in-place processBlock calls.
+template <typename Sample>
+double runProcessorScenario (PluginProcessor& proc, int channels, bool& finiteOk, int& processAllocations)
+{
+    constexpr int block = 256;
+    const auto seed = sine<Sample>(19 * block, 48000.0, 440.0, 0.0158); // -36 dBFS, whole blocks
+    juce::AudioBuffer<Sample> buffer (channels, block);
+    juce::MidiBuffer midi;
+    double peak = 0.0;
+    finiteOk = true;
+
+    const auto fill = [&](const Sample* source)
+    {
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < block; ++i)
+                buffer.setSample (ch, i, source != nullptr ? source[i] : Sample (0));
+    };
+    const auto process = [&]()
+    {
+        proc.processBlock (buffer, midi);
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < block; ++i)
             {
-                tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
-                    echo_echo::finiteOr(rig.left[i], Sample(1.0e9)))));
-                tailSteady = std::max(tailSteady, std::abs(static_cast<double>(
-                    echo_echo::finiteOr(rig.right[i], Sample(1.0e9)))));
-                dcSum += 0.5 * (static_cast<double>(rig.left[i]) + static_cast<double>(rig.right[i]));
+                const double v = static_cast<double> (buffer.getSample (ch, i));
+                finiteOk = finiteOk && std::isfinite (v);
+                peak = std::max (peak, std::abs (v));
             }
-            check(tailSteady <= 1.5, "1 ms self-oscillation spiked past +3.5 dBFS");
-            check(std::abs(dcSum / 4800.0) <= 0.01, "1 ms self-oscillation drifted into DC offset");
-        }
+    };
+
+    countAllocations = true;
+    allocations = 0;
+    for (std::size_t offset = 0; offset < seed.size(); offset += static_cast<std::size_t> (block))
+    {
+        fill (seed.data() + offset);
+        process ();
+    }
+    for (int step = 1; step <= 16; ++step) // 50 % -> 200 %
+    {
+        setApvtsValue (proc, "feedback", 50.0f + 150.0f * step / 16.0f);
+        fill (nullptr);
+        process ();
+    }
+    for (int step = 0; step < 16; ++step) // hold at 200 %
+    {
+        fill (nullptr);
+        process ();
+    }
+    for (int step = 1; step <= 16; ++step) // 200 % -> 0 %
+    {
+        setApvtsValue (proc, "feedback", 200.0f * (1.0f - step / 16.0f));
+        fill (nullptr);
+        process ();
+    }
+    countAllocations = false;
+    processAllocations = allocations;
+    return peak;
+}
+
+} // namespace
+
+void testPluginProcessorInPlaceAndApvts()
+{
+    std::printf ("[test] PluginProcessor in-place buffers + APVTS extremes stay bounded and allocation-free\n");
+
+    { // float, stereo
+        PluginProcessor proc;
+        setApvtsExtremes (proc);
+        proc.prepareToPlay (48000.0, 256);
+        bool finiteOk = false;
+        int processAllocations = -1;
+        const double peak = runProcessorScenario<float> (proc, 2, finiteOk, processAllocations);
+        check (finiteOk, "PluginProcessor (float stereo) produced a NaN or Inf");
+        check (peak <= 0.95, "PluginProcessor (float stereo) exceeded 0.95 (< 0 dBFS)");
+        check (processAllocations == 0, "PluginProcessor (float stereo) allocated during processBlock");
+    }
+    { // double, stereo
+        PluginProcessor proc;
+        setApvtsExtremes (proc);
+        proc.prepareToPlay (48000.0, 256);
+        bool finiteOk = false;
+        int processAllocations = -1;
+        const double peak = runProcessorScenario<double> (proc, 2, finiteOk, processAllocations);
+        check (finiteOk, "PluginProcessor (double stereo) produced a NaN or Inf");
+        check (peak <= 0.95, "PluginProcessor (double stereo) exceeded 0.95 (< 0 dBFS)");
+        check (processAllocations == 0, "PluginProcessor (double stereo) allocated during processBlock");
+    }
+    { // float, mono (in-place single channel)
+        PluginProcessor proc;
+        juce::AudioProcessor::BusesLayout layout;
+        layout.inputBuses.add (juce::AudioChannelSet::mono ());
+        layout.outputBuses.add (juce::AudioChannelSet::mono ());
+        check (proc.setBusesLayout (layout), "PluginProcessor rejected a mono bus layout");
+        setApvtsExtremes (proc);
+        proc.prepareToPlay (48000.0, 256);
+        bool finiteOk = false;
+        int processAllocations = -1;
+        const double peak = runProcessorScenario<float> (proc, 1, finiteOk, processAllocations);
+        check (finiteOk, "PluginProcessor (float mono) produced a NaN or Inf");
+        check (peak <= 0.95, "PluginProcessor (float mono) exceeded 0.95 (< 0 dBFS)");
+        check (processAllocations == 0, "PluginProcessor (float mono) allocated during processBlock");
+    }
 }
 
 template <typename Sample>
@@ -978,6 +1151,7 @@ int main()
     runAll<float>();
     std::printf("== double ==\n");
     runAll<double>();
+    testPluginProcessorInPlaceAndApvts();
     check(allocations == 0, "process() allocated on the heap");
     std::printf("EchoEcho DSP tests: %s (%d failure(s))\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;

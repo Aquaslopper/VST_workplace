@@ -910,13 +910,16 @@ private:
                 const double fbR = fbL + static_cast<double>(feedbackOffset.getNextValue());
                 // Feedback up to 100 % stays completely linear. Above that,
                 // only the excess over 1.0 is soft-limited: softClip's knee
-                // sits at 0.75 * ceiling, so a ceiling of 1/3 puts the knee
-                // at 0.25 and the effective feedback asymptotes smoothly at
-                // 4/3 instead of doubling every 1 ms round trip. Stability
-                // still comes from the bounded filter state, the oversampled
-                // soft-clip below, and the DC blocker in the safety pass.
+                // sits at 0.75 * ceiling, so a ceiling of 0.2 puts the knee
+                // at 0.15 and the effective feedback asymptotes smoothly at
+                // 1.2 instead of doubling every 1 ms round trip. At 1.2 the
+                // loop grows at most +1.6 dB per round trip, so a 1 ms
+                // self-oscillation blooms over tens of milliseconds rather
+                // than exploding in a few. Stability still comes from the
+                // bounded filter state, the oversampled soft-clip below,
+                // and the DC blocker in the safety pass.
                 const auto limitExcess = [](double fb) noexcept {
-                    return std::min(fb, 1.0) + softClip(std::max(0.0, fb - 1.0), 1.0 / 3.0);
+                    return std::min(fb, 1.0) + softClip(std::max(0.0, fb - 1.0), 0.2);
                 };
                 const double sendL = limitExcess(fbL) / safeDriveGain;
                 const double sendR = limitExcess(fbR) / safeDriveGain;
@@ -935,8 +938,13 @@ private:
                     }
                     const double fromL = x[0][i] * sendL;
                     const double fromR = x[1][i] * sendR;
-                    x[2][i] = softClip(fromL + cross * (fromR - fromL), 1.0);
-                    x[3][i] = softClip(fromR + cross * (fromL - fromR), 1.0);
+                    // The feedback channels saturate at 0.6, not 1.0: a loop
+                    // saturated to +/-1 makes the bandpass output a
+                    // fundamental peaking at 4/pi * 1.0 = 1.27, so a 0.6
+                    // ceiling keeps even a fully self-oscillating 1 ms loop
+                    // below 0 dBFS with no output limiter or AGC.
+                    x[2][i] = softClip(fromL + cross * (fromR - fromL), 0.6);
+                    x[3][i] = softClip(fromR + cross * (fromL - fromR), 0.6);
                 }
             }
 
