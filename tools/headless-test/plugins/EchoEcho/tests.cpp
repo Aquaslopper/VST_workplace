@@ -824,6 +824,47 @@ void testKeepPitchHoldsLevelAtHighSampleRate()
 }
 
 template <typename Sample>
+void testShortDelaySelfOscillationStaysBounded()
+{
+    std::printf("[test] 1 ms self-oscillation with a rapid feedback sweep stays below +1.5 dBFS\n");
+    for (const bool keepPitch : { true, false })
+        for (const bool modulate : { false, true })
+        {
+            auto p = wetOnly();
+            p.timeMs = 1.0;
+            p.filterFreqHz = 2000.0f;
+            p.filterReso = 1.0f; // Q 8
+            p.keepPitch = keepPitch;
+            p.wobble = modulate ? 1.0f : 0.0f;
+            p.lfoAmount = modulate ? 1.0f : 0.0f;
+            p.env = modulate ? 1.0f : 0.0f;
+            Rig<Sample> rig(48000.0, p);
+            const auto tone = sine<Sample>(48000, 48000.0, 2000.0, 1.0);
+            std::vector<Sample> outL(48000), outR(48000);
+            double peak = 0.0;
+            for (int block = 0; block < 187; ++block)
+            {
+                rig.params.feedback = static_cast<float>(block % 21) * 0.1f; // 0 %..200 %, cycling per block
+                rig.engine.process(rig.params, tone.data() + block * 256, tone.data() + block * 256,
+                                   outL.data() + block * 256, outR.data() + block * 256, 256);
+                for (int i = 0; i < 256; ++i)
+                {
+                    peak = std::max(peak, std::abs(static_cast<double>(
+                        echo_echo::finiteOr(outL[static_cast<std::size_t>(block * 256 + i)], Sample(1.0e9)))));
+                    peak = std::max(peak, std::abs(static_cast<double>(
+                        echo_echo::finiteOr(outR[static_cast<std::size_t>(block * 256 + i)], Sample(1.0e9)))));
+                }
+            }
+            check(peak <= 1.2, "1 ms self-oscillation spiked past +1.5 dBFS");
+
+            const std::vector<Sample> silence(48000, Sample(0));
+            rig.run(silence, silence); // feedback loop only, last setting 180 %
+            check(rig.peak() <= 1.2, "1 ms feedback loop spiked past +1.5 dBFS in silence");
+            check(rig.peak() > 0.3, "1 ms feedback loop died");
+        }
+}
+
+template <typename Sample>
 void runAll()
 {
     testProcessBeforePrepareIsNoOp<Sample>();
@@ -849,6 +890,7 @@ void runAll()
     testKeepPitchHoldsLevelAndTime<Sample>();
     testDriveDownDoesNotSurge<Sample>();
     testDriveTypeSwitchAtHighQIsClickFree<Sample>();
+    testShortDelaySelfOscillationStaysBounded<Sample>();
     testKeepPitchHoldsLevelAtHighSampleRate<Sample>();
     testBlockSizeDoesNotChangeTheSound<Sample>();
 }

@@ -265,7 +265,7 @@ public:
         for (int start = 0; start < numSamples;)
         {
             const double shortest = std::min({ shortestTarget, heads[0], heads[1], spliceFrom[0], spliceFrom[1] });
-            const int safeLength = static_cast<int>(0.55 * 0.75 * shortest - colorLatency) - 2;
+            const int safeLength = static_cast<int>(0.55 * 0.75 * shortest - colorLatency) - 4; // Lagrange3rd lookahead margin
             const int count = std::min(numSamples - start, std::clamp(safeLength, 1, kChunk));
             processChunk(p, diffusing, inL + start, inR + start, outL + start, outR + start, count);
             start += count;
@@ -452,7 +452,7 @@ private:
             // head + offset with offset already reduced by colorLatency.
             // Searching without that shift aligns the wrong phase at high
             // oversampling latency. readHistory() clamps the shifted
-            // positions safely into [2, maxDelay].
+            // positions safely into [4, maxDelay].
             for (int k = 0; k < length; ++k)
                 matchOld[i][static_cast<std::size_t>(k)] = static_cast<float>(
                     readHistory(channel, spliceFrom[i] - colorLatency - ahead
@@ -707,7 +707,10 @@ private:
 
     double delaySamples(double milliseconds) const noexcept
     {
-        return std::clamp(milliseconds * 0.001 * sampleRate, 4.0, maxDelay);
+        // Never let a head collapse into the oversampler latency / interpolator
+        // dead-zone: even at 1 ms the head must stay 6 samples past colorLatency.
+        const double minDelaySamples = std::min(colorLatency + 6.0, maxDelay);
+        return std::clamp(milliseconds * 0.001 * sampleRate, minDelaySamples, maxDelay);
     }
 
     // Zero the whole delay line and resynchronise its read/write pointers. Pushing only a few
@@ -736,7 +739,11 @@ private:
         if (channel < 0 || channel > 1 || maxDelay <= 0.0)
             return Sample(0);
 
-        position = std::clamp(position, 2.0, maxDelay);
+        // Lagrange3rd taps [position - 1, position, position + 1, position + 2], so a
+        // floor of 4.0 keeps every tap at least three samples behind the write
+        // position: a 1- or 0-sample read would close an instantaneous feedback loop
+        // that explodes at 1 ms once modulation/colorLatency eat into the head.
+        position = std::clamp(position, 4.0, maxDelay);
         const Sample value = delay.popSample(channel, static_cast<Sample>(position), false);
         return position <= recorded ? value : Sample(0);
     }
@@ -851,8 +858,14 @@ private:
                     sendDriveGain += (driveGain - sendDriveGain) * sendGainAlpha;
                 const double safeDriveGain = sendDriveGain;
                 const double fb = static_cast<double>(feedback.getNextValue());
-                const double sendL = fb / safeDriveGain;
-                const double sendR = (fb + static_cast<double>(feedbackOffset.getNextValue())) / safeDriveGain;
+                // Above 100 % Feedback, gently damp the send so self-oscillation
+                // settles near 0 dBFS instead of jumping straight to the loop
+                // ceiling (4/pi = 1.27 fundamental peak) on every repeat.
+                // No damping at or below 100 %, so the decay rate is untouched.
+                const double excessFeedbackDamping = 1.0 / (1.0 + 0.5 * std::max(0.0, fb - 1.0));
+                const double sendL = fb * excessFeedbackDamping / safeDriveGain;
+                const double sendR = (fb + static_cast<double>(feedbackOffset.getNextValue()))
+                    * excessFeedbackDamping / safeDriveGain;
 
                 for (std::size_t i = n * factor; i < (n + 1) * factor; ++i)
                 {
@@ -946,14 +959,17 @@ private:
         return isSafeState(state) ? state : Value(0);
     }
 
-    // Hard safety clamp for the feedback write path only: even 200 % Feedback at
-    // Q 8.0 cannot push more than +/-4 into the delay line, so a loud input plus
-    // resonant feedback cannot build a violent spike. Normal operation stays well
-    // inside this (processColor() soft-clips the feedback to +/-1).
+    // Safety clamp for the feedback write path only: even 200 % Feedback at
+    // Q 8.0 cannot push more than +/-2 into the delay line. This stays a hard
+    // clamp, not a soft-clip: the write carries the (possibly loud) input
+    // injection, and soft-clipping it at base rate would distort loud inputs
+    // before the oversampled stage. Saturation is already smooth there
+    // (processColor() soft-clips the feedback to +/-1), and the >100 %
+    // feedback damping keeps 1 ms self-oscillation near 0 dBFS.
     template <typename Value>
     static Value clampedFeedback(Value state) noexcept
     {
-        return std::clamp(boundedState(state), Value(-4), Value(4));
+        return std::clamp(boundedState(state), Value(-2), Value(2));
     }
 
     template <typename Filter, typename Value>
