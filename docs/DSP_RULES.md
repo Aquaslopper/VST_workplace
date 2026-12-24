@@ -94,11 +94,8 @@ Consequences, all mandatory to respect:
   centre position is the default value. Feedback gain itself stays
   linear — a parameter means what it says (rule 2).
 - The right-channel offset (`feedback_offset_r`, `−100…+100 %`) is a
-  *sum* with the left feedback. The DSP clamps that sum to
-  `[0, 100 %]`, so the right channel can never exceed `100 %`
-  feedback, and never goes negative either. This clamp is a house
-  convention: the manual only says the knob adds/subtracts feedback
-  on the right channel and publishes no range or clamp.
+  *sum* with the left feedback. The DSP caps that sum at unity, so the
+  right channel can never exceed `100 %` feedback either.
 - Every `setSkewForCentre` call must have an interior centre and a
   documented reason. Audit table (EchoEcho, the only plugin using
   skews):

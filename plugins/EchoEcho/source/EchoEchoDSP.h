@@ -933,11 +933,10 @@ private:
                     sendDriveGain += (driveGain - sendDriveGain) * sendGainAlpha;
                 const double safeDriveGain = sendDriveGain;
                 const double fbL = static_cast<double>(feedback.getNextValue());
-                // Offset R is an additive +-100 % on the left feedback,
-                // clamped to the feedback amount range [0, 1]: the right
-                // channel never exceeds 100 % feedback (no 200 % on the
-                // right) and never goes negative either.
-                const double fbR = std::clamp(fbL + static_cast<double>(feedbackOffset.getNextValue()), 0.0, 1.0);
+                // The right-channel offset is a +-100 % addition, so cap
+                // the sum at unity: the right channel must never exceed
+                // 100 % feedback either (no 200 % on the right).
+                const double fbR = std::min(1.0, fbL + static_cast<double>(feedbackOffset.getNextValue()));
                 // The feedback gain is used as given, divided by the
                 // drive gain only. The loop is bounded physically by the
                 // static softClip on the feedback product below
