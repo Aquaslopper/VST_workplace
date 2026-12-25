@@ -2,6 +2,11 @@
 
 Strict behavioral and coding rules for all AI agents working in this repository.
 
+> ## [!CAUTION]
+> **`juce::AudioProcessorValueTreeState` (`APVTS`) is NOT the recommended codebase in this repo and MUST NOT be used by agents for new code.**
+> The only exception is an explicit, written user instruction for that specific plugin.
+
+
 ## MANDATORY: DSP Rules
 
 Before modifying any DSP or audio-thread code, you MUST read and follow
@@ -28,7 +33,7 @@ stop and ask first.
 - Before building or modifying any plugin UI, meter, visualizer, keyboard, or file browser, read `docs/juce-ui-catalog.md`.
 - Use JUCE DSP primitives rather than implementing manual biquads, naive un-bandlimited oscillators, raw delay buffers, or custom compressors from scratch, unless the user explicitly requests a specific algorithm unavailable in `juce::dsp`. Audit native APIs for real-time safety: JUCE Synthesiser uses locks.
 - Use native JUCE UI components (`MidiKeyboardComponent`, `AudioVisualiserComponent`, `AudioThumbnail`, `TabbedComponent`, `Slider`, `FileChooser`, etc.) styled with `HardwareLookAndFeel` rather than hand-coding custom keyboards, waveform renderers, or modal dialogs from scratch—while preserving existing custom `<PluginName>Editor` layouts when modernizing existing plugins.
-- Before finishing any plugin task, run CMake configure/build for all active targets and the applicable existing `tools/headless-test` suite, following its README. Report any unavailable dependencies or coverage gaps; the existing APVTS harness does not test the host wrapper.
+- Before finishing any plugin task, run CMake configure/build for all active targets and the applicable existing `tools/headless-test` suite, following its README. Report any unavailable dependencies or coverage gaps; the existing headless harness does not test the host wrapper.
 
 ## 3. Real-Time Audio & CPU Performance (Zero CPU Hogs)
 - Treat the audio processing thread (`processBlock()` / real-time audio thread) as strictly real-time safe.
@@ -39,6 +44,7 @@ stop and ask first.
 - Note: Release builds enable `/fp:fast` on MSVC; do not rely on `std::isnan`/`std::isinf` checks under `/fp:fast`.
 
 ## 4. Shared Default UI & JUCE VST3 Plugin Rules
+- **No `APVTS` for new code (see caution at the top).**
 - Ship every plugin with the shared hardware UI base set in `shared/` (`PluginUI`, `BasePluginEditor`, `HardwareLookAndFeel`, embedded `Satoshi` fonts): link `PluginUI` in `CMakeLists.txt`, return `true` from `hasEditor()`, and return `new BasePluginEditor(*this)` from `createEditor()` (do not create per-plugin `PluginEditor` boilerplate unless custom controls beyond rotary knobs are explicitly requested).
 - Organize related parameters into `juce::AudioProcessorParameterGroup` columns when appropriate so `BasePluginEditor` renders grouped hardware columns automatically; ungrouped parameters are arranged automatically in a balanced rotary grid.
 - Set `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0` on non-MIDI plugins so JUCE does not expose 2,048 dummy MIDI CC parameters to FL Studio.
@@ -55,7 +61,7 @@ stop and ask first.
 - After any DSP or `processBlock()` change, build and run the manual ASan+UBSan harness. It is deliberately not part of CMake or CI, and a green run does NOT cover the GUI or VST3 validation — pluginval in CI still owns those.
 - **Plugins without `APVTS`** (DSP inside `PluginProcessor.cpp`, plain `addParameterGroup()` / `addParameter()`): run `./tools/headless-test/build.sh plugins/<Name>` then `tools/headless-test/build/harness 1`. It needs no CMake/X11 and auto-clones the pinned JUCE tag (`8.0.18-security`). Use `tools/headless-test/plugins/XenoKoi/tests.cpp` as the template.
 - IF USER CHOSE **using `juce::AudioProcessorValueTreeState` (`APVTS`) or with a JUCE-free DSP header** (e.g., `plugins/Prophet5/source/Prophet5DSP.h`): **do NOT modify** `tools/headless-test/build.sh`, `juce_ap_headless_partial.cpp`, `juce_ap_editor_partial.cpp`, or `stubs/` to pull in `APVTS`, `juce_data_structures`, or `juce_gui_basics`. Instead, write a standalone pure-C++ ASan+UBSan test suite under `tools/headless-test/plugins/<Name>/tests.cpp` that includes only the JUCE-free DSP header and compile/run it directly with `g++` (see `tools/headless-test/plugins/Prophet5/tests.cpp` as the template and `tools/headless-test/README.md`). Leave `APVTS`/host wrapper checks to `pluginval` in CI.
-- **Never do JUCE-free DSP header**, only the User can make this choice or present you a code with APVTS. This choice is not yours to make.
+- **Never introduce `APVTS` or a JUCE-free DSP header on your own.** Only the user can make that choice, or present you existing code with `APVTS`. This choice is not yours to make. If a task would require `APVTS` and the user did not explicitly ask for it, stop and **Inform the User**.
 - Before trusting results on a different plugin, read `tools/headless-test/README.md` (honest limits): GUI stubbed, JUCE-version-coupled to 8.0.18-security, auto-stubs are only safe for symbols never called headless, and test suites are per-plugin.
 - **Prevent hangs & enforce timeouts:** Always run `tools/headless-test` commands with an explicit timeout (e.g. `timeout 120s bash run.sh`).
 - If a run times out, immediately diagnose whether it stalled during CMake/JUCE compilation or inside the test binary execution:
