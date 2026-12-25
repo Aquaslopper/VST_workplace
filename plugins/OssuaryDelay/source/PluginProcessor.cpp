@@ -297,7 +297,10 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     dcAlpha = std::exp(-kTwoPi * kDcBlockerHz / currentSampleRate);
     delayGlideAlpha = 1.0 - std::exp(-kTwoPi * kDelayGlideHz / currentSampleRate);
 
-    const double baseDelay = std::clamp(effectiveTimeMilliseconds() * 0.001 * currentSampleRate,
+    // JUCE only guarantees playhead position inside processBlock, so seed the
+    // glide with the free Time value; the first audio block applies any
+    // synced division.
+    const double baseDelay = std::clamp(static_cast<double>(timeParam->get()) * 0.001 * currentSampleRate,
                                         1.0, maxDelaySamples);
     smoothedDelaySamples.fill(baseDelay);
 
