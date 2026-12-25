@@ -81,6 +81,28 @@ float parseDb(const juce::String& text)
     return static_cast<float>(text.trim().trimCharactersAtEnd("dB").getDoubleValue());
 }
 
+juce::StringArray makeDivisionChoices()
+{
+    juce::StringArray choices;
+    for (const char* base : { "1/2", "1/4", "1/8", "1/16", "1/32", "1/64", "1/128" })
+    {
+        choices.add(base);
+        choices.add(juce::String(base) + "T");
+        choices.add(juce::String(base) + ".");
+    }
+    return choices;
+}
+
+double divisionSeconds(int index, double bpm)
+{
+    // Whole note = 4 beats = 240/BPM seconds; triplet x2/3, dotted x3/2.
+    double fraction = 0.5;
+    for (int i = 0; i < index / 3; ++i)
+        fraction *= 0.5;
+    const double factor = index % 3 == 1 ? 2.0 / 3.0 : index % 3 == 2 ? 1.5 : 1.0;
+    return fraction * factor * 240.0 / bpm;
+}
+
 juce::AudioParameterFloat* addFloatParam(juce::AudioProcessorParameterGroup& group,
                                          const char* id, const char* name,
                                          juce::NormalisableRange<float> range, float defaultValue,
@@ -112,8 +134,16 @@ PluginProcessor::PluginProcessor()
                                          juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 35.0f,
                                          "%", formatPercent, parsePercent);
     mixParam = addFloatParam(*delayGroup, "mix", "Mix",
-                                    juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 40.0f,
+                                    juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f,
                                     "%", formatPercent, parsePercent);
+
+    auto* sync = new juce::AudioParameterBool(juce::ParameterID("sync", 1), "Sync", false);
+    delayGroup->addChild(std::unique_ptr<juce::AudioParameterBool>(sync));
+    syncParam = sync;
+    auto* division = new juce::AudioParameterChoice(juce::ParameterID("division", 1), "Division",
+                                                     makeDivisionChoices(), 3);
+    delayGroup->addChild(std::unique_ptr<juce::AudioParameterChoice>(division));
+    divisionParam = division;
 
     auto mutationGroup = std::make_unique<juce::AudioProcessorParameterGroup>("mutation", "Mutation", "|");
     lpfParam = addFloatParam(*mutationGroup, "lpf", "LPF",
@@ -215,6 +245,30 @@ double PluginProcessor::coefficientForCutoffHz(double cutoffHz) const noexcept
     return 1.0 - std::exp(-kTwoPi * clampedHz / currentSampleRate);
 }
 
+double PluginProcessor::effectiveTimeMilliseconds() const
+{
+    const double freeTimeMs = static_cast<double>(timeParam->get());
+    if (! syncParam->get())
+        return freeTimeMs;
+
+    double bpm = 0.0;
+    if (auto* playHead = getPlayHead())
+    {
+        if (auto position = playHead->getPosition())
+        {
+            if (auto tempo = position->getBpm())
+                bpm = *tempo;
+        }
+    }
+
+    // No usable tempo (no transport info): fall back to the free Time knob.
+    if (!(bpm > 0.0 && bpm <= 1000.0))
+        return freeTimeMs;
+
+    const double syncedMs = divisionSeconds(divisionParam->getIndex(), bpm) * 1000.0;
+    return std::clamp(syncedMs, 1.0, kMaxDelayMs);
+}
+
 void PluginProcessor::resetDspState()
 {
     delayLine.reset();
@@ -243,7 +297,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     dcAlpha = std::exp(-kTwoPi * kDcBlockerHz / currentSampleRate);
     delayGlideAlpha = 1.0 - std::exp(-kTwoPi * kDelayGlideHz / currentSampleRate);
 
-    const double baseDelay = std::clamp(static_cast<double>(timeParam->get()) * 0.001 * currentSampleRate,
+    const double baseDelay = std::clamp(effectiveTimeMilliseconds() * 0.001 * currentSampleRate,
                                         1.0, maxDelaySamples);
     smoothedDelaySamples.fill(baseDelay);
 
@@ -317,7 +371,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
 
     // Read each parameter once per block and hand the values to the smoothers.
     const double baseDelaySamples = std::clamp(
-        static_cast<double>(timeParam->get()) * 0.001 * currentSampleRate, 1.0, maxDelaySamples);
+        effectiveTimeMilliseconds() * 0.001 * currentSampleRate, 1.0, maxDelaySamples);
     feedbackSmooth.setTargetValue(std::clamp(static_cast<double>(feedbackParam->get()) * 0.01, 0.0, 1.0));
     lpfCoeffSmooth.setTargetValue(coefficientForCutoffHz(static_cast<double>(lpfParam->get())));
     warpMsSmooth.setTargetValue(std::clamp(static_cast<double>(warpParam->get()), 0.0, kMaxWarpMs));
@@ -360,7 +414,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
         const double warpSin = std::sin(pulseAngle);
         const double sliceGate = 0.5 - 0.5 * std::cos(pulseAngle);
         const double warpSamples = warpMs * 0.001 * currentSampleRate;
-        const double grindDrive = 1.0 + 3.0 * grind;
+        const double grindDrive = 1.0 + 7.0 * grind;
 
         for (int channel = 0; channel < numChannels; ++channel)
         {
@@ -410,8 +464,9 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
                                                    -kSafetyClamp, kSafetyClamp);
             delayLine.pushSample(channel, static_cast<float>(writeSample));
 
-            const double wet = mix == 0.0 ? 0.0 : mix * loopSignal;
-            double output = sanitize((input + wet) * outputGain);
+            const double dryPart = mix == 0.0 ? input : mix == 1.0 ? 0.0 : (1.0 - mix) * input;
+            const double wetPart = mix == 0.0 ? 0.0 : mix * loopSignal;
+            double output = sanitize((dryPart + wetPart) * outputGain);
             output = std::clamp(output, -kSafetyClamp, kSafetyClamp);
 
             const double magnitude = std::abs(output);
@@ -453,8 +508,15 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
     auto xml = std::make_unique<juce::XmlElement>("ossuarydelay");
     for (auto* parameter : getParameters())
     {
+        auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(parameter);
+        if (withId == nullptr)
+            continue;
         if (auto* floatParam = dynamic_cast<juce::AudioParameterFloat*>(parameter))
-            xml->setAttribute(floatParam->paramID, static_cast<double>(floatParam->get()));
+            xml->setAttribute(withId->paramID, static_cast<double>(floatParam->get()));
+        else if (auto* boolParam = dynamic_cast<juce::AudioParameterBool*>(parameter))
+            xml->setAttribute(withId->paramID, boolParam->get() ? 1.0 : 0.0);
+        else if (auto* choiceParam = dynamic_cast<juce::AudioParameterChoice*>(parameter))
+            xml->setAttribute(withId->paramID, static_cast<double>(choiceParam->getIndex()));
     }
     copyXmlToBinary(*xml, destData);
 }
@@ -467,14 +529,23 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 
     for (auto* parameter : getParameters())
     {
+        auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(parameter);
+        if (withId == nullptr || ! xmlState->hasAttribute(withId->paramID))
+            continue;
+        const double stored = xmlState->getDoubleAttribute(withId->paramID, 0.0);
         if (auto* floatParam = dynamic_cast<juce::AudioParameterFloat*>(parameter))
         {
-            if (xmlState->hasAttribute(floatParam->paramID))
-            {
-                const float rawValue = static_cast<float>(
-                    xmlState->getDoubleAttribute(floatParam->paramID, floatParam->get()));
-                floatParam->setValueNotifyingHost(floatParam->convertTo0to1(rawValue));
-            }
+            floatParam->setValueNotifyingHost(floatParam->convertTo0to1(static_cast<float>(stored)));
+        }
+        else if (auto* boolParam = dynamic_cast<juce::AudioParameterBool*>(parameter))
+        {
+            boolParam->setValueNotifyingHost(stored >= 0.5);
+        }
+        else if (auto* choiceParam = dynamic_cast<juce::AudioParameterChoice*>(parameter))
+        {
+            const int index = juce::jlimit(0, choiceParam->choices.size() - 1,
+                                           juce::roundToInt(stored));
+            choiceParam->setValueNotifyingHost(choiceParam->convertTo0to1(static_cast<float>(index)));
         }
     }
 }

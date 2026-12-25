@@ -95,13 +95,30 @@ struct Host
     bool finite = true;
 
     std::map<std::string, juce::AudioParameterFloat*> byId;
+    std::map<std::string, juce::AudioParameterBool*> boolById;
+    std::map<std::string, juce::AudioParameterChoice*> choiceById;
 
     void indexParams()
     {
         byId.clear();
+        boolById.clear();
+        choiceById.clear();
         for (auto* p : proc.getParameters())
+        {
             if (auto* floatParam = dynamic_cast<juce::AudioParameterFloat*>(p))
                 byId[floatParam->paramID.toStdString()] = floatParam;
+            else if (auto* boolParam = dynamic_cast<juce::AudioParameterBool*>(p))
+                boolById[boolParam->paramID.toStdString()] = boolParam;
+            else if (auto* choiceParam = dynamic_cast<juce::AudioParameterChoice*>(p))
+                choiceById[choiceParam->paramID.toStdString()] = choiceParam;
+        }
+    }
+
+    void setSync(bool on) { boolById["sync"]->setValueNotifyingHost(on); }
+    void setDivisionIndex(int index)
+    {
+        auto* choice = choiceById["division"];
+        choice->setValueNotifyingHost(choice->convertTo0to1(static_cast<float>(index)));
     }
 
     void setRaw(const char* id, double rawValue)
@@ -288,13 +305,13 @@ void testParameterRecord()
     Host h;
     h.indexParams();
 
-    check(h.proc.getParameters().size() == 9, "expected exactly 9 parameters");
+    check(h.proc.getParameters().size() == 11, "expected exactly 11 parameters");
     check(h.byId.size() == 9, "expected 9 float parameters with IDs");
 
     const ParamExpectation expectations[] = {
         { "time",     1.0f,   2000.0f, 0.1f,  375.0f, true,  300.0f, 0.06f },
         { "feedback", 0.0f,   100.0f,  0.1f,  35.0f,  false, 0.0f,   0.0f },
-        { "mix",      0.0f,   100.0f,  0.1f,  40.0f,  false, 0.0f,   0.0f },
+        { "mix",      0.0f,   100.0f,  0.1f,  100.0f, false, 0.0f,   0.0f },
         { "lpf",      200.0f, 18000.0f, 1.0f, 6500.0f, true, 2000.0f, 0.6f },
         { "warp",     0.0f,   25.0f,   0.1f,  0.0f,   false, 0.0f,   0.0f },
         { "rate",     0.05f,  8.0f,    0.01f, 0.45f,  true,  0.8f,   0.006f },
@@ -340,6 +357,22 @@ void testParameterRecord()
           "rate: quarter-knob curve value");
     check(near(h.byId["rate"]->getNormalisableRange().convertFrom0to1(0.75f), 3.034, 0.01),
           "rate: three-quarter-knob curve value");
+
+    // Sync latch + division choice record (DESIGN.md).
+    check(h.boolById.size() == 1 && h.boolById.count("sync") == 1, "sync: bool parameter missing");
+    check(h.boolById["sync"] != nullptr && ! h.boolById["sync"]->get(), "sync: default must be off");
+    auto* division = h.choiceById.count("division") == 1 ? h.choiceById["division"] : nullptr;
+    check(division != nullptr, "division: choice parameter missing");
+    if (division != nullptr)
+    {
+        check(division->choices.size() == 21, "division: expected 21 choices");
+        check(division->getIndex() == 3, "division: default index must be 3 (1/4)");
+        check(division->getCurrentChoiceName() == "1/4", "division: default choice must be 1/4");
+        check(division->choices[0] == "1/2", "division: first choice");
+        check(division->choices[4] == "1/4T", "division: triplet choice");
+        check(division->choices[5] == "1/4.", "division: dotted choice");
+        check(division->choices[20] == "1/128.", "division: last choice");
+    }
 
     // Feedback-delay rule: the feedback parameter stops at unity (DSP_RULES.md §7).
     check(near(h.byId["feedback"]->getNormalisableRange().end, 100.0, 1e-6),
@@ -403,6 +436,9 @@ void testImpulseEcho()
         }
         return peak;
     };
+
+    // Pure wet at Mix 100 %: the dry impulse itself must not pass at t=0.
+    check(!out.empty() && out[0] == 0.0f, "impulse: dry signal leaked at Mix 100 %");
 
     int echoAt = -1;
     const double echoPeak = windowPeak(4000, 5000, echoAt);
@@ -545,8 +581,9 @@ void testDcBehaviour()
     for (float v : tail)
         mean += v;
     mean /= static_cast<double>(tail.empty() ? 1 : tail.size());
-    // Dry 0.5 plus wet whose DC the in-loop blocker removes: mean stays at dry.
-    check(near(mean, 0.5, 0.05), "DC: settled mean drifted to " + std::to_string(mean));
+    // Mix is 100 % (pure wet here): the in-loop DC blocker removes the DC,
+    // so the settled wet mean must be ~0, not the dry 0.5.
+    check(near(mean, 0.0, 0.05), "DC: settled wet mean is " + std::to_string(mean));
 }
 
 void testWorstCaseBounded(double sampleRate)
@@ -599,6 +636,17 @@ void testHostileInput()
         h.run(512, InputMode::Hostile);
     check(h.finite, "hostile: non-finite output escaped");
     check(h.peak <= 2.0, "hostile: output above guard");
+
+    // Recovery probe: neutral textures and a short delay, so the check
+    // measures the wet loop itself. (At Mix 100 % there is no dry path
+    // under the crossfade law; the previous probe only ever measured the
+    // dry bypass sailing past the maxed textures.)
+    h.setRaw("grind", 0.0);
+    h.setRaw("slice", 0.0);
+    h.setRaw("warp", 0.0);
+    h.setRaw("time", 50.0);
+    h.setRaw("feedback", 35.0);
+    h.settleSeconds(0.1);
 
     const double rms = h.run(22050, InputMode::Sine);
     check(rms > 0.05, "hostile: engine did not recover (rms " + std::to_string(rms) + ")");
@@ -707,6 +755,7 @@ void testOversizedAndZeroBlocks()
     h.configure(44100.0, 512);
     h.setAllDefaults();
     h.setRaw("mix", 100.0);
+    h.setRaw("time", 50.0); // shorter than the render window below (Mix 100 % = pure wet)
     h.settleSeconds(0.1);
 
     juce::AudioBuffer<float> empty(2, 0);
@@ -802,6 +851,17 @@ void testStateRoundTrip()
     h.proc.setStateInformation(truncated.getData(), static_cast<int>(truncated.getSize()));
     check(h.raw("time") == before, "state: truncated state changed a parameter");
 
+    // Sync latch + division ride along in the same state.
+    h.setSync(true);
+    h.setDivisionIndex(7);
+    juce::MemoryBlock syncState;
+    h.proc.getStateInformation(syncState);
+    h.setSync(false);
+    h.setDivisionIndex(0);
+    h.proc.setStateInformation(syncState.getData(), static_cast<int>(syncState.getSize()));
+    check(h.boolById["sync"]->get(), "state: sync did not round-trip");
+    check(h.choiceById["division"]->getIndex() == 7, "state: division did not round-trip");
+
     const char junk[] = "not xml at all";
     h.proc.setStateInformation(junk, static_cast<int>(sizeof(junk)));
     check(h.raw("time") == before, "state: corrupt bytes changed a parameter");
@@ -876,7 +936,8 @@ void testAutomationFuzz(int rounds)
 
         h.setAllDefaults();
         h.settleSeconds(0.2);
-        const double rms = h.run(4096, InputMode::Sine);
+        const int recoverSamples = juce::jmax(4096, static_cast<int>(std::ceil(0.6 * rate)));
+        const double rms = h.run(recoverSamples, InputMode::Sine);
         check(h.finite && rms > 0.01,
               "fuzz: engine dead after automation at " + std::to_string(rate) + " Hz");
     }
@@ -891,6 +952,7 @@ void testMonoLayout()
     h.setAllDefaults();
     h.setRaw("mix", 100.0);
     h.setRaw("feedback", 50.0);
+    h.setRaw("time", 50.0);
     h.settleSeconds(0.2);
     const double rms = h.run(8192, InputMode::Sine);
     check(h.finite && rms > 0.05 && h.peak <= 2.0, "mono: died or unbounded");
@@ -903,6 +965,8 @@ void testDefaultRenderAlive()
     h.indexParams();
     h.configure(44100.0, 512);
     h.setAllDefaults();
+    for (int i = 0; i < 60; ++i)
+        h.run(512, InputMode::Sine); // warm-up: the default 375 ms wet path fills
     double worst = 1e9;
     for (int i = 0; i < 100; ++i)
         worst = std::min(worst, h.run(512, InputMode::Sine));
@@ -946,7 +1010,7 @@ void testRateSwitchSameInstance()
     {
         check(h.configure(rate, 512), "rate switch: configure failed");
         h.settleSeconds(0.05);
-        const double rms = h.run(4096, InputMode::Sine);
+        const double rms = h.run(static_cast<int>(rate * 0.1), InputMode::Sine);
         check(h.finite && rms > 0.01 && h.peak <= 2.0,
               "rate switch: died/unbounded at " + std::to_string(rate));
     }
@@ -998,6 +1062,127 @@ void testRenderAfterStateLoad()
     check(h.proc.supportsDoublePrecisionProcessing(), "double precision must be supported");
 }
 
+
+class FakePlayHead final : public juce::AudioPlayHead
+{
+public:
+    double bpmValue = 120.0;
+    bool bpmEngaged = true;
+
+    juce::Optional<juce::AudioPlayHead::PositionInfo> getPosition() const override
+    {
+        juce::AudioPlayHead::PositionInfo info;
+        if (bpmEngaged)
+            info.setBpm(bpmValue);
+        return info;
+    }
+};
+
+int impulseEchoArgmax(Host& h, int from, int to)
+{
+    h.resetInputState();
+    h.impulseAt = 0;
+    std::vector<float> out;
+    h.run(to + 4096, InputMode::Impulse, &out);
+    h.impulseAt = -1;
+    double peak = 0.0;
+    int argmax = -1;
+    const int numLeft = static_cast<int>(out.size()) / 2;
+    for (int i = from; i < to && i < numLeft; ++i)
+    {
+        const double a = std::abs(static_cast<double>(out[static_cast<size_t>(2 * i)]));
+        if (a > peak) { peak = a; argmax = i; }
+    }
+    return peak > 0.3 ? argmax : -1;
+}
+
+void testTempoSync()
+{
+    std::printf("[test] tempo sync divisions + fallback\n");
+    FakePlayHead playHead;
+    Host h;
+    h.indexParams();
+    h.proc.setPlayHead(&playHead);
+    h.configure(44100.0, 512);
+    h.setAllDefaults();
+    h.setRaw("mix", 100.0);
+    h.setRaw("feedback", 0.0);
+    h.setRaw("time", 100.0); // must be ignored while sync is on
+
+    // 1/4 at 120 BPM = 0.5 s = 22050 samples.
+    h.setSync(true);
+    h.setDivisionIndex(3);
+    h.settleSeconds(0.5);
+    int at = impulseEchoArgmax(h, 20000, 24500);
+    check(at >= 22042 && at <= 22058,
+          "sync 1/4 @120: echo at " + std::to_string(at) + " (expected ~22050)");
+
+    // 1/8T at 120 BPM = 1/6 s = 7350 samples.
+    h.setDivisionIndex(7);
+    h.settleSeconds(0.5);
+    at = impulseEchoArgmax(h, 6500, 8200);
+    check(at >= 7342 && at <= 7358,
+          "sync 1/8T @120: echo at " + std::to_string(at) + " (expected ~7350)");
+
+    // Sync on but no tempo information: fall back to the free Time knob.
+    playHead.bpmEngaged = false;
+    h.settleSeconds(0.5);
+    at = impulseEchoArgmax(h, 4000, 5000);
+    check(at >= 4404 && at <= 4416,
+          "sync fallback (no bpm): echo at " + std::to_string(at) + " (expected ~4410)");
+
+    // Sync off: playhead tempo is ignored, Time knob rules.
+    playHead.bpmEngaged = true;
+    h.setSync(false);
+    h.settleSeconds(0.5);
+    at = impulseEchoArgmax(h, 4000, 5000);
+    check(at >= 4404 && at <= 4416,
+          "sync off: echo at " + std::to_string(at) + " (expected ~4410)");
+
+    h.proc.setPlayHead(nullptr);
+}
+
+void testGrindAudible()
+{
+    std::printf("[test] grind audibly changes the loop\n");
+    auto render = [](double grindPct)
+    {
+        Host h;
+        h.indexParams();
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        h.setRaw("time", 50.0);
+        h.setRaw("feedback", 70.0);
+        h.setRaw("mix", 50.0);
+        h.setRaw("lpf", 18000.0);
+        h.setRaw("grind", grindPct);
+        h.settleSeconds(0.3);
+        std::vector<float> out;
+        h.run(22050, InputMode::Sine, &out);
+        return out;
+    };
+
+    const auto clean = render(0.0);
+    const auto ground = render(100.0);
+    check(clean.size() == ground.size() && !clean.empty(), "grind: render size mismatch");
+
+    double cleanEnergy = 0.0, diffEnergy = 0.0;
+    double cleanPeak = 0.0, groundPeak = 0.0;
+    for (size_t i = 0; i < clean.size(); ++i)
+    {
+        cleanEnergy += static_cast<double>(clean[i]) * clean[i];
+        const double d = static_cast<double>(ground[i]) - static_cast<double>(clean[i]);
+        diffEnergy += d * d;
+        cleanPeak = std::max(cleanPeak, std::abs(static_cast<double>(clean[i])));
+        groundPeak = std::max(groundPeak, std::abs(static_cast<double>(ground[i])));
+    }
+    const double relativeDiff = cleanEnergy > 0.0 ? std::sqrt(diffEnergy / cleanEnergy) : 0.0;
+    std::printf("  [note] grind relative difference = %.3f, peaks clean %.3f / ground %.3f\n",
+                relativeDiff, cleanPeak, groundPeak);
+    check(relativeDiff > 0.10, "grind: 0 % and 100 % renders are barely different");
+    check(groundPeak < cleanPeak, "grind: saturated loop peaks not below clean peaks");
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -1026,6 +1211,8 @@ int main(int argc, char* argv[])
     testRateSwitchSameInstance();
     testEndpointRenders();
     testRenderAfterStateLoad();
+    testTempoSync();
+    testGrindAudible();
 
     std::printf("%s (%d failure(s), %d checks)\n",
                 failures == 0 ? "PASS" : "FAIL", failures, checks);

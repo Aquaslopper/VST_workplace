@@ -5,25 +5,10 @@
 namespace
 {
 const juce::Colour kBoneDark { 0xFF2B2822 };
-const juce::Colour kBoneMid { 0xFF6E6759 };
 const juce::Colour kBoneLight { 0xFFC9BFA6 };
 const juce::Colour kEngrave { 0xFF8A8378 };
 const juce::Colour kPhosphor { 0xFFA8BFA5 };
 
-void drawTrachealTube(juce::Graphics& g, float x1, float x2, float y, float thickness)
-{
-    g.setColour(kBoneDark);
-    g.drawLine(x1, y, x2, y, thickness);
-    g.setColour(kBoneMid.withAlpha(0.55f));
-    g.drawLine(x1, y - thickness * 0.5f, x2, y - thickness * 0.5f, 1.2f);
-    g.setColour(kBoneDark.withAlpha(0.8f));
-    const float rings = (x2 - x1) / 6.0f;
-    for (float i = 0.0f; i <= rings; ++i)
-    {
-        const float x = x1 + i * 6.0f;
-        g.drawLine(x, y - thickness * 0.55f, x, y + thickness * 0.55f, 1.4f);
-    }
-}
 } // namespace
 
 OssuaryDelayEditor::OssuaryDelayEditor(PluginProcessor& processor)
@@ -31,19 +16,24 @@ OssuaryDelayEditor::OssuaryDelayEditor(PluginProcessor& processor)
 {
     using Knob = HardwareLookAndFeel::Knob;
 
-    placeControl(*processorRef.timeParam, "TIME", { 30, 84, 148, 148 }, Knob::FlutedSilver);
-    placeControl(*processorRef.feedbackParam, "FEEDBACK", { 30, 252, 104, 104 }, Knob::PointerIvory);
-    placeControl(*processorRef.mixParam, "MIX", { 148, 252, 104, 104 }, Knob::PointerIvory);
+    placeControl(*processorRef.timeParam, "TIME", { 30, 76, 140, 140 }, Knob::FlutedSilver);
 
-    placeControl(*processorRef.warpParam, "WARP", { 282, 84, 104, 104 }, Knob::PointerBrown);
-    placeControl(*processorRef.rateParam, "RATE", { 400, 84, 104, 104 }, Knob::PointerBrown);
-    placeControl(*processorRef.grindParam, "GRIND", { 282, 252, 104, 104 }, Knob::PointerBlack);
-    placeControl(*processorRef.sliceParam, "SLICE", { 400, 252, 104, 104 }, Knob::PointerBlack);
+    const SwitchSpec syncSpec { "sync", Type::Latch, Finish::Brick };
+    placeControl(*processorRef.syncParam, "SYNC", { 178, 76, 74, 140 }, Knob::Standard, &syncSpec);
 
-    placeControl(*processorRef.lpfParam, "LPF", { 548, 84, 148, 148 }, Knob::FlutedSilver);
-    placeControl(*processorRef.outputParam, "OUTPUT", { 548, 252, 148, 104 }, Knob::SilverRed);
+    placeControl(*processorRef.divisionParam, "DIVISION", { 30, 228, 104, 104 }, Knob::PointerIvory);
+    placeControl(*processorRef.feedbackParam, "FEEDBACK", { 148, 228, 104, 104 }, Knob::PointerIvory);
+    placeControl(*processorRef.mixParam, "MIX", { 30, 344, 222, 104 }, Knob::PointerIvory);
 
-    setSize(726, 440);
+    placeControl(*processorRef.warpParam, "WARP", { 282, 76, 104, 104 }, Knob::PointerBrown);
+    placeControl(*processorRef.rateParam, "RATE", { 400, 76, 104, 104 }, Knob::PointerBrown);
+    placeControl(*processorRef.grindParam, "GRIND", { 282, 244, 104, 104 }, Knob::PointerBlack);
+    placeControl(*processorRef.sliceParam, "SLICE", { 400, 244, 104, 104 }, Knob::PointerBlack);
+
+    placeControl(*processorRef.lpfParam, "LPF", { 548, 76, 148, 148 }, Knob::FlutedSilver);
+    placeControl(*processorRef.outputParam, "OUTPUT", { 548, 244, 148, 104 }, Knob::SilverRed);
+
+    setSize(726, 456);
 }
 
 void OssuaryDelayEditor::paint(juce::Graphics& g)
@@ -66,24 +56,9 @@ void OssuaryDelayEditor::paint(juce::Graphics& g)
         g.drawEllipse(hoop.translated(0.0f, -1.6f), 1.3f);
     }
 
-    // Segmented spine in the gap between the first two chambers.
-    const float spineX = 260.0f;
-    juce::ColourGradient spineGrad(kBoneDark, spineX, 60.0f, kBoneMid.withAlpha(0.4f), spineX + 16.0f, 420.0f, false);
-    g.setGradientFill(spineGrad);
-    g.fillRoundedRectangle(spineX, 60.0f, 16.0f, 360.0f, 6.0f);
-    g.setColour(juce::Colours::black.withAlpha(0.55f));
-    for (float y = 76.0f; y < 416.0f; y += 22.0f)
-        g.drawLine(spineX + 3.0f, y, spineX + 13.0f, y, 2.0f);
-
-    // Conduits joining the chambers at control mid-height.
-    drawTrachealTube(g, 254.0f, 280.0f, 196.0f, 9.0f);
-    drawTrachealTube(g, 506.0f, 546.0f, 196.0f, 9.0f);
-    drawTrachealTube(g, 254.0f, 280.0f, 304.0f, 9.0f);
-    drawTrachealTube(g, 506.0f, 546.0f, 304.0f, 9.0f);
-
-    hardware().drawSectionTitle(g, "DELAY", 30, 56, 222, 20);
-    hardware().drawSectionTitle(g, "MUTATION", 282, 56, 222, 20);
-    hardware().drawSectionTitle(g, "OUTPUT", 534, 56, 162, 20);
+    hardware().drawSectionTitle(g, "DELAY", 30, 52, 222, 20);
+    hardware().drawSectionTitle(g, "MUTATION", 282, 52, 222, 20);
+    hardware().drawSectionTitle(g, "OUTPUT", 534, 52, 162, 20);
 
     hardware().drawScrew(g, 14.0f, 21.0f, 5.0f);
     hardware().drawScrew(g, bounds.getRight() - 14.0f, 21.0f, 5.0f);
@@ -94,9 +69,7 @@ void OssuaryDelayEditor::paint(juce::Graphics& g)
 
     g.setColour(kEngrave);
     g.setFont(hardware().makeRegularFont(10.5f));
-    g.drawText("ORGANIC FEEDBACK", 34, 380, 220, 16, juce::Justification::centredLeft);
-    g.setFont(hardware().makeRegularFont(9.5f));
-    g.drawText("OSSUARY  ·  MK I", 34, 398, 220, 15, juce::Justification::centredLeft);
+    g.drawText("ORGANIC FEEDBACK  ·  OSSUARY MK I", 282, 424, 222, 16, juce::Justification::centredLeft);
 
     hardware().drawLevelCell(g, meterBounds, displayLevel, "LEVEL", kPhosphor);
     hardware().drawIndicatorLamp(g, pulseLampBounds, pulseGlow > 0.5f, kPhosphor);

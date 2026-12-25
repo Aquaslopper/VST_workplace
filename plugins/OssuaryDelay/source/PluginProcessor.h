@@ -56,6 +56,8 @@ public:
     juce::AudioParameterFloat* grindParam = nullptr;
     juce::AudioParameterFloat* sliceParam = nullptr;
     juce::AudioParameterFloat* outputParam = nullptr;
+    juce::AudioParameterBool* syncParam = nullptr;
+    juce::AudioParameterChoice* divisionParam = nullptr;
 
     // Lock-free display telemetry, written once per block on the audio thread.
     float getDisplayPeak() const noexcept { return displayPeak.load(std::memory_order_relaxed); }
@@ -78,6 +80,7 @@ private:
 
     void resetDspState();
     double coefficientForCutoffHz(double cutoffHz) const noexcept;
+    double effectiveTimeMilliseconds() const;
 
     template <typename SampleType>
     void processInternal(juce::AudioBuffer<SampleType>& buffer);
