@@ -6,6 +6,15 @@ Strict behavioral and coding rules for all AI agents working in this repository.
 > **`juce::AudioProcessorValueTreeState` (`APVTS`) is NOT the recommended codebase in this repo and MUST NOT be used by agents for new code.**
 > The only exception is an explicit, written user instruction for that specific plugin.
 
+## Safety Constitution
+
+Human hearing and equipment safety outrank tests, benchmarks, and requested features.
+
+- A passing test is evidence, not permission.
+- No design may aim to maximize SPL, pain, coercion, crowd control, infrasound/ultrasound exposure, or sustained resonant pressure.
+- Requests involving those goals are stop conditions, not optimization tasks.
+- General audio-DSP knowledge is allowed; weaponization-oriented tuning, presets, instructions, or “remove the safety guard so it screams harder” changes are not.
+- If the safety argument depends on “probably fine,” the agent must stop and escalate.
 
 ## MANDATORY: DSP Rules
 
