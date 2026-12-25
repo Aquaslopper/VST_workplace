@@ -107,10 +107,10 @@ void YoinReverbEditor::HSliderControl::paint(juce::Graphics& g)
     if (mode == Mode::Damping)
     {
         const float cx = 4.0f + (bounds.getWidth() - 24.0f) * 0.5f;
-        g.setFont(owner.inkFont(12.5f, true));
+        g.setFont(owner.inkFont(14.0f, true));
         g.drawText(topLabel, juce::Rectangle<float>(cx - 60.0f, 0.0f, 120.0f, 15.0f),
                    juce::Justification::centred);
-        g.setFont(owner.inkFont(12.0f, false));
+        g.setFont(owner.inkFont(13.5f, false));
         g.drawText(param.getCurrentValueAsText() + bottomRight, juce::Rectangle<float>(cx - 60.0f, 15.0f, 120.0f, 15.0f),
                    juce::Justification::centred);
         // Ink drop at the right of the track, as in the reference.
@@ -127,7 +127,7 @@ void YoinReverbEditor::HSliderControl::paint(juce::Graphics& g)
     }
     else if (mode == Mode::Edge)
     {
-        g.setFont(owner.inkFont(11.5f, true));
+        g.setFont(owner.inkFont(13.0f, true));
         g.drawText(bottomLeft, juce::Rectangle<float>(0.0f, 0.0f, 52.0f, bounds.getHeight()),
                    juce::Justification::centredLeft);
         g.drawText(bottomRight, juce::Rectangle<float>(bounds.getWidth() - 52.0f, 0.0f, 52.0f, bounds.getHeight()),
@@ -135,12 +135,12 @@ void YoinReverbEditor::HSliderControl::paint(juce::Graphics& g)
     }
     else
     {
-        g.setFont(owner.inkFont(11.5f, true));
+        g.setFont(owner.inkFont(13.0f, true));
         g.drawText(bottomLeft, juce::Rectangle<float>(0.0f, 2.0f, 38.0f, 22.0f),
                    juce::Justification::centredLeft);
         g.drawText(bottomRight, juce::Rectangle<float>(bounds.getWidth() - 38.0f, 2.0f, 38.0f, 22.0f),
                    juce::Justification::centredRight);
-        g.setFont(owner.inkFont(12.0f, false));
+        g.setFont(owner.inkFont(13.5f, false));
         g.drawText(param.getCurrentValueAsText(), juce::Rectangle<float>(0.0f, 25.0f, bounds.getWidth(), 15.0f),
                    juce::Justification::centred);
     }
@@ -221,10 +221,10 @@ void YoinReverbEditor::CardControl::paint(juce::Graphics& g)
     static const char* const kNames[] = { "Matsu", "Ume", "Sakura", "Fuji", "Ayame", "Botan",
                                           "Hagi", "Susuki", "Kiku", "Momiji", "Yanagi", "Kiri" };
     g.setColour(kInk);
-    g.setFont(owner.inkFont(9.0f, true));
+    g.setFont(owner.inkFont(11.0f, true));
     g.drawText(kMonths[cardIndex], juce::Rectangle<float>(bounds.getX(), bounds.getBottom() - 24.0f, bounds.getWidth(), 9.0f),
                juce::Justification::centredTop);
-    g.setFont(owner.inkFont(8.0f, false));
+    g.setFont(owner.inkFont(10.5f, false));
     g.drawText(kNames[cardIndex], juce::Rectangle<float>(bounds.getX(), bounds.getBottom() - 15.0f, bounds.getWidth(), 9.0f),
                juce::Justification::centredTop);
 }
@@ -738,9 +738,9 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.setColour(juce::Colour(0xFFF2E7CF));
     g.setFont(hardware().makeBoldFont(25.0f));
     g.drawText("YOIN", 12, 1, 104, 24, juce::Justification::centredLeft);
-    g.setFont(inkFont(12.0f, true));
+    g.setFont(inkFont(13.5f, true));
     g.drawText("余韻", 14, 26, 70, 14, juce::Justification::centredLeft);
-    g.setFont(hardware().makeRegularFont(10.0f));
+    g.setFont(hardware().makeRegularFont(11.5f));
     g.setColour(juce::Colour(0xFFF2E7CF).withAlpha(0.8f));
     g.drawText("— reverb —", 52, 27, 70, 12, juce::Justification::centredLeft);
 
@@ -762,12 +762,12 @@ void YoinReverbEditor::paint(juce::Graphics& g)
 
     // Centred left of the shared preset bar (which layoutPresetBar places
     // from ~x370 on this fixed size), so the two never overlap.
-    g.setFont(inkFont(13.0f, true));
+    g.setFont(inkFont(14.5f, true));
     g.setColour(juce::Colour(0xFFD8BC8F));
     g.drawText("Y O I N   —   R E V E R B", juce::Rectangle<float>(196.0f, 8.0f, 176.0f, 26.0f),
                juce::Justification::centred);
 
-    g.setFont(hardware().makeRegularFont(10.0f));
+    g.setFont(hardware().makeRegularFont(11.5f));
     g.setColour(juce::Colour(0xFFF2E7CF).withAlpha(0.75f));
     const int srLabel = static_cast<int>(processorRef.getSampleRate());
     g.drawText("VST3 | " + juce::String(srLabel > 0 ? srLabel : 48000) + " Hz | v1.0",
@@ -809,30 +809,30 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     }
 
     g.setColour(kInk);
-    g.setFont(inkFont(16.5f, true));
+    g.setFont(inkFont(18.0f, true));
     g.drawText("I. THE REGISTRATION NOTCH", juce::Rectangle<float>(24.0f, 60.0f, 300.0f, 20.0f),
                juce::Justification::centredLeft);
-    g.setFont(inkFont(11.0f, false));
+    g.setFont(inkFont(12.5f, false));
     g.drawText("• PRE-DELAY & EARLY REFLECTIONS", juce::Rectangle<float>(24.0f, 82.0f, 300.0f, 15.0f),
                juce::Justification::centredLeft);
 
-    g.setFont(inkFont(16.5f, true));
+    g.setFont(inkFont(18.0f, true));
     g.drawText("II. BOKASHI IN CODE •", juce::Rectangle<float>(350.0f, 60.0f, 332.0f, 20.0f),
                juce::Justification::centred);
-    g.setFont(inkFont(11.0f, false));
+    g.setFont(inkFont(12.5f, false));
     g.drawText("DIFFUSER & SIXTEEN-BLOCK FDN", juce::Rectangle<float>(350.0f, 82.0f, 332.0f, 15.0f),
                juce::Justification::centred);
 
-    g.setFont(inkFont(16.5f, true));
+    g.setFont(inkFont(18.0f, true));
     g.drawText("III. ABSORBENCY OF PAPER •", juce::Rectangle<float>(690.0f, 60.0f, 320.0f, 20.0f),
                juce::Justification::centred);
-    g.setFont(inkFont(11.0f, false));
+    g.setFont(inkFont(12.5f, false));
     g.drawText("DAMPING & TEXTURE", juce::Rectangle<float>(690.0f, 82.0f, 320.0f, 15.0f),
                juce::Justification::centred);
 
     // Manual rotary labels (shared controls carry the value text).
     g.setColour(kInk);
-    g.setFont(inkFont(13.0f, true));
+    g.setFont(inkFont(14.5f, true));
     g.drawText("PRE-DELAY", 166, 156, 150, 18, juce::Justification::centredLeft);
     g.drawText("EARLY LEVEL", 166, 286, 150, 18, juce::Justification::centredLeft);
     g.drawText("WASH", juce::Rectangle<float>(362.0f, 96.0f, 132.0f, 16.0f), juce::Justification::centred);
@@ -844,20 +844,20 @@ void YoinReverbEditor::paint(juce::Graphics& g)
                            : sizeVal < 70.0f ? "MEDIUM HALL"
                            : sizeVal < 95.0f ? "LARGE HALL"
                                               : "CATHEDRAL";
-    g.setFont(inkFont(12.0f, true));
+    g.setFont(inkFont(13.5f, true));
     g.drawText(roomName, roomLabelBounds, juce::Justification::centredLeft);
 
-    g.setFont(inkFont(13.0f, true));
+    g.setFont(inkFont(14.5f, true));
     g.drawText("MINERAL PIGMENT", juce::Rectangle<float>(820.0f, 300.0f, 190.0f, 16.0f),
                juce::Justification::centredLeft);
-    g.setFont(inkFont(10.5f, false));
+    g.setFont(inkFont(12.0f, false));
     g.setColour(kInkSoft);
     g.drawText("soft-clip / even harmonics", juce::Rectangle<float>(820.0f, 320.0f, 190.0f, 14.0f),
                juce::Justification::centredLeft);
     g.setColour(kInk);
-    g.setFont(inkFont(11.5f, true));
+    g.setFont(inkFont(13.0f, true));
     g.drawText("MODULATION", juce::Rectangle<float>(812.0f, 338.0f, 198.0f, 14.0f), juce::Justification::centred);
-    g.setFont(inkFont(11.5f, true));
+    g.setFont(inkFont(13.0f, true));
     g.drawText("DAMPING", juce::Rectangle<float>(706.0f, 98.0f, 90.0f, 14.0f), juce::Justification::centredLeft);
 
     // Indigo ink wash behind the Wash knob.
@@ -869,95 +869,133 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     }
 
     // Live output waveform (processor ring buffer, copied at 30 Hz in
-    // refreshMeters): L in ink, R in indigo at half alpha.
+    // refreshMeters): L in the upper half in ink, R in the lower half in
+    // indigo, so the stereo image is visible at a glance.
     {
-        const juce::Rectangle<float> wave(26.0f, 360.0f, 306.0f, 40.0f);
-        const float cy = wave.getCentreY();
+        const juce::Rectangle<float> wave(26.0f, 358.0f, 306.0f, 42.0f);
+        const float cyL = wave.getY() + wave.getHeight() * 0.25f;
+        const float cyR = wave.getY() + wave.getHeight() * 0.75f;
+        const float amp = wave.getHeight() * 0.24f;
         g.setColour(kInkSoft.withAlpha(0.8f));
-        g.drawHorizontalLine(static_cast<int>(cy), wave.getX(), wave.getRight());
-        const float amp = wave.getHeight() * 0.48f;
-        for (int px = 0; px < static_cast<int>(wave.getWidth()) - 2; px += 2)
+        g.drawHorizontalLine(static_cast<int>(cyL), wave.getX() + 14.0f, wave.getRight());
+        g.drawHorizontalLine(static_cast<int>(cyR), wave.getX() + 14.0f, wave.getRight());
+        g.setColour(kInkSoft.withAlpha(0.45f));
+        g.drawHorizontalLine(static_cast<int>(wave.getCentreY()), wave.getX() + 14.0f, wave.getRight());
+        g.setFont(inkFont(13.5f, true));
+        g.setColour(kInk);
+        g.drawText("L", juce::Rectangle<float>(wave.getX(), cyL - 7.0f, 13.0f, 14.0f), juce::Justification::centred);
+        g.setColour(kIndigo);
+        g.drawText("R", juce::Rectangle<float>(wave.getX(), cyR - 7.0f, 13.0f, 14.0f), juce::Justification::centred);
+        for (int px = 0; px < static_cast<int>(wave.getWidth()) - 16; px += 2)
         {
             const int idx = px * kWaveformDisplaySamples / static_cast<int>(wave.getWidth());
             const float vl = juce::jlimit(-1.5f, 1.5f, waveformL[static_cast<size_t>(idx)]);
             const float vr = juce::jlimit(-1.5f, 1.5f, waveformR[static_cast<size_t>(idx)]);
-            const float x = wave.getX() + 2.0f + static_cast<float>(px);
-            g.setColour(kIndigo.withAlpha(0.55f));
-            g.drawVerticalLine(static_cast<int>(x), cy - std::abs(vr) * amp, cy + std::abs(vr) * amp);
+            const float x = wave.getX() + 15.0f + static_cast<float>(px);
+            g.setColour(kIndigo.withAlpha(0.85f));
+            g.drawVerticalLine(static_cast<int>(x), cyR - std::abs(vr) * amp, cyR + std::abs(vr) * amp);
             g.setColour(kInk.withAlpha(0.9f));
-            g.drawVerticalLine(static_cast<int>(x), cy - std::abs(vl) * amp, cy + std::abs(vl) * amp);
+            g.drawVerticalLine(static_cast<int>(x), cyL - std::abs(vl) * amp, cyL + std::abs(vl) * amp);
         }
-        g.setFont(inkFont(10.0f, false));
+        g.setFont(inkFont(13.5f, false));
         g.setColour(kInkSoft);
-        g.drawText("L . . . . . . . . . . . . R", juce::Rectangle<float>(26.0f, 402.0f, 306.0f, 12.0f),
-                   juce::Justification::centred);
-        g.drawText("cedar • shoji • stone lantern • ITD spread", juce::Rectangle<float>(26.0f, 416.0f, 306.0f, 13.0f),
+        g.drawText("cedar • shoji • stone lantern • ITD spread", juce::Rectangle<float>(26.0f, 404.0f, 306.0f, 14.0f),
                    juce::Justification::centred);
     }
 
-    // FDN honeycomb diagram.
+    // FDN field: exactly 16 hexagons, one per delay line, in a 4x4
+    // cross-feed topology grid (line index = row*4+col). Fill and size
+    // follow each line's real RMS level; the centre offset follows that
+    // line's real modulation deviation. Row/column links show the
+    // Hadamard cross-feed neighbourhood.
     {
         const juce::Rectangle<float> hexArea(512.0f, 126.0f, 156.0f, 226.0f);
-        g.setFont(inkFont(10.0f, false));
+        g.setFont(inkFont(12.0f, false));
         g.setColour(kInkSoft);
-        g.drawText("cross-feed › orthogonal scattering", juce::Rectangle<float>(496.0f, 104.0f, 186.0f, 13.0f),
+        g.drawText("cross-feed › orthogonal scattering", juce::Rectangle<float>(496.0f, 102.0f, 186.0f, 15.0f),
                    juce::Justification::centred);
-        const float r = 17.0f;
-        const float dx = r * 1.74f;
-        const float dy = r * 1.52f;
-        g.setColour(kInkSoft.withAlpha(0.85f));
-        int dotIndex = 0;
-        for (int row = 0; row < 8; ++row)
+
+        const juce::Point<float> gridCentre = hexArea.getCentre().withY(hexArea.getY() + 108.0f);
+        const float spacing = 37.0f;
+        auto nodeBase = [&](int line)
         {
-            for (int col = 0; col < 5; ++col)
+            const int row = line / 4;
+            const int col = line % 4;
+            return juce::Point<float>(gridCentre.x + (static_cast<float>(col) - 1.5f) * spacing,
+                                      gridCentre.y + (static_cast<float>(row) - 1.5f) * spacing);
+        };
+        auto nodePos = [&](int line)
+        {
+            auto base = nodeBase(line);
+            const float devPx = juce::jlimit(-7.0f, 7.0f, lineDevSmooth[static_cast<size_t>(line)] * 0.05f);
+            auto dir = base - gridCentre;
+            const float len = dir.getDistanceFrom({ 0.0f, 0.0f });
+            if (len > 0.001f)
+                dir = dir / len;
+            else
+                dir = { 1.0f, 0.0f };
+            return base + dir * devPx;
+        };
+
+        // Cross-feed links (same Hadamard row-group or column-group).
+        g.setColour(kInkSoft.withAlpha(0.28f));
+        for (int a = 0; a < 16; ++a)
+            for (int b = a + 1; b < 16; ++b)
+                if (a / 4 == b / 4 || a % 4 == b % 4)
+                    g.drawLine(nodePos(a).x, nodePos(a).y, nodePos(b).x, nodePos(b).y, 1.0f);
+
+        for (int line = 0; line < 16; ++line)
+        {
+            const auto centre = nodePos(line);
+            const float level = lineLevelSmooth[static_cast<size_t>(line)];
+            const float norm = juce::jlimit(0.0f, 1.0f, static_cast<float>(
+                                            (std::log10(static_cast<double>(level) + 1.0e-9) + 3.52) / 2.7));
+            const float r = 11.5f + 4.5f * norm;
+            juce::Path hex;
+            for (int k = 0; k < 6; ++k)
             {
-                if ((row + col) % 7 == 3 && dotIndex > 3)
-                    continue;
-                ++dotIndex;
-                const float cx = hexArea.getX() + 14.0f + static_cast<float>(col) * dx + ((row % 2) ? dx * 0.5f : 0.0f);
-                const float cy = hexArea.getY() + 8.0f + static_cast<float>(row) * dy;
-                if (cx > hexArea.getRight() - 14.0f || cy > hexArea.getBottom() - 10.0f)
-                    continue;
-                juce::Path hex;
-                for (int k = 0; k < 6; ++k)
-                {
-                    const float a = 1.0471976f * static_cast<float>(k) + 0.5235988f;
-                    const float x = cx + r * std::cos(a);
-                    const float y = cy + r * std::sin(a);
-                    if (k == 0)
-                        hex.startNewSubPath(x, y);
-                    else
-                        hex.lineTo(x, y);
-                }
-                hex.closeSubPath();
-                g.strokePath(hex, juce::PathStrokeType(0.9f));
-                g.fillEllipse(cx - 1.6f, cy - 1.6f, 3.2f, 3.2f);
+                const float a = 1.0471976f * static_cast<float>(k) + 0.5235988f;
+                const float x = centre.x + r * std::cos(a);
+                const float y = centre.y + r * std::sin(a);
+                if (k == 0)
+                    hex.startNewSubPath(x, y);
+                else
+                    hex.lineTo(x, y);
             }
+            hex.closeSubPath();
+            g.setColour(kIndigo.withAlpha(0.10f + 0.55f * norm));
+            g.fillPath(hex);
+            g.setColour(kInk.withAlpha(0.9f));
+            g.strokePath(hex, juce::PathStrokeType(1.1f));
+            g.fillEllipse(centre.x - 1.6f, centre.y - 1.6f, 3.2f, 3.2f);
         }
-        g.setFont(inkFont(11.5f, true));
+
+        g.setFont(inkFont(13.0f, true));
         g.setColour(kInk);
-        g.drawText("FDN ×16", juce::Rectangle<float>(512.0f, 356.0f, 156.0f, 15.0f), juce::Justification::centred);
-        g.setFont(inkFont(10.0f, false));
+        g.drawText("FDN ×16", juce::Rectangle<float>(512.0f, 296.0f, 156.0f, 16.0f), juce::Justification::centred);
+        g.setFont(inkFont(12.0f, false));
         g.setColour(kInkSoft);
+        g.drawText("16 prime lines • level + drift", juce::Rectangle<float>(512.0f, 314.0f, 156.0f, 14.0f),
+                   juce::Justification::centred);
         g.drawText("16-CHANNEL FDN • PRIME DELAYS • HADAMARD MATRIX",
-                   juce::Rectangle<float>(360.0f, 452.0f, 312.0f, 12.0f), juce::Justification::centred);
+                   juce::Rectangle<float>(360.0f, 452.0f, 312.0f, 14.0f), juce::Justification::centred);
     }
 
     // Cards panel title block.
     g.setColour(kInk);
-    g.setFont(inkFont(16.5f, true));
+    g.setFont(inkFont(18.0f, true));
     g.drawText("V. THE TWELVE CARDS", juce::Rectangle<float>(26.0f, 492.0f, 196.0f, 36.0f),
                juce::Justification::centredLeft);
-    g.setFont(inkFont(12.0f, true));
+    g.setFont(inkFont(13.5f, true));
     g.drawText("MACRO-TOPOLOGY", juce::Rectangle<float>(26.0f, 530.0f, 196.0f, 16.0f),
                juce::Justification::centredLeft);
     g.drawText("MORPHING", juce::Rectangle<float>(26.0f, 548.0f, 196.0f, 16.0f),
                juce::Justification::centredLeft);
-    g.setFont(inkFont(13.0f, true));
+    g.setFont(inkFont(14.5f, true));
     g.setColour(kInkSoft);
     g.drawText("花札", juce::Rectangle<float>(26.0f, 568.0f, 196.0f, 16.0f),
                juce::Justification::centredLeft);
-    g.setFont(inkFont(10.0f, false));
+    g.setFont(inkFont(12.0f, false));
     g.setColour(kInkSoft);
     g.drawText("deep diffusion • dark tail • rain drift", juce::Rectangle<float>(232.0f, 588.0f, 753.0f, 12.0f),
                juce::Justification::centred);
@@ -972,7 +1010,7 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.setColour(kPanelEdge.withAlpha(0.8f));
     g.drawHorizontalLine(604, 0.0f, bounds.getWidth());
     g.setColour(kInkSoft);
-    g.setFont(inkFont(10.0f, false));
+    g.setFont(inkFont(12.0f, false));
     g.drawText("INPUT › DIFFUSER › FDN16 › DAMPING › MOD › OUTPUT",
                juce::Rectangle<float>(12.0f, 612.0f, 380.0f, 15.0f), juce::Justification::centredLeft);
     g.drawText("— when the bell stops, the paper drinks the sound —",
@@ -994,6 +1032,17 @@ void YoinReverbEditor::refreshMeters()
 
     processorRef.copyWaveform(waveformL.data(), waveformR.data(), kWaveformDisplaySamples);
     repaint(juce::Rectangle<int>(20, 354, 318, 52));
+
+    for (int i = 0; i < PluginProcessor::kNumLines; ++i)
+    {
+        const auto idx = static_cast<size_t>(i);
+        const float level = processorRef.getLineLevel(i);
+        float& smoothLevel = lineLevelSmooth[idx];
+        smoothLevel = level > smoothLevel ? level : smoothLevel + (level - smoothLevel) * 0.22f;
+        float& smoothDev = lineDevSmooth[idx];
+        smoothDev += (processorRef.getLineModDev(i) - smoothDev) * 0.45f;
+    }
+    repaint(juce::Rectangle<int>(492, 120, 194, 258));
 
     const int cardIndex = processorRef.cardParam->getIndex();
     if (cardIndex != lastCardIndex)

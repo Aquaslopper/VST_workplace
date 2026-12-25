@@ -55,7 +55,12 @@ passes a 15 Hz wet-path DC blocker (dry path untouched), then splits:
   exceed the stored samples (§5 non-boosting even for cubic).
 - **Hadamard matrix**: Sylvester ±1 construction, normalised by 1/4
   (orthogonal, energy-preserving). Input is injected through two
-  matrix columns (L/R patterns); wet taps are two matrix rows.
+  matrix columns (L/R patterns); wet taps are two fixed dense sign
+  rows over all 16 lines of the clipped feedback vector (round-3
+  correction: tapping that vector with Hadamard rows again collapses
+  each tap to a single line because H·H = 16I; the sign rows used are
+  mutually orthogonal and every line contributes to both taps, bound
+  unchanged at 0.75·0.25·16·0.5 = 1.5).
 - **Decay gains**: per line
   `g[i] = 10^(-3 · len[i] / (T60 · sr))`, len in samples at the
   current size, T60 the effective decay. The 16 gains are smoothed
@@ -78,11 +83,14 @@ darkens as it decays. Band states are clamped to ±2 (§4 ceiling).
   per-line rate factors 0.73–1.61 × `Mod Rate`), a slow two-sine
   "willow drift" waveform normalised to ≤ 1. Offset excursion is
   `depthFraction · len[i]` with
-  `depthFraction = (ModDepthEff/100) · 0.015` [DESIGN: ±1.5 % of line
-  length at 100 %]. Phases are `double`, advanced once per sample.
+  `depthFraction = (ModDepthEff/100) · 0.030` [DESIGN: ±3 % of line
+  length at 100 %; doubled in round 3 after measurement showed the
+  ±1.5 % excursion was inaudible at default depth]. Phases are
+  `double`, advanced once per sample.
 - **Mineral Pigment** (in-loop, per line, before the Hadamard matrix
-  as described): with `p = pigment`, `drive = 1 + 3p`,
-  `shaped = tanh(drive·(x + 0.25·p·x²))/drive` blended
+  as described): with `p = pigment`, `drive = 1 + 7p` (round 2;
+  was `1 + 3p`),
+  `shaped = tanh(drive·(x + 0.35·p·x²))/drive` blended
   `(1−p)·x + p·shaped`,
   then magnitude-limited to `|x|`. The `x²` term inside the tanh is
   the even-order (asymmetric) component; the magnitude limit makes
@@ -138,7 +146,7 @@ Default card: **Nov Yanagi** (index 10) [DESIGN: the reference preset
    steps 5–6; the product being bounded is the whole feedback vector
    (decay gain already applied), clipped immediately before the sum
    and write-back, never amplified after clipping.
-7. Wet = early sum (FIR, `Early Level` gain) + `0.75 ·` Hadamard-row
+7. Wet = early sum (FIR, `Early Level` gain) + `0.75 ·` dense-sign-row tap
    taps of the clipped feedback vector. Output =
    `(1−Mix)·dry + Mix·wet`, both ends exact by branch (Mix 0 % is
    bit-exact dry for |dry| ≤ 2; Mix 100 % kills the dry term
@@ -148,7 +156,7 @@ Default card: **Nov Yanagi** (index 10) [DESIGN: the reference preset
 ## Safety case (`docs/audio-safety.md` §2)
 
 **Gain/energy map — every path with gain > 1 or a shaper:**
-early-path gain (`Early Level` effective −30…+12 dB after card
+early-path gain (`Early Level` effective −70…+12 dB after card
 offset, applied to an FIR tap sum whose per-channel absolute gains
 sum to 1; FIR ⇒ cannot sustain past input + 104 ms), injection gain
 2.0 into the tank, wet-tap scale 0.75 (hard bound |wet_L| ≤
@@ -266,7 +274,7 @@ power-law (§3.1) — a skew is **not** a log taper.
 | ID | Name / unit | Type | Range + step | Default (basis) | Mapping (reason) | DSP meaning / neutral | Smoothing |
 |---|---|---|---|---|---|---|---|
 | `predelay` | Pre-Delay / `ms` | Float | 0–100 ms, 0.1 | 32 ms [DESIGN: reference mock] | Power skew centre 30 ms: 0/¼/½/¾/1 → 0 / 9.0 / 30 / 60.7 / 100 ms. Fine control at short, transient-clearing times [DESIGN] | Wet-path delay before early+late engines; dry untouched. 0 ⇒ read at ~4-sample minimum guard | 20 Hz glide 1-pole + per-block target |
-| `early` | Early Level / `dB` | Float | −24…+6 dB, 0.1 | −6.0 dB [DESIGN: reference mock] | Linear in dB (§4 Gain row) | Gain on normalised 24-tap FIR sum. Effective after card offset clamped [−30, +12] dB (documented §2.4 clamp) | dB smoothed 20 ms; card offset smoothed 500 ms; converted to gain per sample |
+| `early` | Early Level / `dB` | Float | −60…+6 dB, 0.1 | −6.0 dB [DESIGN: reference mock] | Linear in dB (§4 Gain row) | Gain on normalised 24-tap FIR sum. Floor −60 dB is a true off (round-3 correction: the −24 dB floor stayed audible, illogical for a level trim). Effective after card offset clamped [−70, +12] dB | dB smoothed 20 ms; card offset smoothed 500 ms; converted to gain per sample |
 | `edge` | Edge / `%` | Float | 0–100 %, 0.1 | 40 % [DESIGN: mock slider ≈40 %] | Linear % | Early-tap LP softness: 0 % ⇒ coefficients 1 (exact identity per tap), 100 % ⇒ darkest shadow. Higher = softer (mock "SOFT" end) | Coefficient smoothed 20 ms |
 | `wash` | Wash / `%` | Float | 0–100 %, 0.1 | 64 % [DESIGN: reference mock] | Linear % → all-pass coeff 0…0.8 [DESIGN] | Input diffuser density. Effective after card offset clamped [0, 100] % | % smoothed 20 ms; card offset 500 ms; combined per sample |
 | `decay` | Decay / `s` | Float | 0.5–12 s, 0.1 | 3.8 s [DESIGN: reference mock] | Power skew centre 3.0 s: 0/¼/½/¾/1 → 0.5 / 1.04 / 3.0 / 6.60 / 12 s. Resolution in musical tail range [DESIGN] | T60 for per-line gains `10^(−3·len/(T60·sr))`. Effective ×card clamped [0.5, 12] s | Gains smoothed directly, 20 ms, with targets following the 500 ms card-decay smoother |
@@ -387,3 +395,40 @@ is reported, not silently skipped.
   Editor + processor compile clean against real JUCE 8.0.18-security
   headers. Full CMake GUI build still requires X11 dev headers absent
   from the sandbox (`juceaide` fails on `X11/Xlib.h`) — not a plugin error.
+
+## Round 3 revisions (post-review audit: stereo collapse, inert-seeming controls, fake field)
+
+Found by measurement probe (stereo/damping/modulation/ER renders) after
+the reviewer reported a left-collapsed image, inaudible damping and
+modulation, illogical ER floor, and a decorative >16-hexagon field:
+
+- **Wet-tap collapse (root DSP bug):** taps applied Hadamard rows to the
+  already-Hadamard-mixed feedback vector; H·H = 16I collapsed each tap
+  to one line (lines 0/1 only audible, mono sources 1.7× louder on L,
+  thin metallic tail masking damping/modulation). Fixed with two dense
+  orthogonal sign rows over all 16 lines (bound unchanged, 1.5).
+  Mono-in balance now 0.87 L/R; stereo correlation ≈ 0.00.
+- **Modulation:** excursion factor 0.015 → 0.030. Default-depth (22 %,
+  0.42 Hz) render difference vs depth 0: 0.32 → 0.46–0.58.
+- **Early Level:** range −24…+6 → −60…+6 dB (default −6 unchanged), so
+  the floor is a true off (pre-FDN window RMS at −60 dB is 0.2 % of the
+  −6 dB value). Pre-release correction recorded above.
+- **Damping verified by DFT band measurement at defaults** (card-neutral,
+  decay 6 s, tail window): Damphigh −3.2 dB cuts 8 kHz by ratio 0.09,
+  Dampmid −1.0 dB cuts 1 kHz by 0.28, Damplow −0.5 dB cuts 60 Hz by
+  0.48 (at the 120 Hz crossover itself the cut is diluted by the mid
+  band sharing the crossover frequency, ratio 0.81 — standard parallel
+  3-band behaviour). With the dense taps the cuts are audible against
+  the full tail instead of two lines.
+- **Editor field is now real:** exactly 16 hexagons (4×4 topology grid,
+  row/column cross-feed links), one per line, fill/size from the line's
+  measured RMS and centre offset from its measured modulation deviation,
+  published per block by the processor (`getLineLevel`, `getLineModDev`).
+  Panel I waveform splits L/R into separate half-strips. Fonts raised
+  throughout (minimum caption 12 px).
+- **Regression tests added** (`testStereoDampingModErLogic`): mono-in
+  balance within ±3 dB, stereo decorrelation |corr| < 0.35, damping at
+  defaults cuts each band (DFT ratios above), modulation at defaults
+  rel-diff > 0.20, ER floor effectively off. Suite: PASS 325/325
+  (also fuzz ×2); worst peaks 0.83 @44.1k / 0.80 @96k / 0.83 @192k;
+  decay gate 4.2e-28; settled DC 0.00000.

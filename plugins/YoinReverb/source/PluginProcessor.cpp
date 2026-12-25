@@ -152,7 +152,7 @@ PluginProcessor::PluginProcessor()
                                   skewedRange(0.0f, 100.0f, 0.1f, 30.0f), 32.0f,
                                   "ms", formatMs, parseMs);
     earlyParam = addFloatParam(*registrationGroup, "early", "Early Level",
-                               juce::NormalisableRange<float>(-24.0f, 6.0f, 0.1f), -6.0f,
+                               juce::NormalisableRange<float>(-60.0f, 6.0f, 0.1f), -6.0f,
                                "dB", formatDb, parseDb);
     edgeParam = addFloatParam(*registrationGroup, "edge", "Edge",
                               juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 40.0f,
@@ -588,6 +588,10 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
 
     std::array<double, kNumLines> loopVec {};
     std::array<double, kNumLines> feedbackVec {};
+    std::array<double, kNumLines> blockLineEnergy {};
+    std::array<double, kNumLines> blockLineDev {};
+    blockLineEnergy.fill(0.0);
+    blockLineDev.fill(0.0);
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -595,7 +599,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
         const double earlyDbVal = earlyDbSmooth.getNextValue();
         const double cardEarlyVal = cardEarlySmooth.getNextValue();
         const double earlyGain = juce::Decibels::decibelsToGain(
-            std::clamp(earlyDbVal + cardEarlyVal, -30.0, 12.0));
+            std::clamp(earlyDbVal + cardEarlyVal, -70.0, 12.0));
         const double edgeCoeff = edgeCoeffSmooth.getNextValue();
         const double washVal = washSmooth.getNextValue();
         const double cardWashVal = cardWashSmooth.getNextValue();
@@ -621,7 +625,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
 
         const double sizeScale = std::clamp(sizeVal * cardSizeVal, 10.0, 150.0) * 0.01;
         const double modDepthEff = std::clamp(modDepthVal * cardModVal, 0.0, 150.0);
-        const double depthFrac = modDepthEff * 0.01 * 0.015;
+        const double depthFrac = modDepthEff * 0.01 * 0.030;
 
         const double inL = sanitize(static_cast<double>(inChannels[0][i]));
         const double inR = numChannels > 1 ? sanitize(static_cast<double>(inChannels[1][i])) : inL;
@@ -647,7 +651,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
         }
         predelayWritePos = (predelayWritePos + 1) & predelayMasks[0];
 
-        // Input diffusers: three Schroeder all-passes per channel.
+        // Input diffusers: Schroeder all-passes per channel.
         double diffused[kMaxChannels] = { wetDc[0], wetDc[1] };
         for (int ch = 0; ch < kMaxChannels; ++ch)
         {
@@ -746,6 +750,8 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
             }
 
             loopVec[lineIdx] = shaped * decayGainSmooth[lineIdx].getNextValue();
+            blockLineEnergy[lineIdx] += shaped * shaped;
+            blockLineDev[lineIdx] = depthFrac * len * drift;
         }
 
         // Hadamard cross-feed, then soft-clip the feedback product vector.
@@ -771,14 +777,15 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
         }
         fdnWritePos = (fdnWritePos + 1) & fdnMasks[0];
 
-        // Wet taps: two Hadamard rows of the clipped feedback vector.
+        // Wet taps: dense orthogonal sign rows over ALL 16 lines of the
+        // clipped feedback vector (see kWetSignL/R in the header).
         double wetTap0 = 0.0;
         double wetTap1 = 0.0;
         for (int col = 0; col < kNumLines; ++col)
         {
             const auto colIdx = static_cast<size_t>(col);
-            wetTap0 += static_cast<double>(hadamardSigns[colIdx]) * feedbackVec[colIdx];
-            wetTap1 += static_cast<double>(hadamardSigns[kNumLines + colIdx]) * feedbackVec[colIdx];
+            wetTap0 += static_cast<double>(kWetSignL[colIdx]) * feedbackVec[colIdx];
+            wetTap1 += static_cast<double>(kWetSignR[colIdx]) * feedbackVec[colIdx];
         }
         const double wetL = earlyGain * earlySum[0] + kWetTapScale * wetTap0 * 0.25;
         const double wetR = earlyGain * earlySum[1] + kWetTapScale * wetTap1 * 0.25;
@@ -809,6 +816,15 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
             blockPeak = std::max(blockPeak, std::abs(outL));
             blockPeak = std::max(blockPeak, std::abs(outR));
         }
+    }
+
+    for (int line = 0; line < kNumLines; ++line)
+    {
+        const auto lineIdx = static_cast<size_t>(line);
+        const double rms = std::sqrt(blockLineEnergy[lineIdx] / static_cast<double>(std::max(1, numSamples)));
+        lineLevels[lineIdx].store(static_cast<float>(std::clamp(rms, 0.0, 100.0)), std::memory_order_relaxed);
+        lineModDevs[lineIdx].store(static_cast<float>(std::clamp(blockLineDev[lineIdx], -10000.0, 10000.0)),
+                                   std::memory_order_relaxed);
     }
 
     waveformHead.store(waveformWriteIndex, std::memory_order_relaxed);

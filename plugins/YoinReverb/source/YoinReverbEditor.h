@@ -107,4 +107,9 @@ private:
     static constexpr int kWaveformDisplaySamples = 256;
     std::array<float, kWaveformDisplaySamples> waveformL {};
     std::array<float, kWaveformDisplaySamples> waveformR {};
+
+    // Smoothed per-line telemetry for the 16-hex FDN field (copied from
+    // the processor at 30 Hz): RMS level, modulation deviation in samples.
+    std::array<float, 16> lineLevelSmooth {}; // PluginProcessor::kNumLines
+    std::array<float, 16> lineDevSmooth {};  // PluginProcessor::kNumLines
 };

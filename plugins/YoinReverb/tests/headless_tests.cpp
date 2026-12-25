@@ -78,7 +78,7 @@ bool near(double a, double b, double tolerance)
     return std::abs(a - b) <= tolerance;
 }
 
-enum class InputMode { Sine, Silence, Impulse, Dc, Noise, Hostile };
+enum class InputMode { Sine, Silence, Impulse, Dc, Noise, NoiseMono, Hostile };
 
 struct Host
 {
@@ -87,6 +87,7 @@ struct Host
     int preparedBlock = 512;
     double phaseL = 0.0;
     double phaseR = 0.0;
+    double monoCache = 0.0;
     std::uint64_t sampleIndex = 0;
     std::mt19937 rng { 0x5EEDu };
     juce::MidiBuffer midi;
@@ -182,6 +183,15 @@ struct Host
             {
                 std::uniform_real_distribution<double> dist(-1.0, 1.0);
                 return dist(rng);
+            }
+            case InputMode::NoiseMono:
+            {
+                if (channel == 0)
+                {
+                    std::uniform_real_distribution<double> dist(-1.0, 1.0);
+                    monoCache = dist(rng);
+                }
+                return monoCache;
             }
             case InputMode::Hostile:
             {
@@ -302,7 +312,7 @@ void testParameterRecord()
 
     const ParamExpectation expectations[] = {
         { "predelay",   0.0f,   100.0f, 0.1f,  32.0f, true,  30.0f, 0.06f },
-        { "early",     -24.0f,    6.0f, 0.1f,  -6.0f, false,  0.0f, 0.0f },
+        { "early",     -60.0f,    6.0f, 0.1f,  -6.0f, false,  0.0f, 0.0f },
         { "edge",        0.0f,  100.0f, 0.1f,  40.0f, false,  0.0f, 0.0f },
         { "wash",        0.0f,  100.0f, 0.1f,  64.0f, false,  0.0f, 0.0f },
         { "decay",       0.5f,   12.0f, 0.1f,   3.8f, true,   3.0f, 0.06f },
@@ -370,7 +380,7 @@ void testParameterRecord()
     struct RoundTrip { const char* id; float value; float tolerance; };
     const RoundTrip roundTrips[] = {
         { "predelay", 0.0f, 0.06f }, { "predelay", 32.0f, 0.06f }, { "predelay", 100.0f, 0.06f },
-        { "early", -24.0f, 0.06f }, { "early", -6.0f, 0.06f }, { "early", 6.0f, 0.06f },
+        { "early", -60.0f, 0.06f }, { "early", -6.0f, 0.06f }, { "early", 6.0f, 0.06f },
         { "edge", 0.0f, 0.6f }, { "edge", 40.0f, 0.6f }, { "edge", 100.0f, 0.6f },
         { "wash", 64.0f, 0.6f }, { "wash", 100.0f, 0.6f },
         { "decay", 0.5f, 0.06f }, { "decay", 3.8f, 0.06f }, { "decay", 12.0f, 0.06f },
@@ -458,7 +468,7 @@ void testDecayToSilence()
     h.setAllDefaults();
     h.setRaw("decay", 0.5);
     h.setRaw("mix", 100.0);
-    h.setRaw("early", -24.0);
+    h.setRaw("early", -60.0);
     h.setRaw("predelay", 0.0);
     h.setCardIndex(2); // Mar Sakura, near-neutral macro
     h.settleSeconds(0.8);
@@ -633,11 +643,11 @@ void testEveryParameterAudible()
     }
     // Early level.
     {
-        const auto a = renderWith({ { "mix", 100.0 }, { "early", -24.0 }, { "predelay", 0.0 } },
+        const auto a = renderWith({ { "mix", 100.0 }, { "early", -60.0 }, { "predelay", 0.0 } },
                                   mar, InputMode::Noise, 22050);
         const auto b = renderWith({ { "mix", 100.0 }, { "early", 6.0 }, { "predelay", 0.0 } },
                                   mar, InputMode::Noise, 22050);
-        check(relativeDiff(a, b, "early") > 0.05, "early: -24 vs +6 dB barely differs");
+        check(relativeDiff(a, b, "early") > 0.05, "early: -60 vs +6 dB barely differs");
     }
     // Edge (tap shadowing), early path emphasised.
     {
@@ -713,6 +723,112 @@ void testEveryParameterAudible()
         const auto a = renderWith({ { "mix", 100.0 } }, jan, InputMode::Noise, 22050);
         const auto b = renderWith({ { "mix", 100.0 } }, aug, InputMode::Noise, 22050);
         check(relativeDiff(a, b, "card") > 0.05, "card: Jan vs Aug barely differs");
+    }
+}
+
+void testStereoDampingModErLogic()
+{
+    std::printf("[test] round-3 regression: stereo balance, damping/mod at defaults, ER true-off\n");
+    const int sr = 44100;
+    auto windowRmsCh = [](const std::vector<float>& out, int ch, int from, int to)
+    {
+        double sum = 0.0;
+        int count = 0;
+        for (int i = from; i < to && 2 * i + ch < static_cast<int>(out.size()); ++i)
+        {
+            const double x = static_cast<double>(out[static_cast<size_t>(2 * i + ch)]);
+            sum += x * x;
+            ++count;
+        }
+        return count > 0 ? std::sqrt(sum / static_cast<double>(count)) : 0.0;
+    };
+    auto windowCorr = [](const std::vector<float>& out, int from, int to)
+    {
+        double sl = 0.0, srr = 0.0, slr = 0.0;
+        int count = 0;
+        for (int i = from; i < to && 2 * i + 1 < static_cast<int>(out.size()); ++i)
+        {
+            const double l = static_cast<double>(out[static_cast<size_t>(2 * i)]);
+            const double r = static_cast<double>(out[static_cast<size_t>(2 * i + 1)]);
+            sl += l * l; srr += r * r; slr += l * r;
+            ++count;
+        }
+        return (count > 0 && sl > 0.0 && srr > 0.0) ? slr / std::sqrt(sl * srr) : 0.0;
+    };
+    auto dftMag = [](const std::vector<float>& out, int ch, int from, int to, double freq)
+    {
+        double re = 0.0, im = 0.0;
+        for (int i = from; i < to && 2 * i + ch < static_cast<int>(out.size()); ++i)
+        {
+            const double ph = 6.283185307179586 * freq * static_cast<double>(i - from) / 44100.0;
+            const double x = static_cast<double>(out[static_cast<size_t>(2 * i + ch)]);
+            re += x * std::cos(ph);
+            im -= x * std::sin(ph);
+        }
+        const double n = static_cast<double>(std::max(1, to - from));
+        return 2.0 * std::sqrt(re * re + im * im) / n;
+    };
+
+    // Stereo image: mono source must not collapse to one side; stereo
+    // source must decorrelate between channels.
+    {
+        const auto mono = renderWith({ { "mix", 100.0 } }, 2, InputMode::NoiseMono, 2 * sr);
+        const double rmsL = windowRmsCh(mono, 0, sr, 2 * sr);
+        const double rmsR = windowRmsCh(mono, 1, sr, 2 * sr);
+        std::printf("  [note] mono-in wet RMS L=%.5f R=%.5f ratio=%.3f\n",
+                    rmsL, rmsR, rmsR > 0.0 ? rmsL / rmsR : 0.0);
+        check(rmsL > 0.0 && rmsR > 0.0, "stereo: mono source produced silent side channel");
+        const double ratio = rmsR > 0.0 ? rmsL / rmsR : 99.0;
+        check(ratio > 0.70 && ratio < 1.43, "stereo: mono source image unbalanced beyond +/-3 dB");
+
+        const auto stereo = renderWith({ { "mix", 100.0 } }, 2, InputMode::Noise, 2 * sr);
+        const double corr = windowCorr(stereo, sr, 2 * sr);
+        std::printf("  [note] stereo-in wet correlation = %.3f\n", corr);
+        check(std::abs(corr) < 0.35, "stereo: wet channels too correlated (collapsed image)");
+    }
+
+    // Damping at its DEFAULT settings must already cut audibly per band.
+    auto dampRatio = [&](const char* id, double freq)
+    {
+        std::map<const char*, double> neutralMap { { "mix", 100.0 }, { "decay", 6.0 }, { "predelay", 0.0 },
+                                                   { "early", -60.0 }, { "damphigh", 0.0 }, { "dampmid", 0.0 },
+                                                   { "damplow", 0.0 } };
+        auto dampedMap = neutralMap;
+        dampedMap[id] = std::string(id) == "damphigh" ? -3.2 : std::string(id) == "dampmid" ? -1.0 : -0.5;
+        const auto neutral = renderWith(neutralMap, 2, InputMode::Impulse, 2 * sr, true);
+        const auto damped = renderWith(dampedMap, 2, InputMode::Impulse, 2 * sr, true);
+        const double m0 = dftMag(neutral, 0, sr / 3, sr + sr / 3, freq);
+        const double m1 = dftMag(damped, 0, sr / 3, sr + sr / 3, freq);
+        std::printf("  [note] %s default vs 0 dB @ %.0f Hz: %.6f -> %.6f (ratio %.3f)\n",
+                    id, freq, m0, m1, m0 > 0.0 ? m1 / m0 : 0.0);
+        return m0 > 0.0 ? m1 / m0 : 1.0;
+    };
+    check(dampRatio("damphigh", 8000.0) < 0.55, "damping high: default -3.2 dB does not cut 8 kHz tail");
+    check(dampRatio("dampmid", 1000.0) < 0.80, "damping mid: default -1.0 dB does not cut 1 kHz tail");
+    check(dampRatio("damplow", 60.0) < 0.70, "damping low: default -0.5 dB does not cut 60 Hz tail");
+
+    // Modulation at its DEFAULT depth/rate must already move the render.
+    {
+        const auto noMod = renderWith({ { "mix", 100.0 }, { "decay", 8.0 }, { "predelay", 0.0 },
+                                        { "moddepth", 0.0 } }, 2, InputMode::Sine, 2 * sr);
+        const auto defMod = renderWith({ { "mix", 100.0 }, { "decay", 8.0 }, { "predelay", 0.0 },
+                                         { "moddepth", 22.0 }, { "modrate", 0.42 } }, 2, InputMode::Sine, 2 * sr);
+        check(relativeDiff(noMod, defMod, "mod-def") > 0.20,
+              "modulation: default depth 22 % barely differs from depth 0");
+    }
+
+    // Early-level floor must be a true off (pre-FDN window), default alive.
+    {
+        const auto off = renderWith({ { "mix", 100.0 }, { "decay", 0.5 }, { "size", 120.0 },
+                                      { "predelay", 0.0 }, { "early", -60.0 } }, 2, InputMode::Impulse, sr / 2, true);
+        const auto def = renderWith({ { "mix", 100.0 }, { "decay", 0.5 }, { "size", 120.0 },
+                                      { "predelay", 0.0 }, { "early", -6.0 } }, 2, InputMode::Impulse, sr / 2, true);
+        const int from = static_cast<int>(0.004 * sr), to = static_cast<int>(0.026 * sr);
+        const double rmsOff = windowRmsCh(off, 0, from, to);
+        const double rmsDef = windowRmsCh(def, 0, from, to);
+        std::printf("  [note] ER pre-FDN window RMS: -60 dB=%.6f  -6 dB=%.6f\n", rmsOff, rmsDef);
+        check(rmsDef > 0.0, "early: default level produced no early reflections");
+        check(rmsOff < rmsDef * 0.05, "early: -60 dB floor is not effectively off");
     }
 }
 
@@ -1197,6 +1313,7 @@ int main(int argc, char* argv[])
     testSilenceExactAtMax();
     testDcBehaviour();
     testEveryParameterAudible();
+    testStereoDampingModErLogic();
     testWorstCaseBounded(44100.0);
     testWorstCaseBounded(96000.0);
     testWorstCaseBounded(192000.0);

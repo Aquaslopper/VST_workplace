@@ -68,6 +68,22 @@ public:
     // Lock-free display telemetry, written once per block on the audio thread.
     float getDisplayPeak() const noexcept { return displayPeak.load(std::memory_order_relaxed); }
 
+    // Per-FDN-line telemetry for the editor's field display: RMS of the
+    // line's shaped loop signal over the last block, and its last-sample
+    // modulation deviation in samples (drift * depth * length).
+    float getLineLevel(int line) const noexcept
+    {
+        return (line >= 0 && line < kNumLines)
+                   ? lineLevels[static_cast<size_t>(line)].load(std::memory_order_relaxed)
+                   : 0.0f;
+    }
+    float getLineModDev(int line) const noexcept
+    {
+        return (line >= 0 && line < kNumLines)
+                   ? lineModDevs[static_cast<size_t>(line)].load(std::memory_order_relaxed)
+                   : 0.0f;
+    }
+
     // Copies the last numSamples output samples (oldest first) from the
     // lock-free waveform ring. Safe to call from the message thread.
     void copyWaveform(float* leftOut, float* rightOut, int numSamples) const noexcept
@@ -184,6 +200,22 @@ private:
     juce::SmoothedValue<double> cardModSmooth;
 
     std::atomic<float> displayPeak { 0.0f };
+    std::array<std::atomic<float>, kNumLines> lineLevels {};
+    std::array<std::atomic<float>, kNumLines> lineModDevs {};
+
+    // Stereo wet-tap sign vectors applied to the clipped feedback vector.
+    // Deliberately NOT Hadamard rows: tapping the post-Hadamard vector with
+    // Hadamard rows collapses each tap to a single line (H*H = 16I). These
+    // fixed hash-derived sign rows are mutually orthogonal (dot = 0) and
+    // every one of the 16 lines contributes to both taps. Same 0.25 scale
+    // and |feedback| <= 0.5 bound as before, so the wet hard bound stays
+    // kWetTapScale * 0.25 * 16 * 0.5 = 1.5.
+    static constexpr std::array<int, kNumLines> kWetSignL {
+        1, -1, 1, -1, 1, -1, 1, -1, -1, 1, 1, 1, 1, 1, 1, 1
+    };
+    static constexpr std::array<int, kNumLines> kWetSignR {
+        -1, -1, -1, -1, 1, 1, 1, -1, 1, 1, -1, -1, 1, -1, -1, 1
+    };
 
     // Output waveform ring for the editor's live display: plain index
     // advanced on the audio thread, snapshot head published per block,
