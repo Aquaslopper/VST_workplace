@@ -94,12 +94,17 @@ private:
     void drawCardArt(juce::Graphics& g, juce::Rectangle<float> bounds, int index);
 
     PluginProcessor& processorRef;
+    juce::Typeface::Ptr minchoTypeface;
 
     std::array<std::unique_ptr<HSliderControl>, 5> hSliders;
     std::array<std::unique_ptr<CardControl>, 12> cards;
 
-    const juce::Rectangle<float> roomLabelBounds { 478.0f, 398.0f, 190.0f, 16.0f };
+    const juce::Rectangle<float> roomLabelBounds { 478.0f, 410.0f, 190.0f, 16.0f };
 
     int lastCardIndex = -1;
     float lastSizeValue = -1.0f;
+
+    static constexpr int kWaveformDisplaySamples = 256;
+    std::array<float, kWaveformDisplaySamples> waveformL {};
+    std::array<float, kWaveformDisplaySamples> waveformR {};
 };

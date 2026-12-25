@@ -355,3 +355,35 @@ hit-testing and the VST3 wrapper are **not** covered headless
 (pluginval/CI on Windows owns those). The CMake GUI build needs
 X11/ALSA dev libraries that this sandbox lacks; if unavailable it
 is reported, not silently skipped.
+
+## Round 2 revisions (visual fidelity + knob strength)
+
+- **Font:** subset of Noto Serif JP SemiBold (`assets/YoinMinchoSubset.ttf`,
+  96 KB, OFL — see `assets/OFL-NotoSerifJP.txt`) embedded via `YoinAssets`
+  binary data. Covers ASCII, `• — › → × ·`, and the kanji 余韻花札 the
+  Satoshi faces lack (previously tofu). `inkFont()` uses it when loaded.
+- **Knob discs:** flat grey circles replaced with concentric, jittered
+  ink-wash washes behind the shared rotary knobs.
+- **Text geometry:** custom sliders no longer show JUCE value text boxes;
+  Panel II/III label rects respaced so value+unit captions cannot collide.
+- **Cards:** motifs redrawn as richer vector recreations of the traditional
+  hanafuda artwork (crane, warbler, swallow, deer, moon, boar, paulownia
+  bells…), following the supplied reference sheet colours; the scan itself
+  is not embedded.
+- **Waveform:** Panel I strip now plots the real processed output from a
+  lock-free 2048-sample ring buffer in the processor (`copyWaveform()`),
+  refreshed at 30 Hz — JUCE has no built-in signal waveform view, so this
+  is the standard ring-buffer + timer-repaint pattern.
+- **Wash strengthened:** 4 diffuser stages (2.9/4.7/7.9/12.5 ms), coefficient
+  `0.9·smoothstep(wash+card)` (was linear 0.8 over 3 stages). Test
+  relative-difference 1.30 → 1.46.
+- **Mineral Pigment strengthened:** drive `1+7p` (was `1+3p`), asymmetry
+  `0.35·p·x²` (was 0.25). Still magnitude-limited by the in-loop
+  `0.5·tanh(z/0.5)` feedback clipper, so the §7 bound is unchanged.
+  Test relative-difference 0.45 → 0.66.
+- **Verification (round 2):** headless suite PASS 304/304 (also with
+  `fuzz rounds=2`); worst-case peaks 0.7687 @44.1k / 0.8133 @96k /
+  0.8145 @192k; decay-gate last-0.5s peak 4.3e-28; settled DC −0.00000.
+  Editor + processor compile clean against real JUCE 8.0.18-security
+  headers. Full CMake GUI build still requires X11 dev headers absent
+  from the sandbox (`juceaide` fails on `X11/Xlib.h`) — not a plugin error.

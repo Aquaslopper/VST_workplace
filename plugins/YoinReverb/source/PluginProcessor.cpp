@@ -36,7 +36,7 @@ constexpr std::array<double, PluginProcessor::kNumLines> kModRateFactors {
     0.73, 0.91, 1.07, 0.83, 1.21, 0.67, 1.37, 0.97,
     1.13, 0.79, 1.47, 0.89, 1.29, 0.71, 1.61, 1.01
 };
-constexpr std::array<double, PluginProcessor::kNumDiffStages> kDiffMs { 2.9, 4.7, 7.9 };
+constexpr std::array<double, PluginProcessor::kNumDiffStages> kDiffMs { 2.9, 4.7, 7.9, 12.5 };
 
 int pow2AtLeast(double needed)
 {
@@ -324,6 +324,13 @@ void PluginProcessor::resetDspState()
         modPhase[static_cast<size_t>(i)] = phase - std::floor(phase);
     }
 
+    for (auto& slot : waveformLeft)
+        slot.store(0.0f, std::memory_order_relaxed);
+    for (auto& slot : waveformRight)
+        slot.store(0.0f, std::memory_order_relaxed);
+    waveformWriteIndex = 0;
+    waveformHead.store(0, std::memory_order_relaxed);
+
     fdnWritePos = 0;
     predelayWritePos = 0;
     earlyWritePos = 0;
@@ -592,7 +599,8 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
         const double edgeCoeff = edgeCoeffSmooth.getNextValue();
         const double washVal = washSmooth.getNextValue();
         const double cardWashVal = cardWashSmooth.getNextValue();
-        const double washCoeff = 0.8 * std::clamp(washVal + cardWashVal, 0.0, 100.0) * 0.01;
+        const double washT = std::clamp(washVal + cardWashVal, 0.0, 100.0) * 0.01;
+        const double washCoeff = 0.9 * washT * washT * (3.0 - 2.0 * washT);
         const double sizeVal = sizeSmooth.getNextValue();
         const double cardSizeVal = cardSizeSmooth.getNextValue();
         cardDecaySmooth.getNextValue(); // advances here; consumed via per-block decay-gain targets
@@ -689,7 +697,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
         earlyWritePos = (earlyWritePos + 1) & earlyMasks[0];
 
         // FDN: read all lines before any write this sample.
-        const double pigmentDrive = 1.0 + 3.0 * pigment;
+        const double pigmentDrive = 1.0 + 7.0 * pigment;
         for (int line = 0; line < kNumLines; ++line)
         {
             const auto lineIdx = static_cast<size_t>(line);
@@ -730,7 +738,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
             double shaped = damped;
             if (pigment > 0.0)
             {
-                const double saturated = std::tanh(pigmentDrive * (damped + 0.25 * pigment * damped * damped))
+                const double saturated = std::tanh(pigmentDrive * (damped + 0.35 * pigment * damped * damped))
                                          / pigmentDrive;
                 shaped = (1.0 - pigment) * damped + pigment * saturated;
                 const double lim = std::abs(damped);
@@ -782,6 +790,12 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
 
         double outL = std::clamp(sanitize(dryPartL + wetPartL), -kSafetyClamp, kSafetyClamp);
         double outR = std::clamp(sanitize(dryPartR + wetPartR), -kSafetyClamp, kSafetyClamp);
+        {
+            const int waveIdx = waveformWriteIndex & kWaveformMask;
+            waveformLeft[static_cast<size_t>(waveIdx)].store(static_cast<float>(outL), std::memory_order_relaxed);
+            waveformRight[static_cast<size_t>(waveIdx)].store(static_cast<float>(outR), std::memory_order_relaxed);
+            ++waveformWriteIndex;
+        }
         if (numChannels == 1)
         {
             const double mono = (outL + outR) * 0.5;
@@ -797,6 +811,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
         }
     }
 
+    waveformHead.store(waveformWriteIndex, std::memory_order_relaxed);
     displayPeak.store(static_cast<float>(blockPeak), std::memory_order_relaxed);
 }
 

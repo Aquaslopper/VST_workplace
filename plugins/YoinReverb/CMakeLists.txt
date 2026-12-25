@@ -1,3 +1,10 @@
+juce_add_binary_data(YoinAssets
+    NAMESPACE YoinAssets
+    HEADER_NAME YoinAssets.h
+    SOURCES
+        assets/YoinMinchoSubset.ttf
+)
+
 juce_add_plugin(YoinReverb
     VERSION 1.0.0
     COMPANY_NAME "Audio Plugin Project"
@@ -36,6 +43,7 @@ endif()
 target_link_libraries(YoinReverb
     PRIVATE
         PluginUI
+        YoinAssets
         juce::juce_audio_processors
         juce::juce_audio_utils
         juce::juce_dsp

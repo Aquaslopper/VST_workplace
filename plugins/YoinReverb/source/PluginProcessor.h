@@ -10,7 +10,7 @@ class PluginProcessor final : public juce::AudioProcessor
 public:
     static constexpr int kNumLines = 16;
     static constexpr int kNumTaps = 24;
-    static constexpr int kNumDiffStages = 3;
+    static constexpr int kNumDiffStages = 4;
     static constexpr int kMaxChannels = 2;
     static constexpr double kSafetyClamp = 2.0;            // +6 dBFS hard guard (AGENTS.md §7)
     static constexpr double kFeedbackClipCeiling = 0.5;    // -6.02 dBFS static ceiling (DSP_RULES.md §2)
@@ -67,6 +67,21 @@ public:
 
     // Lock-free display telemetry, written once per block on the audio thread.
     float getDisplayPeak() const noexcept { return displayPeak.load(std::memory_order_relaxed); }
+
+    // Copies the last numSamples output samples (oldest first) from the
+    // lock-free waveform ring. Safe to call from the message thread.
+    void copyWaveform(float* leftOut, float* rightOut, int numSamples) const noexcept
+    {
+        const int head = waveformHead.load(std::memory_order_relaxed);
+        const int count = juce::jlimit(0, kWaveformSize, numSamples);
+        const int start = head - count;
+        for (int i = 0; i < count; ++i)
+        {
+            const int idx = (start + i) & kWaveformMask;
+            leftOut[i] = waveformLeft[static_cast<size_t>(idx)].load(std::memory_order_relaxed);
+            rightOut[i] = waveformRight[static_cast<size_t>(idx)].load(std::memory_order_relaxed);
+        }
+    }
 
 private:
     struct CardMacro
@@ -169,6 +184,16 @@ private:
     juce::SmoothedValue<double> cardModSmooth;
 
     std::atomic<float> displayPeak { 0.0f };
+
+    // Output waveform ring for the editor's live display: plain index
+    // advanced on the audio thread, snapshot head published per block,
+    // slots are relaxed atomics so the message thread can read safely.
+    static constexpr int kWaveformSize = 2048;
+    static constexpr int kWaveformMask = kWaveformSize - 1;
+    std::array<std::atomic<float>, kWaveformSize> waveformLeft {};
+    std::array<std::atomic<float>, kWaveformSize> waveformRight {};
+    std::atomic<int> waveformHead { 0 };
+    int waveformWriteIndex = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
 };

@@ -1,5 +1,6 @@
 #include "YoinReverbEditor.h"
 #include "PluginProcessor.h"
+#include "YoinAssets.h"
 #include <cmath>
 
 namespace
@@ -38,6 +39,7 @@ YoinReverbEditor::HSliderControl::HSliderControl(YoinReverbEditor& ownerRef,
       bottomLeft(std::move(bottomLeftIn)), bottomRight(std::move(bottomRightIn)), mode(modeIn)
 {
     slider.setSliderStyle(juce::Slider::LinearHorizontal);
+    slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     slider.setSliderSnapsToMousePosition(false);
     slider.setRange(0.0, 1.0, 0.0);
     slider.setMouseDragSensitivity(180);
@@ -90,11 +92,11 @@ void YoinReverbEditor::HSliderControl::resized()
 {
     const auto bounds = getLocalBounds();
     if (mode == Mode::Damping)
-        slider.setBounds(4, 30, bounds.getWidth() - 24, 24);
+        slider.setBounds(10, 30, bounds.getWidth() - 40, 24);
     else if (mode == Mode::Edge)
         slider.setBounds(56, 1, bounds.getWidth() - 112, bounds.getHeight() - 2);
     else
-        slider.setBounds(42, 2, bounds.getWidth() - 84, 22);
+        slider.setBounds(48, 2, bounds.getWidth() - 96, 22);
 }
 
 void YoinReverbEditor::HSliderControl::paint(juce::Graphics& g)
@@ -232,18 +234,24 @@ void YoinReverbEditor::CardControl::paint(juce::Graphics& g)
 YoinReverbEditor::YoinReverbEditor(PluginProcessor& processor)
     : BasePluginEditor(processor, CustomPanel {}), processorRef(processor)
 {
+    // Subset Noto Serif JP (assets/OFL-NotoSerifJP.txt): covers ASCII,
+    // the symbols the Satoshi faces lack, and the kanji used here.
+    minchoTypeface = juce::Typeface::createSystemTypefaceFor(
+        YoinAssets::YoinMinchoSubset_ttf,
+        static_cast<size_t>(YoinAssets::YoinMinchoSubset_ttfSize));
+
     using Knob = HardwareLookAndFeel::Knob;
 
     placeControl(*processorRef.predelayParam, "", { 24, 110, 124, 120 }, Knob::PointerBlack);
     placeControl(*processorRef.earlyParam, "", { 24, 238, 124, 114 }, Knob::PointerBlack);
 
-    placeControl(*processorRef.washParam, "", { 362, 116, 140, 140 }, Knob::PointerBlack);
-    placeControl(*processorRef.decayParam, "", { 362, 264, 118, 112 }, Knob::PointerBlack);
-    placeControl(*processorRef.sizeParam, "", { 362, 384, 118, 66 }, Knob::PointerBlack);
+    placeControl(*processorRef.washParam, "", { 362, 112, 132, 128 }, Knob::PointerBlack);
+    placeControl(*processorRef.decayParam, "", { 362, 262, 118, 104 }, Knob::PointerBlack);
+    placeControl(*processorRef.sizeParam, "", { 362, 386, 118, 64 }, Knob::PointerBlack);
 
-    placeControl(*processorRef.pigmentParam, "", { 700, 300, 116, 116 }, Knob::PointerBlack);
-    placeControl(*processorRef.modDepthParam, "", { 862, 300, 72, 96 }, Knob::PointerBlack);
-    placeControl(*processorRef.modRateParam, "", { 942, 300, 68, 96 }, Knob::PointerBlack);
+    placeControl(*processorRef.pigmentParam, "", { 700, 262, 112, 112 }, Knob::PointerBlack);
+    placeControl(*processorRef.modDepthParam, "", { 850, 354, 62, 62 }, Knob::PointerBlack);
+    placeControl(*processorRef.modRateParam, "", { 932, 354, 62, 62 }, Knob::PointerBlack);
 
     auto addHSlider = [this](int slot, juce::AudioProcessorParameter& param, juce::Rectangle<int> bounds,
                              const juce::String& top, const juce::String& left, const juce::String& right,
@@ -256,10 +264,10 @@ YoinReverbEditor::YoinReverbEditor(PluginProcessor& processor)
     };
 
     addHSlider(0, *processorRef.edgeParam, { 24, 436, 288, 22 }, "", "EDGE:", "SOFT", HSliderControl::Mode::Edge);
-    addHSlider(1, *processorRef.dampHighParam, { 706, 100, 288, 58 }, "HIGH", "", " @ 8k", HSliderControl::Mode::Damping);
-    addHSlider(2, *processorRef.dampMidParam, { 706, 162, 288, 58 }, "MID", "", " @ 1k", HSliderControl::Mode::Damping);
-    addHSlider(3, *processorRef.dampLowParam, { 706, 224, 288, 58 }, "LOW", "", " @ 120 Hz", HSliderControl::Mode::Damping);
-    addHSlider(4, *processorRef.mixParam, { 706, 418, 288, 44 }, "", "DRY", "WET", HSliderControl::Mode::Mix);
+    addHSlider(1, *processorRef.dampHighParam, { 706, 96, 288, 52 }, "HIGH", "", " @ 8k", HSliderControl::Mode::Damping);
+    addHSlider(2, *processorRef.dampMidParam, { 706, 150, 288, 52 }, "MID", "", " @ 1k", HSliderControl::Mode::Damping);
+    addHSlider(3, *processorRef.dampLowParam, { 706, 204, 288, 52 }, "LOW", "", " @ 120 Hz", HSliderControl::Mode::Damping);
+    addHSlider(4, *processorRef.mixParam, { 706, 420, 288, 42 }, "", "DRY", "WET", HSliderControl::Mode::Mix);
 
     for (int i = 0; i < 12; ++i)
     {
@@ -279,6 +287,9 @@ void YoinReverbEditor::showParamContextMenu(juce::AudioProcessorParameter& param
 
 juce::Font YoinReverbEditor::inkFont(float height, bool bold)
 {
+    juce::ignoreUnused(bold); // single subset weight (SemiBold) serves both
+    if (minchoTypeface != nullptr)
+        return juce::Font(juce::FontOptions(minchoTypeface).withHeight(height));
     return bold ? hardware().makeBoldFont(height) : hardware().makeRegularFont(height);
 }
 
@@ -323,202 +334,380 @@ void YoinReverbEditor::drawWashiPanel(juce::Graphics& g, juce::Rectangle<float> 
 
 void YoinReverbEditor::drawCardArt(juce::Graphics& g, juce::Rectangle<float> bounds, int index)
 {
-    const juce::Colour ink = kInk;
-    juce::Colour accent = kIndigo;
-    const juce::Point<float> c = bounds.getCentre();
+    // Vector recreations of the traditional hanafuda motifs (colours and
+    // fauna following the reference sheet in test.jpg), drawn bold enough
+    // to read at 60x96. The scan itself is not embedded.
+    const juce::Colour ink { 0xFF211C16 };
+    const juce::Colour red { 0xFFC73E2E };
+    const juce::Colour vermillion { 0xFFE0562E };
+    const juce::Colour pineDark { 0xFF24301F };
+    const juce::Colour gold { 0xFFD9A441 };
+    const juce::Colour leafGreen { 0xFF5B8C3E };
+    const juce::Colour indigo { 0xFF3D5A80 };
+    const juce::Colour pink { 0xFFE8A0B4 };
+    const juce::Colour blossomRed { 0xFFD44A5A };
+
+    const float x0 = bounds.getX();
+    const float y0 = bounds.getY();
     const float w = bounds.getWidth();
     const float h = bounds.getHeight();
-    g.setColour(ink);
+    const juce::Point<float> c = bounds.getCentre();
+
+    auto blossom = [&](float bx, float by, float r, juce::Colour col)
+    {
+        g.setColour(col);
+        for (int p = 0; p < 5; ++p)
+        {
+            const float a = 6.2831853f * static_cast<float>(p) / 5.0f - 1.5707963f;
+            g.fillEllipse(bx + r * 0.62f * std::cos(a) - r * 0.42f,
+                          by + r * 0.62f * std::sin(a) - r * 0.42f, r * 0.84f, r * 0.84f);
+        }
+        g.setColour(gold);
+        g.fillEllipse(bx - r * 0.16f, by - r * 0.16f, r * 0.32f, r * 0.32f);
+    };
+
+    auto pineCluster = [&](float px, float py, float pw, float ph, juce::Colour col)
+    {
+        g.setColour(col);
+        for (int layer = 0; layer < 3; ++layer)
+        {
+            const float ly = py + ph * static_cast<float>(layer) / 3.0f;
+            const float lw = pw * (1.0f - 0.18f * static_cast<float>(layer));
+            juce::Path tri;
+            tri.startNewSubPath(px + (pw - lw) * 0.5f, ly + ph / 3.0f);
+            tri.lineTo(px + (pw - lw) * 0.5f + lw * 0.5f, ly);
+            tri.lineTo(px + pw - (pw - lw) * 0.5f, ly + ph / 3.0f);
+            tri.closeSubPath();
+            g.fillPath(tri);
+        }
+    };
+
+    auto bird = [&](float bx, float by, float s, juce::Colour body, float flip)
+    {
+        juce::Graphics::ScopedSaveState saved(g);
+        g.addTransform(juce::AffineTransform::translation(bx, by)
+                           .scaled(flip * s, s));
+        g.setColour(body);
+        g.fillEllipse(-11.0f, -6.0f, 22.0f, 12.0f);          // body
+        g.fillEllipse(6.0f, -13.0f, 10.0f, 10.0f);           // head
+        g.setColour(ink);
+        juce::Path beak;
+        beak.startNewSubPath(15.0f, -9.0f);
+        beak.lineTo(23.0f, -7.0f);
+        beak.lineTo(15.0f, -5.0f);
+        beak.closeSubPath();
+        g.fillPath(beak);
+        g.setColour(body.darker(1.4f));
+        juce::Path wing;
+        wing.startNewSubPath(-8.0f, -4.0f);
+        wing.quadraticTo(2.0f, -12.0f, 10.0f, -3.0f);
+        wing.quadraticTo(0.0f, 1.0f, -8.0f, -4.0f);
+        g.fillPath(wing);
+        g.setColour(body);
+        g.drawLine(-10.0f, 2.0f, -20.0f, 9.0f, 2.4f);        // tail
+        g.drawLine(-9.0f, 4.0f, -18.0f, 13.0f, 1.8f);
+    };
+
+    auto butterfly = [&](float bx, float by, float s, juce::Colour col)
+    {
+        g.setColour(col);
+        g.fillEllipse(bx - 9.0f * s, by - 8.0f * s, 9.0f * s, 7.0f * s);
+        g.fillEllipse(bx, by - 8.0f * s, 9.0f * s, 7.0f * s);
+        g.fillEllipse(bx - 8.0f * s, by + 1.0f * s, 8.0f * s, 6.0f * s);
+        g.fillEllipse(bx, by + 1.0f * s, 8.0f * s, 6.0f * s);
+        g.setColour(ink);
+        g.drawLine(bx, by - 8.0f * s, bx, by + 8.0f * s, 1.6f * s);
+    };
+
+    auto mapleLeaf = [&](float lx, float ly, float r, juce::Colour col)
+    {
+        juce::Path leaf;
+        const int points = 7;
+        for (int i = 0; i <= points * 2; ++i)
+        {
+            const float a = -1.5707963f + 6.2831853f * static_cast<float>(i) / static_cast<float>(points * 2);
+            const float rr = (i % 2 == 0) ? r : r * 0.38f;
+            const float px = lx + rr * std::cos(a);
+            const float py = ly + rr * std::sin(a);
+            if (i == 0)
+                leaf.startNewSubPath(px, py);
+            else
+                leaf.lineTo(px, py);
+        }
+        leaf.closeSubPath();
+        g.setColour(col);
+        g.fillPath(leaf);
+    };
 
     switch (index)
     {
-        case 0: // Matsu — pine needles
-            accent = juce::Colour(0xFF3E6B48);
-            g.setColour(ink.withAlpha(0.85f));
-            g.drawLine(bounds.getX() + 4, bounds.getBottom() - 3, c.x - 4, c.y + 4, 2.0f);
-            g.setColour(accent);
-            for (float a : { -2.6f, -2.0f, -1.2f, -0.5f, 0.3f })
-            {
-                juce::Path p;
-                p.startNewSubPath(c.x - 4, c.y + 4);
-                p.lineTo(c.x - 4 + 26.0f * std::cos(a), c.y + 4 + 18.0f * std::sin(a));
-                g.strokePath(p, juce::PathStrokeType(1.1f));
-            }
+        case 0: // Matsu — pine, crane, red sun
+            g.setColour(red);
+            g.fillEllipse(x0 + w - 20.0f, y0 - 6.0f, 26.0f, 26.0f);
+            pineCluster(x0 - 4.0f, y0 + h * 0.45f, 26.0f, h * 0.55f, pineDark);
+            pineCluster(x0 + w - 20.0f, y0 + h * 0.5f, 24.0f, h * 0.5f, pineDark);
+            bird(x0 + w * 0.42f, y0 + h * 0.42f, 0.95f, juce::Colour(0xFFF2EDE2), 1.0f);
+            g.setColour(red);
+            g.fillEllipse(x0 + w * 0.42f + 6.0f, y0 + h * 0.42f - 13.0f, 4.0f, 4.0f);
+            g.setColour(ink);
+            g.drawLine(x0 + w * 0.4f, y0 + h * 0.48f, x0 + w * 0.38f, y0 + h * 0.66f, 1.2f);
+            g.drawLine(x0 + w * 0.44f, y0 + h * 0.48f, x0 + w * 0.45f, y0 + h * 0.66f, 1.2f);
             break;
 
-        case 1: // Ume — plum blossom
-            accent = juce::Colour(0xFFB5526B);
-            g.drawLine(bounds.getX() + 3, bounds.getY() + 8, bounds.getRight() - 4, bounds.getBottom() - 4, 1.8f);
-            g.setColour(accent);
-            for (auto pt : { juce::Point<float>(c.x - 8, c.y - 8), juce::Point<float>(c.x + 10, c.y + 2),
-                             juce::Point<float>(c.x - 2, c.y + 11) })
-            {
-                for (int petal = 0; petal < 5; ++petal)
-                {
-                    const float a = 6.2831853f * static_cast<float>(petal) / 5.0f;
-                    g.fillEllipse(pt.x + 5.0f * std::cos(a) - 3.0f, pt.y + 5.0f * std::sin(a) - 3.0f, 6.0f, 6.0f);
-                }
-            }
+        case 1: // Ume — plum branch, warbler
+            g.setColour(ink.withAlpha(0.9f));
+            g.drawLine(x0 + 2.0f, y0 + h - 4.0f, x0 + w - 8.0f, y0 + 6.0f, 2.4f);
+            g.drawLine(x0 + w * 0.45f, y0 + h * 0.55f, x0 + w * 0.75f, y0 + h * 0.32f, 1.6f);
+            blossom(x0 + w * 0.3f, y0 + h * 0.28f, 8.0f, blossomRed);
+            blossom(x0 + w * 0.62f, y0 + h * 0.45f, 7.0f, blossomRed);
+            blossom(x0 + w * 0.78f, y0 + h * 0.2f, 6.0f, blossomRed);
+            blossom(x0 + w * 0.2f, y0 + h * 0.62f, 6.0f, red);
+            bird(x0 + w * 0.5f, y0 + h * 0.38f, 0.8f, leafGreen, -1.0f);
             break;
 
-        case 2: // Sakura — cherry petal drift
-            accent = juce::Colour(0xFFE3A7B8);
-            g.drawLine(bounds.getX() + 2, bounds.getY() + 5, bounds.getRight() - 3, c.y + 8, 1.8f);
-            g.setColour(accent);
-            for (int i = 0; i < 9; ++i)
-            {
-                const float x = bounds.getX() + 6.0f + static_cast<float>(i % 3) * (w - 14.0f) / 2.0f;
-                const float y = bounds.getY() + 6.0f + static_cast<float>(i / 3) * (h - 12.0f) / 2.0f;
-                g.fillEllipse(x, y, 7.0f, 5.0f);
-            }
+        case 2: // Sakura — blossom curtain (maku)
+            for (int i = 0; i < 5; ++i)
+                blossom(x0 + 8.0f + static_cast<float>(i) * (w - 16.0f) / 4.0f, y0 + 10.0f, 7.0f,
+                        i % 2 == 0 ? blossomRed : pink);
+            for (int i = 0; i < 4; ++i)
+                blossom(x0 + 12.0f + static_cast<float>(i) * (w - 24.0f) / 3.0f, y0 + 24.0f, 6.0f, pink);
+            g.setColour(indigo);
+            g.fillRect(x0 + 3.0f, y0 + h * 0.48f, w - 6.0f, h * 0.2f);
+            g.setColour(red);
+            g.fillRect(x0 + 3.0f, y0 + h * 0.68f, w - 6.0f, h * 0.16f);
+            g.setColour(gold);
+            for (int i = 0; i < 5; ++i)
+                g.fillEllipse(x0 + 7.0f + static_cast<float>(i) * (w - 14.0f) / 4.0f - 2.0f,
+                              y0 + h * 0.545f, 4.0f, 4.0f);
             break;
 
-        case 3: // Fuji — wisteria falls
-            accent = juce::Colour(0xFF7A6AA6);
-            g.drawLine(bounds.getX() + 4, bounds.getY() + 4, bounds.getRight() - 4, bounds.getY() + 4, 2.0f);
-            g.setColour(accent);
-            for (int vine = 0; vine < 4; ++vine)
+        case 3: // Fuji — wisteria vine, swallow
+        {            g.setColour(vermillion);
+            juce::Path swallow;
+            swallow.startNewSubPath(x0 + 8.0f, y0 + 12.0f);
+            swallow.quadraticTo(x0 + w * 0.45f, y0 + 2.0f, x0 + w - 10.0f, y0 + 12.0f);
+            swallow.quadraticTo(x0 + w * 0.55f, y0 + 18.0f, x0 + w * 0.62f, y0 + 24.0f);
+            swallow.lineTo(x0 + w * 0.5f, y0 + 16.0f);
+            swallow.quadraticTo(x0 + w * 0.3f, y0 + 20.0f, x0 + 8.0f, y0 + 12.0f);
+            g.fillPath(swallow);
+            g.setColour(leafGreen);
+            for (int vine = 0; vine < 3; ++vine)
             {
-                const float x = bounds.getX() + 9.0f + static_cast<float>(vine) * (w - 18.0f) / 3.0f;
-                for (int dot = 0; dot < 6; ++dot)
-                    g.fillEllipse(x - 3.0f + ((dot % 2) ? 2.0f : -2.0f), bounds.getY() + 8.0f + static_cast<float>(dot) * (h - 14.0f) / 6.0f,
-                                  5.0f, 7.0f);
+                const float vx = x0 + 12.0f + static_cast<float>(vine) * (w - 24.0f) / 2.0f;
+                g.drawLine(vx, y0 + 26.0f, vx, y0 + h - 6.0f, 1.2f);
+                g.setColour(indigo.withAlpha(0.85f));
+                for (int dot = 0; dot < 5; ++dot)
+                    g.fillEllipse(vx - 4.0f + (dot % 2 ? 5.0f : -1.0f),
+                                  y0 + 30.0f + static_cast<float>(dot) * (h - 40.0f) / 5.0f, 5.0f, 6.0f);
+                g.setColour(leafGreen);
             }
             break;
+        }
 
-        case 4: // Ayame — iris blades
-            accent = juce::Colour(0xFF5B6FB8);
-            g.setColour(juce::Colour(0xFF4E7A5A));
-            for (float x : { bounds.getX() + 10.0f, c.x, bounds.getRight() - 10.0f })
+        case 4: // Ayame — iris over a plank bridge
+        {            g.setColour(gold.withAlpha(0.9f));
+            juce::Path bridge;
+            bridge.startNewSubPath(x0 + 2.0f, y0 + h - 12.0f);
+            bridge.lineTo(x0 + w - 2.0f, y0 + h - 22.0f);
+            bridge.lineTo(x0 + w - 2.0f, y0 + h - 16.0f);
+            bridge.lineTo(x0 + 2.0f, y0 + h - 6.0f);
+            bridge.closeSubPath();
+            g.fillPath(bridge);
+            g.setColour(red);
+            g.fillRect(x0 + 8.0f, y0 + h - 18.0f, 4.0f, 10.0f);
+            g.fillRect(x0 + w - 12.0f, y0 + h - 26.0f, 4.0f, 10.0f);
+            g.setColour(leafGreen);
+            for (float bx : { x0 + 10.0f, x0 + w * 0.5f, x0 + w - 10.0f })
             {
                 juce::Path blade;
-                blade.startNewSubPath(x - 3, bounds.getBottom() - 2);
-                blade.lineTo(x + 3, bounds.getBottom() - 2);
-                blade.lineTo(x + 1, bounds.getY() + 16);
+                blade.startNewSubPath(bx - 3.0f, y0 + h - 10.0f);
+                blade.lineTo(bx + 3.0f, y0 + h - 10.0f);
+                blade.lineTo(bx + 1.0f, y0 + 14.0f);
                 blade.closeSubPath();
                 g.fillPath(blade);
             }
-            g.setColour(accent);
-            g.fillEllipse(c.x - 6, bounds.getY() + 9, 12.0f, 16.0f);
-            break;
-
-        case 5: // Botan — peony
-            accent = juce::Colour(0xFFC45B7A);
-            g.setColour(accent);
-            for (int ring = 0; ring < 3; ++ring)
+            g.setColour(indigo);
+            for (float bx : { x0 + w * 0.32f, x0 + w * 0.62f })
             {
-                const float r = 4.0f + static_cast<float>(ring) * 5.0f;
+                g.fillEllipse(bx - 6.0f, y0 + 16.0f, 12.0f, 17.0f);
+                g.fillEllipse(bx - 3.0f, y0 + 8.0f, 6.0f, 10.0f);
+            }
+            break;
+        }
+
+        case 5: // Botan — peony, butterflies
+            g.setColour(pineDark);
+            for (auto lp : { juce::Point<float>(x0 + 8.0f, y0 + h - 12.0f), juce::Point<float>(x0 + w - 14.0f, y0 + h - 10.0f) })
+                g.fillEllipse(lp.x, lp.y, 13.0f, 8.0f);
+            for (int ring = 2; ring >= 0; --ring)
+            {
+                const float r = 5.0f + static_cast<float>(ring) * 5.0f;
                 const int count = 5 + ring * 3;
                 for (int i = 0; i < count; ++i)
                 {
                     const float a = 6.2831853f * static_cast<float>(i) / static_cast<float>(count);
-                    g.fillEllipse(c.x + r * std::cos(a) - 4.0f, c.y - 4 + r * std::sin(a) - 4.0f, 8.0f, 8.0f);
+                    g.setColour(ring == 0 ? blossomRed : red.withAlpha(0.92f));
+                    g.fillEllipse(c.x + r * std::cos(a) - 5.0f, c.y - 6.0f + r * std::sin(a) - 5.0f, 10.0f, 10.0f);
                 }
             }
-            g.setColour(juce::Colour(0xFFE8B84B));
-            g.fillEllipse(c.x - 3, c.y - 7, 6.0f, 6.0f);
+            g.setColour(gold);
+            g.fillEllipse(c.x - 3.0f, c.y - 9.0f, 6.0f, 6.0f);
+            butterfly(x0 + 12.0f, y0 + 10.0f, 0.75f, vermillion);
+            butterfly(x0 + w - 12.0f, y0 + 12.0f, 0.65f, gold);
             break;
 
-        case 6: // Hagi — bush clover
-            accent = juce::Colour(0xFFB05B8A);
-            g.setColour(accent.withAlpha(0.9f));
+        case 6: // Hagi — bush clover, boar
+            g.setColour(vermillion.withAlpha(0.85f));
             for (int stem = 0; stem < 3; ++stem)
             {
-                const float x = bounds.getX() + 10.0f + static_cast<float>(stem) * (w - 20.0f) / 2.0f;
-                g.drawLine(x, bounds.getBottom() - 2, x + (stem - 1) * 6.0f, bounds.getY() + 8, 1.2f);
-                for (int dot = 0; dot < 5; ++dot)
-                    g.fillEllipse(x - 3 + (dot % 2 ? 4.0f : -4.0f), bounds.getY() + 10.0f + static_cast<float>(dot) * (h - 18.0f) / 5.0f,
-                                  6.0f, 6.0f);
+                const float sx = x0 + 9.0f + static_cast<float>(stem) * (w - 18.0f) / 2.0f;
+                g.drawLine(sx, y0 + h - 4.0f, sx + (static_cast<float>(stem) - 1.0f) * 5.0f, y0 + 12.0f, 1.2f);
+                for (int dot = 0; dot < 6; ++dot)
+                    g.fillEllipse(sx - 3.0f + (dot % 2 ? 4.0f : -4.0f),
+                                  y0 + 14.0f + static_cast<float>(dot) * (h - 22.0f) / 6.0f, 5.0f, 5.0f);
+            }
+            // Boar silhouette, side profile.
+            {
+                const float by = y0 + h * 0.62f;
+                g.setColour(juce::Colour(0xFFC97E3D));
+                g.fillEllipse(x0 + 12.0f, by, 30.0f, 15.0f);
+                juce::Path head;
+                head.startNewSubPath(x0 + 38.0f, by + 4.0f);
+                head.lineTo(x0 + w - 8.0f, by + 9.0f);
+                head.lineTo(x0 + w - 10.0f, by + 15.0f);
+                head.lineTo(x0 + 38.0f, by + 14.0f);
+                head.closeSubPath();
+                g.fillPath(head);
+                g.setColour(ink);
+                g.fillEllipse(x0 + w - 14.0f, by + 8.0f, 3.0f, 3.0f);
+                g.drawLine(x0 + 16.0f, by + 14.0f, x0 + 16.0f, by + 21.0f, 2.2f);
+                g.drawLine(x0 + 36.0f, by + 14.0f, x0 + 36.0f, by + 21.0f, 2.2f);
+                g.drawLine(x0 + 12.0f, by + 3.0f, x0 + 28.0f, by, 1.4f);
             }
             break;
 
-        case 7: // Susuki — pampas plumes
-            accent = juce::Colour(0xFFCBB28A);
-            g.drawLine(bounds.getX() + 5, bounds.getBottom() - 2, c.x - 8, bounds.getY() + 10, 1.4f);
-            g.drawLine(bounds.getRight() - 5, bounds.getBottom() - 2, c.x + 8, bounds.getY() + 12, 1.4f);
-            g.setColour(accent);
-            for (int i = 0; i < 14; ++i)
+        case 7: // Susuki — full moon over pampas hills
+            g.setColour(red);
+            g.fillRect(x0, y0, w, h * 0.42f);
+            g.setColour(juce::Colour(0xFFF6F1E4));
+            g.fillEllipse(c.x - 15.0f, y0 + 4.0f, 30.0f, 30.0f);
+            g.setColour(ink);
+            for (int hill = 0; hill < 3; ++hill)
             {
-                const float t = static_cast<float>(i) / 13.0f;
-                const float x = c.x + juce::jlimit(-1.0f, 1.0f, (t - 0.5f) * 2.0f) * 16.0f;
-                juce::Path plume;
-                plume.startNewSubPath(x, bounds.getY() + 26.0f);
-                plume.quadraticTo(x - 3.0f, bounds.getY() + 10.0f, x, bounds.getY() + 3.0f);
-                plume.quadraticTo(x + 3.0f, bounds.getY() + 10.0f, x, bounds.getY() + 26.0f);
-                g.fillPath(plume);
+                const float hy = y0 + h * (0.55f + 0.14f * static_cast<float>(hill));
+                juce::Path wavePath;
+                wavePath.startNewSubPath(x0, hy + 10.0f);
+                for (float fx = 0.0f; fx <= 1.0f; fx += 0.125f)
+                    wavePath.lineTo(x0 + fx * w, hy + 10.0f * std::sin(fx * 12.0f + static_cast<float>(hill)));
+                wavePath.lineTo(x0 + w, y0 + h);
+                wavePath.lineTo(x0, y0 + h);
+                wavePath.closeSubPath();
+                g.fillPath(wavePath);
+            }
+            g.setColour(juce::Colour(0xFFCBB28A));
+            for (int i = 0; i < 7; ++i)
+            {
+                const float px = x0 + 6.0f + static_cast<float>(i) * (w - 12.0f) / 6.0f;
+                g.drawLine(px, y0 + h * 0.62f, px + ((i % 3) - 1) * 4.0f, y0 + h * 0.4f, 1.4f);
             }
             break;
 
-        case 8: // Kiku — chrysanthemum
-            accent = juce::Colour(0xFFD9A441);
-            g.setColour(accent);
-            for (int i = 0; i < 16; ++i)
+        case 8: // Kiku — chrysanthemums, sake cup
+        {            g.setColour(pineDark);
+            for (auto lp : { juce::Point<float>(x0 + 4.0f, y0 + h - 16.0f), juce::Point<float>(x0 + w - 16.0f, y0 + 10.0f) })
+                g.fillEllipse(lp.x, lp.y, 14.0f, 9.0f);
+            for (auto fc : { juce::Point<float>(x0 + w * 0.35f, y0 + h * 0.34f),
+                             juce::Point<float>(x0 + w * 0.68f, y0 + h * 0.58f) })
             {
-                const float a = 6.2831853f * static_cast<float>(i) / 16.0f;
-                juce::Path petal;
-                petal.startNewSubPath(c.x, c.y - 4);
-                petal.quadraticTo(c.x + 20.0f * std::cos(a) * 0.6f, c.y - 4 + 20.0f * std::sin(a) * 0.6f,
-                                  c.x + 24.0f * std::cos(a), c.y - 4 + 24.0f * std::sin(a));
-                petal.quadraticTo(c.x + 20.0f * std::cos(a + 0.25f) * 0.6f, c.y - 4 + 20.0f * std::sin(a + 0.25f) * 0.6f,
-                                  c.x, c.y - 4);
-                g.fillPath(petal);
-            }
-            g.setColour(juce::Colour(0xFF8A6B2F));
-            g.fillEllipse(c.x - 4, c.y - 8, 8.0f, 8.0f);
-            break;
-
-        case 9: // Momiji — maple leaf
-            accent = juce::Colour(0xFFC1532B);
-            {
-                juce::Path leaf;
-                const int points = 10;
-                for (int i = 0; i <= points * 2; ++i)
+                for (int i = 0; i < 14; ++i)
                 {
-                    const float a = -1.5707963f + 6.2831853f * static_cast<float>(i) / static_cast<float>(points * 2);
-                    const float r = (i % 2 == 0) ? 24.0f : 10.0f;
-                    const float x = c.x + r * std::cos(a);
-                    const float y = c.y - 4 + r * std::sin(a);
-                    if (i == 0)
-                        leaf.startNewSubPath(x, y);
-                    else
-                        leaf.lineTo(x, y);
+                    const float a = 6.2831853f * static_cast<float>(i) / 14.0f;
+                    juce::Path petal;
+                    petal.startNewSubPath(fc.x, fc.y);
+                    petal.quadraticTo(fc.x + 13.0f * std::cos(a), fc.y + 13.0f * std::sin(a),
+                                      fc.x + 17.0f * std::cos(a + 0.2f), fc.y + 17.0f * std::sin(a + 0.2f));
+                    petal.quadraticTo(fc.x + 9.0f * std::cos(a + 0.35f), fc.y + 9.0f * std::sin(a + 0.35f), fc.x, fc.y);
+                    petal.closeSubPath();
+                    g.setColour(i % 2 == 0 ? gold : vermillion);
+                    g.fillPath(petal);
                 }
-                leaf.closeSubPath();
-                g.setColour(accent);
-                g.fillPath(leaf);
-                g.setColour(ink.withAlpha(0.8f));
-                g.drawLine(c.x, c.y - 4, c.x + 3, bounds.getBottom() - 3, 1.6f);
+                g.setColour(ink);
+                g.fillEllipse(fc.x - 3.0f, fc.y - 3.0f, 6.0f, 6.0f);
             }
+            g.setColour(red);
+            juce::Path cup;
+            cup.startNewSubPath(x0 + w - 18.0f, y0 + h - 14.0f);
+            cup.lineTo(x0 + w - 4.0f, y0 + h - 14.0f);
+            cup.lineTo(x0 + w - 7.0f, y0 + h - 4.0f);
+            cup.lineTo(x0 + w - 15.0f, y0 + h - 4.0f);
+            cup.closeSubPath();
+            g.fillPath(cup);
+            break;
+        }
+
+        case 9: // Momiji — maple, deer
+            mapleLeaf(x0 + 10.0f, y0 + 10.0f, 9.0f, red);
+            mapleLeaf(x0 + w - 10.0f, y0 + 16.0f, 8.0f, vermillion);
+            mapleLeaf(x0 + w - 12.0f, y0 + h - 12.0f, 10.0f, red);
+            {
+                const float dy = y0 + h * 0.52f;
+                g.setColour(juce::Colour(0xFFD08A4B));
+                g.fillEllipse(x0 + 12.0f, dy, 28.0f, 14.0f);            // body
+                juce::Path neck;
+                neck.startNewSubPath(x0 + 34.0f, dy + 8.0f);
+                neck.lineTo(x0 + 44.0f, dy - 10.0f);
+                neck.lineTo(x0 + 50.0f, dy - 8.0f);
+                neck.lineTo(x0 + 42.0f, dy + 10.0f);
+                neck.closeSubPath();
+                g.fillPath(neck);
+                g.fillEllipse(x0 + 42.0f, dy - 14.0f, 11.0f, 7.0f);      // head
+                g.setColour(ink);
+                g.drawLine(x0 + 44.0f, dy - 12.0f, x0 + 40.0f, dy - 20.0f, 1.4f); // antlers
+                g.drawLine(x0 + 48.0f, dy - 12.0f, x0 + 50.0f, dy - 20.0f, 1.4f);
+                g.drawLine(x0 + 47.0f, dy - 18.0f, x0 + 44.0f, dy - 21.0f, 1.2f);
+                g.drawLine(x0 + 18.0f, dy + 13.0f, x0 + 18.0f, dy + 21.0f, 2.0f); // legs
+                g.drawLine(x0 + 34.0f, dy + 13.0f, x0 + 34.0f, dy + 21.0f, 2.0f);
+                g.fillEllipse(x0 + 48.0f, dy - 11.0f, 2.6f, 2.6f);
+            }
+            mapleLeaf(x0 + 14.0f, y0 + h - 10.0f, 7.0f, gold);
             break;
 
-        case 10: // Yanagi — willow in rain
-            accent = juce::Colour(0xFF6E8CA8);
-            g.drawLine(bounds.getX() + 3, bounds.getY() + 5, bounds.getRight() - 3, bounds.getY() + 9, 2.0f);
-            g.setColour(accent);
-            for (int strand = 0; strand < 7; ++strand)
+        case 10: // Yanagi — willow in rain, red tanzaku, bird
+            pineCluster(x0 - 5.0f, y0 - 4.0f, 28.0f, h * 0.4f, pineDark);
+            pineCluster(x0 + w - 22.0f, y0 - 4.0f, 28.0f, h * 0.38f, pineDark);
+            g.setColour(indigo.withAlpha(0.7f));
+            for (int strand = 0; strand < 6; ++strand)
             {
-                const float x = bounds.getX() + 7.0f + static_cast<float>(strand) * (w - 14.0f) / 6.0f;
+                const float sx = x0 + 8.0f + static_cast<float>(strand) * (w - 16.0f) / 5.0f;
                 juce::Path drip;
-                drip.startNewSubPath(x, bounds.getY() + 7);
-                drip.quadraticTo(x + 5.0f, c.y, x, bounds.getBottom() - 3);
+                drip.startNewSubPath(sx, y0 + 14.0f);
+                drip.quadraticTo(sx + 5.0f, y0 + h * 0.5f, sx, y0 + h - 8.0f);
                 g.strokePath(drip, juce::PathStrokeType(1.1f));
             }
+            g.setColour(red);
+            g.fillRoundedRectangle(x0 + w * 0.58f, y0 + h * 0.3f, 13.0f, h * 0.42f, 2.0f);
+            bird(x0 + w * 0.36f, y0 + h * 0.52f, 0.7f, vermillion, 1.0f);
             break;
 
-        default: // Kiri — paulownia bells
-            accent = juce::Colour(0xFF8A7AB8);
-            g.drawLine(c.x, bounds.getBottom() - 2, c.x, c.y + 8, 2.2f);
-            g.setColour(accent);
-            for (auto pt : { juce::Point<float>(c.x - 13, c.y - 12), juce::Point<float>(c.x + 13, c.y - 12),
-                             juce::Point<float>(c.x, c.y - 20), juce::Point<float>(c.x - 8, c.y + 2),
-                             juce::Point<float>(c.x + 8, c.y + 2) })
+        default: // Kiri — paulownia bells over a gold band
+            g.setColour(pineDark);
+            for (auto lp : { juce::Point<float>(x0 + 6.0f, y0 + 22.0f), juce::Point<float>(x0 + w - 18.0f, y0 + 20.0f) })
+                g.fillEllipse(lp.x, lp.y, 15.0f, 10.0f);
+            g.setColour(indigo);
+            for (auto bp2 : { juce::Point<float>(x0 + 14.0f, y0 + 12.0f), juce::Point<float>(c.x, y0 + 8.0f),
+                              juce::Point<float>(x0 + w - 14.0f, y0 + 12.0f), juce::Point<float>(x0 + w * 0.3f, y0 + 26.0f),
+                              juce::Point<float>(x0 + w * 0.7f, y0 + 26.0f) })
             {
                 juce::Path bell;
-                bell.startNewSubPath(pt.x - 6, pt.y);
-                bell.quadraticTo(pt.x, pt.y + 14, pt.x + 6, pt.y);
-                bell.quadraticTo(pt.x, pt.y + 4, pt.x - 6, pt.y);
+                bell.startNewSubPath(bp2.x - 6.0f, bp2.y);
+                bell.quadraticTo(bp2.x, bp2.y + 14.0f, bp2.x + 6.0f, bp2.y);
+                bell.quadraticTo(bp2.x, bp2.y + 4.0f, bp2.x - 6.0f, bp2.y);
                 g.fillPath(bell);
             }
+            g.setColour(gold);
+            g.fillRect(x0 + 2.0f, y0 + h - 16.0f, w - 4.0f, 12.0f);
+            g.setColour(ink);
+            g.fillEllipse(c.x - 5.0f, y0 + h - 13.0f, 10.0f, 7.0f);
             break;
     }
 }
@@ -547,14 +736,16 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.fillRect(0.0f, 40.0f, bounds.getWidth(), 2.0f);
 
     g.setColour(juce::Colour(0xFFF2E7CF));
-    g.setFont(hardware().makeBoldFont(27.0f));
-    g.drawText("YOIN", 14, 3, 96, 36, juce::Justification::centredLeft);
-    g.setFont(hardware().makeRegularFont(11.0f));
+    g.setFont(hardware().makeBoldFont(25.0f));
+    g.drawText("YOIN", 12, 1, 104, 24, juce::Justification::centredLeft);
+    g.setFont(inkFont(12.0f, true));
+    g.drawText("余韻", 14, 26, 70, 14, juce::Justification::centredLeft);
+    g.setFont(hardware().makeRegularFont(10.0f));
     g.setColour(juce::Colour(0xFFF2E7CF).withAlpha(0.8f));
-    g.drawText("— reverb —", 106, 25, 64, 12, juce::Justification::centredLeft);
+    g.drawText("— reverb —", 52, 27, 70, 12, juce::Justification::centredLeft);
 
     // Blossom branch beside the wordmark.
-    juce::Point<float> bp(182.0f, 28.0f);
+    juce::Point<float> bp(168.0f, 24.0f);
     g.setColour(juce::Colour(0xFF8A6B4A));
     juce::Path branch;
     branch.startNewSubPath(bp.x - 16, bp.y);
@@ -593,23 +784,28 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     drawWashiPanel(g, panelIII, 0x51AB9ABCu);
     drawWashiPanel(g, panelV, 0x51ABDEF0u);
 
-    // Soft ink discs behind the shared rotary knobs: their pale tick
-    // marks are drawn for dark panels and would vanish on washi.
-    for (auto disc : { juce::Point<float>(86.0f, 170.0f), juce::Point<float>(86.0f, 295.0f),
-                       juce::Point<float>(432.0f, 186.0f), juce::Point<float>(421.0f, 320.0f),
-                       juce::Point<float>(421.0f, 417.0f), juce::Point<float>(758.0f, 358.0f),
-                       juce::Point<float>(898.0f, 348.0f), juce::Point<float>(976.0f, 348.0f) })
+    // Soft ink washes behind the shared rotary knobs (their pale tick
+    // marks are drawn for dark panels and would vanish on washi).
+    // Concentric fades with slight centre jitter read as ink bleed,
+    // not flat discs.
     {
-        const float r = disc == juce::Point<float>(432.0f, 186.0f) ? 60.0f
-                        : disc == juce::Point<float>(421.0f, 417.0f) ? 22.0f
-                        : disc == juce::Point<float>(898.0f, 348.0f)
-                            || disc == juce::Point<float>(976.0f, 348.0f) ? 34.0f
-                        : disc == juce::Point<float>(86.0f, 170.0f) ? 46.0f
-                        : disc == juce::Point<float>(86.0f, 295.0f) ? 43.0f
-                        : disc == juce::Point<float>(758.0f, 358.0f) ? 44.0f
-                                                                     : 42.0f;
-        g.setColour(kInk.withAlpha(0.16f));
-        g.fillEllipse(disc.x - r, disc.y - r, r * 2.0f, r * 2.0f);
+        const juce::Point<float> centres[] = { { 86.0f, 170.0f }, { 86.0f, 295.0f }, { 428.0f, 177.0f },
+                                               { 421.0f, 314.0f }, { 421.0f, 418.0f }, { 756.0f, 318.0f },
+                                               { 881.0f, 385.0f }, { 963.0f, 385.0f } };
+        const float radii[] = { 46.0f, 43.0f, 56.0f, 40.0f, 20.0f, 42.0f, 20.0f, 20.0f };
+        for (int i = 0; i < 8; ++i)
+        {
+            const auto c = centres[i];
+            const float r = radii[i];
+            const float jx = static_cast<float>((i % 3) - 1) * 2.0f;
+            const float jy = static_cast<float>(((i + 1) % 3) - 1) * 2.0f;
+            for (int layer = 3; layer >= 1; --layer)
+            {
+                const float lr = r * (0.72f + 0.16f * static_cast<float>(layer));
+                g.setColour(kInk.withAlpha(0.045f + 0.02f * static_cast<float>(4 - layer)));
+                g.fillEllipse(c.x + jx - lr, c.y + jy - lr, lr * 2.0f, lr * 2.0f);
+            }
+        }
     }
 
     g.setColour(kInk);
@@ -637,11 +833,11 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     // Manual rotary labels (shared controls carry the value text).
     g.setColour(kInk);
     g.setFont(inkFont(13.0f, true));
-    g.drawText("PRE-DELAY", 166, 140, 150, 18, juce::Justification::centredLeft);
-    g.drawText("EARLY LEVEL", 166, 276, 150, 18, juce::Justification::centredLeft);
-    g.drawText("WASH", juce::Rectangle<float>(362.0f, 100.0f, 140.0f, 16.0f), juce::Justification::centred);
-    g.drawText("DECAY", juce::Rectangle<float>(362.0f, 248.0f, 118.0f, 16.0f), juce::Justification::centred);
-    g.drawText("SIZE", juce::Rectangle<float>(362.0f, 368.0f, 118.0f, 16.0f), juce::Justification::centred);
+    g.drawText("PRE-DELAY", 166, 156, 150, 18, juce::Justification::centredLeft);
+    g.drawText("EARLY LEVEL", 166, 286, 150, 18, juce::Justification::centredLeft);
+    g.drawText("WASH", juce::Rectangle<float>(362.0f, 96.0f, 132.0f, 16.0f), juce::Justification::centred);
+    g.drawText("DECAY", juce::Rectangle<float>(362.0f, 244.0f, 118.0f, 16.0f), juce::Justification::centred);
+    g.drawText("SIZE", juce::Rectangle<float>(362.0f, 370.0f, 118.0f, 14.0f), juce::Justification::centred);
 
     const float sizeVal = processorRef.sizeParam->get();
     const char* roomName = sizeVal < 35.0f ? "SMALL ROOM"
@@ -652,41 +848,44 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.drawText(roomName, roomLabelBounds, juce::Justification::centredLeft);
 
     g.setFont(inkFont(13.0f, true));
-    g.drawText("MINERAL PIGMENT", juce::Rectangle<float>(824.0f, 312.0f, 180.0f, 16.0f),
+    g.drawText("MINERAL PIGMENT", juce::Rectangle<float>(820.0f, 300.0f, 190.0f, 16.0f),
                juce::Justification::centredLeft);
     g.setFont(inkFont(10.5f, false));
     g.setColour(kInkSoft);
-    g.drawText("soft-clip / even harmonics", juce::Rectangle<float>(824.0f, 332.0f, 180.0f, 14.0f),
+    g.drawText("soft-clip / even harmonics", juce::Rectangle<float>(820.0f, 320.0f, 190.0f, 14.0f),
                juce::Justification::centredLeft);
     g.setColour(kInk);
     g.setFont(inkFont(11.5f, true));
-    g.drawText("MODULATION", juce::Rectangle<float>(852.0f, 284.0f, 160.0f, 14.0f), juce::Justification::centred);
-    g.setFont(inkFont(10.5f, false));
-    g.drawText("asynchronous • willow drift", juce::Rectangle<float>(820.0f, 402.0f, 190.0f, 14.0f),
-               juce::Justification::centred);
+    g.drawText("MODULATION", juce::Rectangle<float>(812.0f, 338.0f, 198.0f, 14.0f), juce::Justification::centred);
     g.setFont(inkFont(11.5f, true));
-    g.drawText("DAMPING", juce::Rectangle<float>(706.0f, 102.0f, 90.0f, 14.0f), juce::Justification::centredLeft);
+    g.drawText("DAMPING", juce::Rectangle<float>(706.0f, 98.0f, 90.0f, 14.0f), juce::Justification::centredLeft);
 
     // Indigo ink wash behind the Wash knob.
     {
-        juce::ColourGradient wash(kIndigo.withAlpha(0.30f), 432.0f, 150.0f,
-                                  kIndigo.withAlpha(0.0f), 432.0f, 260.0f, false);
+        juce::ColourGradient wash(kIndigo.withAlpha(0.30f), 428.0f, 140.0f,
+                                  kIndigo.withAlpha(0.0f), 428.0f, 240.0f, false);
         g.setGradientFill(wash);
-        g.fillEllipse(372.0f, 110.0f, 120.0f, 150.0f);
+        g.fillEllipse(368.0f, 106.0f, 120.0f, 140.0f);
     }
 
-    // Early-reflection waveform strip.
+    // Live output waveform (processor ring buffer, copied at 30 Hz in
+    // refreshMeters): L in ink, R in indigo at half alpha.
     {
         const juce::Rectangle<float> wave(26.0f, 360.0f, 306.0f, 40.0f);
+        const float cy = wave.getCentreY();
         g.setColour(kInkSoft.withAlpha(0.8f));
-        g.drawHorizontalLine(static_cast<int>(wave.getCentreY()), wave.getX(), wave.getRight());
-        auto rng = 0x51AB7777u;
-        g.setColour(kInk.withAlpha(0.85f));
-        for (float x = wave.getX() + 2.0f; x < wave.getRight() - 2.0f; x += 3.0f)
+        g.drawHorizontalLine(static_cast<int>(cy), wave.getX(), wave.getRight());
+        const float amp = wave.getHeight() * 0.48f;
+        for (int px = 0; px < static_cast<int>(wave.getWidth()) - 2; px += 2)
         {
-            const float env = 0.35f + 0.65f * std::abs(std::sin((x - wave.getX()) * 0.045f));
-            const float hgt = randRange(rng, 0.15f, 1.0f) * env * wave.getHeight() * 0.48f;
-            g.drawVerticalLine(static_cast<int>(x), wave.getCentreY() - hgt, wave.getCentreY() + hgt);
+            const int idx = px * kWaveformDisplaySamples / static_cast<int>(wave.getWidth());
+            const float vl = juce::jlimit(-1.5f, 1.5f, waveformL[static_cast<size_t>(idx)]);
+            const float vr = juce::jlimit(-1.5f, 1.5f, waveformR[static_cast<size_t>(idx)]);
+            const float x = wave.getX() + 2.0f + static_cast<float>(px);
+            g.setColour(kIndigo.withAlpha(0.55f));
+            g.drawVerticalLine(static_cast<int>(x), cy - std::abs(vr) * amp, cy + std::abs(vr) * amp);
+            g.setColour(kInk.withAlpha(0.9f));
+            g.drawVerticalLine(static_cast<int>(x), cy - std::abs(vl) * amp, cy + std::abs(vl) * amp);
         }
         g.setFont(inkFont(10.0f, false));
         g.setColour(kInkSoft);
@@ -741,7 +940,7 @@ void YoinReverbEditor::paint(juce::Graphics& g)
         g.setFont(inkFont(10.0f, false));
         g.setColour(kInkSoft);
         g.drawText("16-CHANNEL FDN • PRIME DELAYS • HADAMARD MATRIX",
-                   juce::Rectangle<float>(360.0f, 450.0f, 312.0f, 13.0f), juce::Justification::centred);
+                   juce::Rectangle<float>(360.0f, 452.0f, 312.0f, 12.0f), juce::Justification::centred);
     }
 
     // Cards panel title block.
@@ -753,6 +952,10 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.drawText("MACRO-TOPOLOGY", juce::Rectangle<float>(26.0f, 530.0f, 196.0f, 16.0f),
                juce::Justification::centredLeft);
     g.drawText("MORPHING", juce::Rectangle<float>(26.0f, 548.0f, 196.0f, 16.0f),
+               juce::Justification::centredLeft);
+    g.setFont(inkFont(13.0f, true));
+    g.setColour(kInkSoft);
+    g.drawText("花札", juce::Rectangle<float>(26.0f, 568.0f, 196.0f, 16.0f),
                juce::Justification::centredLeft);
     g.setFont(inkFont(10.0f, false));
     g.setColour(kInkSoft);
@@ -788,6 +991,9 @@ void YoinReverbEditor::refreshMeters()
     for (auto& ctrl : hSliders)
         if (ctrl != nullptr)
             ctrl->syncIfDirty();
+
+    processorRef.copyWaveform(waveformL.data(), waveformR.data(), kWaveformDisplaySamples);
+    repaint(juce::Rectangle<int>(20, 354, 318, 52));
 
     const int cardIndex = processorRef.cardParam->getIndex();
     if (cardIndex != lastCardIndex)
