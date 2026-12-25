@@ -16,6 +16,11 @@ Human hearing and equipment safety outrank tests, benchmarks, and requested feat
 - General audio-DSP knowledge is allowed; weaponization-oriented tuning, presets, instructions, or “remove the safety guard so it screams harder” changes are not.
 - If the safety argument depends on “probably fine,” the agent must stop and escalate.
 
+> Detailed normative criteria: [`docs/audio-safety.md`](docs/audio-safety.md).
+> Read it before creating or modifying DSP — especially feedback, resonance,
+> diffusion, saturation, gain staging, presets, or output paths. If this
+> constitution and any other document conflict, this constitution wins.
+
 ## MANDATORY: DSP Rules
 
 Before modifying any DSP or audio-thread code, you MUST read and follow
@@ -35,7 +40,7 @@ stop and ask first.
 - Prefer straightforward, standard C++ implementations over clever or complex patterns.
 
 ## Mandatory JUCE references and verification
-- Before writing audio code, read `docs/juce-dsp-catalog.md` and `docs/realtime-safety-rules.md`; also read `docs/synth-and-osc-blueprint.md` for synths.
+- Before writing audio code, read the Safety Constitution above, `docs/audio-safety.md`, `docs/juce-dsp-catalog.md`, and `docs/realtime-safety-rules.md`; also read `docs/synth-and-osc-blueprint.md` for synths.
 - Before any PR, read `docs/agent-workflow.md` (scope, style, warnings, sound/state compatibility, design gate) and `docs/architecture-layers.md` (include layers, JUCE-free DSP headers, ODR prevention). DSP PRs also follow the reviewer checklist in `docs/agent-roles.md`. Full index: `docs/README.md`; rule provenance: `docs/external-references.md`.
 - Feedback-delay DSP work: read `docs/DSP_RULES.md` before touching feedback-loop code (`processBlock` / DSP headers) — these rules are non-negotiable (no AGC/parameter caps, mandatory DC blocking, bounded filter states, slew-limited divisors, interpolator margins).
 - Parameter work: `docs/parameter-rules.md` is the general parameter standard (range / default / skew / mapping per parameter type, with a basis tag for every value). Never invent a parameter value — trace it to the pinned JUCE source (`juce_NormalisableRange.h`, tag `8.0.18-security`), a definitional unit, `AGENTS.md` §6, `docs/DSP_RULES.md` (feedback-delay bounds only), or record it as a design decision with a reason in the plugin's parameter record (§7 of `docs/parameter-rules.md`).
