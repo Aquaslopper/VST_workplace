@@ -1,5 +1,5 @@
 #include "PluginProcessor.h"
-#include "PluginEditor.h"
+#include "XenomorphDelayEditor.h"
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -239,7 +239,7 @@ bool XenomorphDelayProcessor::hasEditor() const
 
 juce::AudioProcessorEditor* XenomorphDelayProcessor::createEditor()
 {
-    return new BasePluginEditor(*this);
+    return new XenomorphDelayEditor(*this);
 }
 
 void XenomorphDelayProcessor::getStateInformation(juce::MemoryBlock& destData)
