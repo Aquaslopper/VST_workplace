@@ -15,7 +15,7 @@ constexpr double kDcBlockerHz = 15.0;
 constexpr double kRampSeconds = 0.02;
 constexpr double kCardRampSeconds = 0.5;
 constexpr double kMaxPredelayMs = 200.0;
-constexpr double kModulationMaxMs = 2.0;
+constexpr double kModulationMaxMs = 3.0;
 constexpr double kDiffuserGain = 0.75;
 constexpr double kLowBandTrim = 0.55;
 constexpr double kSizeMaxFactor = 2.0;
@@ -25,9 +25,18 @@ constexpr double kLn1000 = 6.907755278982137; // -60 dB time constant [DEF]
 constexpr std::array<double, PluginProcessor::kNumDiffuserStages> kDiffuserDelays44 { 157.0, 277.0, 197.0, 331.0 };
 // Asynchronous per-line modulation rates in Hz [DESIGN: slow, mutually incommensurate drift].
 constexpr std::array<double, PluginProcessor::kNumLines> kModulationRatesHz {
-    0.11, 0.17, 0.07, 0.23, 0.13, 0.29, 0.09, 0.19,
-    0.26, 0.15, 0.31, 0.08, 0.21, 0.12, 0.27, 0.16
+    0.17, 0.31, 0.13, 0.43, 0.23, 0.59, 0.19, 0.37,
+    0.53, 0.27, 0.67, 0.15, 0.41, 0.21, 0.73, 0.33
 };
+
+// Early Reflections is a level in dB; below the bottom of the range it is
+// exactly silent by branch, never a small residual gain.
+double earlyGainFromDb(double db) noexcept
+{
+    if (db <= -47.9)
+        return 0.0;
+    return std::clamp(juce::Decibels::decibelsToGain(std::clamp(db, -48.0, 6.0)), 0.0, 2.0);
+}
 
 int wrapIndex(int pos, int length) noexcept
 {
@@ -198,8 +207,8 @@ PluginProcessor::PluginProcessor()
                                   skewedRange(0.0f, 200.0f, 0.1f, 40.0f), 15.0f,
                                   "ms", formatMs, parseMs);
     earlyParam = addFloatParam(*spaceGroup, "early", "Early",
-                               juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 55.0f,
-                               "%", formatPercent, parsePercent);
+                               juce::NormalisableRange<float>(-48.0f, 6.0f, 0.1f), -5.0f,
+                               "dB", formatDb, parseDb);
     sizeParam = addFloatParam(*spaceGroup, "size", "Size",
                               juce::NormalisableRange<float>(25.0f, 200.0f, 0.1f), 100.0f,
                               "%", formatPercent, parsePercent);
@@ -212,13 +221,13 @@ PluginProcessor::PluginProcessor()
                               juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 70.0f,
                               "%", formatPercent, parsePercent);
     dampingParam = addFloatParam(*paperGroup, "damping", "Damping",
-                                 skewedRange(400.0f, 18000.0f, 1.0f, 4000.0f), 9000.0f,
+                                 skewedRange(400.0f, 18000.0f, 1.0f, 4000.0f), 6000.0f,
                                  "Hz", formatHz, parseHz);
     lowParam = addFloatParam(*paperGroup, "low", "Low",
                              skewedRange(20.0f, 500.0f, 0.1f, 100.0f), 120.0f,
                              "Hz", formatHz, parseHz);
     modulationParam = addFloatParam(*paperGroup, "modulation", "Modulation",
-                                    juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 35.0f,
+                                    juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 50.0f,
                                     "%", formatPercent, parsePercent);
 
     auto inkGroup = std::make_unique<juce::AudioProcessorParameterGroup>("ink", "Ink", "|");
@@ -387,6 +396,10 @@ void PluginProcessor::resetDspState()
     earlyDcPrevY = 0.0;
     earlyTapState.fill(0.0);
     displayPeak.store(0.0f, std::memory_order_relaxed);
+    for (auto& level : lineLevels)
+        level.store(0.0f, std::memory_order_relaxed);
+    wetPeakL.store(0.0f, std::memory_order_relaxed);
+    wetPeakR.store(0.0f, std::memory_order_relaxed);
 }
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -415,7 +428,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     cardEarlySmooth.reset(currentSampleRate, kCardRampSeconds);
 
     predelaySmooth.setCurrentAndTargetValue(std::clamp(static_cast<double>(predelayParam->get()), 0.0, kMaxPredelayMs));
-    earlySmooth.setCurrentAndTargetValue(std::clamp(static_cast<double>(earlyParam->get()) * 0.01, 0.0, 1.0));
+    earlySmooth.setCurrentAndTargetValue(earlyGainFromDb(static_cast<double>(earlyParam->get())));
     sizeSmooth.setCurrentAndTargetValue(std::clamp(static_cast<double>(sizeParam->get()) * 0.01, 0.25, kSizeMaxFactor));
     decaySmooth.setCurrentAndTargetValue(std::clamp(static_cast<double>(decayParam->get()), 0.3, 12.0));
     washSmooth.setCurrentAndTargetValue(std::clamp(static_cast<double>(washParam->get()) * 0.01, 0.0, 1.0));
@@ -488,7 +501,7 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
 
     // Read each parameter once per block and hand the values to the smoothers.
     predelaySmooth.setTargetValue(std::clamp(static_cast<double>(predelayParam->get()), 0.0, kMaxPredelayMs));
-    earlySmooth.setTargetValue(std::clamp(static_cast<double>(earlyParam->get()) * 0.01, 0.0, 1.0));
+    earlySmooth.setTargetValue(earlyGainFromDb(static_cast<double>(earlyParam->get())));
     sizeSmooth.setTargetValue(std::clamp(static_cast<double>(sizeParam->get()) * 0.01, 0.25, kSizeMaxFactor));
     decaySmooth.setTargetValue(std::clamp(static_cast<double>(decayParam->get()), 0.3, 12.0));
     washSmooth.setTargetValue(std::clamp(static_cast<double>(washParam->get()) * 0.01, 0.0, 1.0));
@@ -513,6 +526,9 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
     const double itdMaxSamples = 0.0006 * sr;
     const double maxReadDelay = static_cast<double>(std::max(2, fdnCapacity - 3));
     double blockPeak = 0.0;
+    double blockPeakL = 0.0;
+    double blockPeakR = 0.0;
+    double blockLinePeak[kNumLines] = {};
 
     SampleType* outChannels[kMaxChannels] = { nullptr, nullptr };
     const SampleType* inChannels[kMaxChannels] = { nullptr, nullptr };
@@ -649,7 +665,10 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
 
             const double delaySeconds = kPrimeLengths44[l] / 44100.0 * lengthScale;
             const double baseSamples = delaySeconds * sr;
-            const double readDelay = std::clamp(baseSamples + modulationDepthSamples * std::sin(kTwoPi * phase),
+            // Depth is also capped at a quarter of this line's own length, so the
+            // shortest lines at minimum Size can never be driven into the clamp.
+            const double depthSamples = std::min(modulationDepthSamples, 0.25 * baseSamples);
+            const double readDelay = std::clamp(baseSamples + depthSamples * std::sin(kTwoPi * phase),
                                                 2.0, maxReadDelay);
             const double delayed = clampState(readCubicClamped(fdnRings[l], fdnWritePos, readDelay));
 
@@ -681,6 +700,9 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
                 damped = (1.0 - pigment) * damped + pigment * saturated;
             }
             dampedVec[l] = damped;
+            const double dampedMagnitude = std::abs(damped);
+            if (dampedMagnitude > blockLinePeak[l])
+                blockLinePeak[l] = dampedMagnitude;
 
             // Decay gain, then soft-clip the feedback product (never the gain after clipping).
             const double gainRaw = std::exp(-kLn1000 * delaySeconds / decayTime);
@@ -741,12 +763,23 @@ void PluginProcessor::processInternal(juce::AudioBuffer<SampleType>& buffer)
             const double magnitude = std::abs(output);
             if (magnitude > blockPeak)
                 blockPeak = magnitude;
+            if (channel == 0 && magnitude > blockPeakL)
+                blockPeakL = magnitude;
+            if (channel == 1 && magnitude > blockPeakR)
+                blockPeakR = magnitude;
 
             outChannels[channel][i] = static_cast<SampleType>(output);
         }
     }
 
     displayPeak.store(static_cast<float>(blockPeak), std::memory_order_relaxed);
+    wetPeakL.store(static_cast<float>(blockPeakL), std::memory_order_relaxed);
+    wetPeakR.store(static_cast<float>(blockPeakR), std::memory_order_relaxed);
+    for (int line = 0; line < kNumLines; ++line)
+    {
+        const double level = std::clamp(blockLinePeak[line], 0.0, kSafetyClamp);
+        lineLevels[static_cast<size_t>(line)].store(static_cast<float>(level), std::memory_order_relaxed);
+    }
 }
 
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)

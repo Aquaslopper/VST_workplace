@@ -94,6 +94,12 @@ public:
 
     // Lock-free display telemetry, written once per block on the audio thread.
     float getDisplayPeak() const noexcept { return displayPeak.load(std::memory_order_relaxed); }
+    float getLineLevel(int line) const noexcept
+    {
+        return lineLevels[static_cast<size_t>(juce::jlimit(0, kNumLines - 1, line))].load(std::memory_order_relaxed);
+    }
+    float getWetPeakL() const noexcept { return wetPeakL.load(std::memory_order_relaxed); }
+    float getWetPeakR() const noexcept { return wetPeakR.load(std::memory_order_relaxed); }
 
 private:
     struct DiffuserStage
@@ -171,6 +177,9 @@ private:
     double dcAlpha = 0.0;
 
     std::atomic<float> displayPeak { 0.0f };
+    std::array<std::atomic<float>, kNumLines> lineLevels {};
+    std::atomic<float> wetPeakL { 0.0f };
+    std::atomic<float> wetPeakR { 0.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
 };

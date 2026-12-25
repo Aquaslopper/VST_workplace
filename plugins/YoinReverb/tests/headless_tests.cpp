@@ -312,13 +312,13 @@ void testParameterRecord()
 
     const ParamExpectation expectations[] = {
         { "predelay",   0.0f,   200.0f,  0.1f,  15.0f,  true,  40.0f,   0.06f },
-        { "early",      0.0f,   100.0f,  0.1f,  55.0f,  false, 0.0f,    0.0f },
+        { "early",     -48.0f,     6.0f,  0.1f,  -5.0f,  false, 0.0f,    0.0f },
         { "size",       25.0f,  200.0f,  0.1f,  100.0f, false, 0.0f,    0.0f },
         { "decay",      0.3f,   12.0f,   0.01f, 3.2f,   true,  2.5f,    0.006f },
         { "wash",       0.0f,   100.0f,  0.1f,  70.0f,  false, 0.0f,    0.0f },
-        { "damping",    400.0f, 18000.0f, 1.0f, 9000.0f, true, 4000.0f, 0.6f },
+        { "damping",    400.0f, 18000.0f, 1.0f, 6000.0f, true, 4000.0f, 0.6f },
         { "low",        20.0f,  500.0f,  0.1f,  120.0f, true,  100.0f,  0.06f },
-        { "modulation", 0.0f,   100.0f,  0.1f,  35.0f,  false, 0.0f,    0.0f },
+        { "modulation", 0.0f,   100.0f,  0.1f,  50.0f,  false, 0.0f,    0.0f },
         { "pigment",    0.0f,   100.0f,  0.1f,  0.0f,   false, 0.0f,    0.0f },
         { "mix",        0.0f,   100.0f,  0.1f,  35.0f,  false, 0.0f,    0.0f },
         { "output",     -12.0f, 12.0f,   0.1f,  0.0f,   false, 0.0f,    0.0f },
@@ -420,13 +420,13 @@ void testParameterRecord()
     struct RoundTrip { const char* id; float value; float tolerance; };
     const RoundTrip roundTrips[] = {
         { "predelay", 0.0f, 0.06f }, { "predelay", 15.0f, 0.06f }, { "predelay", 200.0f, 0.06f },
-        { "early", 0.0f, 0.6f }, { "early", 55.0f, 0.6f }, { "early", 100.0f, 0.6f },
+        { "early", -48.0f, 0.06f }, { "early", -5.0f, 0.06f }, { "early", 6.0f, 0.06f },
         { "size", 25.0f, 0.6f }, { "size", 100.0f, 0.6f }, { "size", 200.0f, 0.6f },
         { "decay", 0.3f, 0.002f }, { "decay", 3.2f, 0.002f }, { "decay", 12.0f, 0.002f },
         { "wash", 70.0f, 0.6f },
-        { "damping", 400.0f, 0.6f }, { "damping", 9000.0f, 6.0f }, { "damping", 18000.0f, 6.0f },
+        { "damping", 400.0f, 0.6f }, { "damping", 6000.0f, 6.0f }, { "damping", 18000.0f, 6.0f },
         { "low", 20.0f, 0.6f }, { "low", 120.0f, 0.6f }, { "low", 500.0f, 0.6f },
-        { "modulation", 35.0f, 0.6f }, { "pigment", 100.0f, 0.6f },
+        { "modulation", 50.0f, 0.6f }, { "pigment", 100.0f, 0.6f },
         { "mix", 35.0f, 0.6f },
         { "output", -12.0f, 0.06f }, { "output", 0.0f, 0.06f }, { "output", 12.0f, 0.06f },
     };
@@ -478,7 +478,7 @@ void testImpulseArrival()
     check(h.configure(44100.0, 512), "configure failed");
     h.setAllDefaults();
     h.setRaw("predelay", 40.0);
-    h.setRaw("early", 100.0);
+    h.setRaw("early", 6.0);
     h.setRaw("size", 100.0);
     h.setRaw("decay", 0.3);
     h.setRaw("wash", 0.0);
@@ -514,7 +514,7 @@ void testImpulseArrival()
     check(h0.configure(44100.0, 512), "configure failed (0 ms case)");
     h0.setAllDefaults();
     h0.setRaw("predelay", 0.0);
-    h0.setRaw("early", 100.0);
+    h0.setRaw("early", 6.0);
     h0.setRaw("decay", 0.3);
     h0.setRaw("wash", 0.0);
     h0.setRaw("damping", 18000.0);
@@ -590,7 +590,7 @@ void testSilenceEveryCard()
         h.setAllDefaults();
         h.setCardIndex(card);
         h.setRaw("predelay", 200.0);
-        h.setRaw("early", 100.0);
+        h.setRaw("early", 6.0);
         h.setRaw("size", 200.0);
         h.setRaw("decay", 12.0);
         h.setRaw("wash", 100.0);
@@ -712,7 +712,7 @@ void testCardCharacter()
         h.setAllDefaults();
         h.setCardIndex(cardIndex);
         h.setRaw("predelay", 10.0);
-        h.setRaw("early", 80.0);
+        h.setRaw("early", 0.0);
         h.setRaw("size", 100.0);
         h.setRaw("decay", 3.0);
         h.setRaw("wash", 80.0);
@@ -801,7 +801,7 @@ void testWorstCaseBounded(double sampleRate, double outputDb)
     h.setAllDefaults();
     h.setCardIndex(10);
     h.setRaw("predelay", 0.0);
-    h.setRaw("early", 100.0);
+    h.setRaw("early", 6.0);
     h.setRaw("size", 200.0);
     h.setRaw("decay", 12.0);
     h.setRaw("wash", 100.0);
@@ -878,7 +878,7 @@ std::vector<float> renderWithBlockSize(int blockSize, double sampleRate, double 
     h.setAllDefaults();
     h.setCardIndex(9);
     h.setRaw("predelay", 23.0);
-    h.setRaw("early", 70.0);
+    h.setRaw("early", -8.0);
     h.setRaw("size", 130.0);
     h.setRaw("decay", 2.4);
     h.setRaw("wash", 85.0);
@@ -984,7 +984,7 @@ void testResetEqualsFresh()
         h.setAllDefaults();
         h.setCardIndex(5);
         h.setRaw("predelay", 31.0);
-        h.setRaw("early", 80.0);
+        h.setRaw("early", 0.0);
         h.setRaw("size", 140.0);
         h.setRaw("decay", 4.0);
         h.setRaw("wash", 90.0);
@@ -1025,7 +1025,7 @@ void testStateRoundTrip()
     h.configure(44100.0, 512);
 
     const std::map<const char*, double> values = {
-        { "predelay", 77.0 }, { "early", 81.0 }, { "size", 150.0 }, { "decay", 5.5 },
+        { "predelay", 77.0 }, { "early", -20.0 }, { "size", 150.0 }, { "decay", 5.5 },
         { "wash", 44.0 }, { "damping", 3100.0 }, { "low", 210.0 }, { "modulation", 63.0 },
         { "pigment", 72.0 }, { "mix", 58.0 }, { "output", -3.0 },
     };
@@ -1367,6 +1367,265 @@ void testPigmentAndWashAudible()
     check(washDiff > 0.05, "wash: 0 % and 100 % tails are barely different");
 }
 
+double channelRms(const std::vector<float>& stereo, int channel)
+{
+    double sum = 0.0;
+    const int n = static_cast<int>(stereo.size()) / 2;
+    for (int i = 0; i < n; ++i)
+    {
+        const double x = stereo[static_cast<size_t>(2 * i + channel)];
+        sum += x * x;
+    }
+    return n > 0 ? std::sqrt(sum / static_cast<double>(n)) : 0.0;
+}
+
+double balanceDb(const std::vector<float>& stereo)
+{
+    const double l = channelRms(stereo, 0);
+    const double r = channelRms(stereo, 1);
+    if (l <= 0.0 || r <= 0.0)
+        return 999.0;
+    return std::abs(20.0 * std::log10(l / r));
+}
+
+void testStereoBalance()
+{
+    std::printf("[test] stereo balance (uncorrelated and identical-channel input)\n");
+    const int cards[] = { 0, 7, 10 };
+    for (int card : cards)
+    {
+        Host h;
+        h.indexParams();
+        h.setCardIndex(card);
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        h.setCardIndex(card);
+        h.setRaw("predelay", 10.0);
+        h.setRaw("early", 0.0);
+        h.setRaw("size", 100.0);
+        h.setRaw("decay", 3.0);
+        h.setRaw("wash", 80.0);
+        h.setRaw("damping", 9000.0);
+        h.setRaw("low", 120.0);
+        h.setRaw("modulation", 50.0);
+        h.setRaw("pigment", 0.0);
+        h.setRaw("mix", 100.0);
+        h.settleSeconds(0.6);
+
+        std::vector<float> out;
+        h.run(44100, InputMode::Noise, &out);
+        const double imbalance = balanceDb(out);
+        std::printf("  [note] card %d uncorrelated balance %.2f dB (L rms %.4f R rms %.4f)\n",
+                    card, imbalance, channelRms(out, 0), channelRms(out, 1));
+        check(h.finite && h.peak <= 2.0, "stereo: unbounded");
+        check(channelRms(out, 0) > 0.03 && channelRms(out, 1) > 0.03,
+              "stereo: a side is silent");
+        check(imbalance < 3.0, "stereo: L/R imbalance above 3 dB");
+    }
+
+    // Identical signal in both channels (a mono source panned centre) must
+    // still bloom into a balanced stereo field, not collapse to one side.
+    {
+        Host h;
+        h.indexParams();
+        h.setCardIndex(3);
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        h.setCardIndex(3);
+        h.setRaw("predelay", 10.0);
+        h.setRaw("early", 0.0);
+        h.setRaw("decay", 3.0);
+        h.setRaw("wash", 80.0);
+        h.setRaw("modulation", 50.0);
+        h.setRaw("mix", 100.0);
+        h.settleSeconds(0.6);
+
+        std::mt19937 rng(777u);
+        std::uniform_real_distribution<double> dist(-1.0, 1.0);
+        const int numNoiseSamples = 44032; // whole number of 512 blocks
+        std::vector<float> noise(static_cast<size_t>(numNoiseSamples));
+        for (auto& v : noise)
+            v = static_cast<float>(dist(rng));
+
+        std::vector<float> out;
+        juce::MidiBuffer midi;
+        for (int pos = 0; pos < numNoiseSamples; pos += 512)
+        {
+            juce::AudioBuffer<float> buf(2, 512);
+            buf.clear();
+            for (int i = 0; i < 512; ++i)
+            {
+                const float v = noise[static_cast<size_t>(pos + i)];
+                buf.setSample(0, i, v);
+                buf.setSample(1, i, v);
+            }
+            h.proc.processBlock(buf, midi);
+            for (int i = 0; i < 512; ++i)
+            {
+                out.push_back(buf.getSample(0, i));
+                out.push_back(buf.getSample(1, i));
+            }
+        }
+        const double imbalance = balanceDb(out);
+        std::printf("  [note] identical-channel balance %.2f dB (L rms %.4f R rms %.4f)\n",
+                    imbalance, channelRms(out, 0), channelRms(out, 1));
+        check(channelRms(out, 0) > 0.03 && channelRms(out, 1) > 0.03,
+              "stereo (identical channels): a side is silent");
+        check(imbalance < 3.0, "stereo (identical channels): L/R imbalance above 3 dB");
+    }
+}
+
+void testModulationAudible()
+{
+    std::printf("[test] modulation audibly moves the tail\n");
+    auto render = [](double modulationPct)
+    {
+        Host h;
+        h.indexParams();
+        h.setCardIndex(3); // Apr: neutral card factors
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        h.setCardIndex(3);
+        h.setRaw("predelay", 10.0);
+        h.setRaw("early", 0.0);
+        h.setRaw("decay", 4.0);
+        h.setRaw("wash", 70.0);
+        h.setRaw("damping", 6000.0);
+        h.setRaw("pigment", 0.0);
+        h.setRaw("modulation", modulationPct);
+        h.setRaw("mix", 100.0);
+        h.settleSeconds(0.6);
+        h.resetInputState();
+        h.run(11025, InputMode::Noise);
+        std::vector<float> out;
+        h.run(88200, InputMode::Silence, &out); // 2 s tail
+        check(h.finite && h.peak <= 2.0, "modulation probe: unbounded");
+        return out;
+    };
+
+    const auto still = render(0.0);
+    const auto moved = render(100.0);
+    double energy = 0.0;
+    double diff = 0.0;
+    const size_t n = std::min(still.size(), moved.size());
+    for (size_t i = 0; i < n; ++i)
+    {
+        energy += static_cast<double>(still[i]) * still[i];
+        const double d = static_cast<double>(moved[i]) - static_cast<double>(still[i]);
+        diff += d * d;
+    }
+    const double relative = energy > 0.0 ? std::sqrt(diff / energy) : 0.0;
+    std::printf("  [note] modulation 0%%/100%% relative difference = %.3f\n", relative);
+    check(relative > 0.25, "modulation: 0 % and 100 % tails are barely different");
+}
+
+void testEarlyDbBehaviour()
+{
+    std::printf("[test] early reflections level is a true dB control\n");
+    struct ErWindow { double rms; double peak; };
+    auto windowMeasure = [](double earlyDb)
+    {
+        Host h;
+        h.indexParams();
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        h.setRaw("predelay", 40.0);
+        h.setRaw("early", earlyDb);
+        h.setRaw("decay", 0.3);
+        h.setRaw("wash", 0.0);
+        h.setRaw("damping", 18000.0);
+        h.setRaw("low", 20.0);
+        h.setRaw("modulation", 0.0);
+        h.setRaw("pigment", 0.0);
+        h.setRaw("mix", 100.0);
+        h.settleSeconds(0.3);
+        const auto out = renderImpulse(h, 22050);
+        check(h.finite, "early dB probe: non-finite");
+        // ER-only window: after the 40 ms pre-delay, before the first FDN
+        // circulation of the January card can arrive (~3089 samples). The
+        // taps are sparse blips, so aliveness is judged on the window peak
+        // while the dB law is judged on window RMS ratios.
+        double sum = 0.0;
+        double peak = 0.0;
+        int count = 0;
+        for (int i = 1800; i < 3000 && i < static_cast<int>(out.size()) / 2; ++i)
+        {
+            const double x = out[static_cast<size_t>(2 * i)];
+            sum += x * x;
+            peak = std::max(peak, std::abs(x));
+            ++count;
+        }
+        return ErWindow { count > 0 ? std::sqrt(sum / static_cast<double>(count)) : 0.0, peak };
+    };
+
+    const ErWindow atMin = windowMeasure(-48.0);
+    const ErWindow atDefault = windowMeasure(-5.0);
+    const ErWindow atMax = windowMeasure(6.0);
+    const double atMinRms = atMin.rms;
+    const double atDefaultRms = atDefault.rms;
+    const double atMaxRms = atMax.rms;
+    std::printf("  [note] ER window rms: -48 dB %.6f, -5 dB %.6f, +6 dB %.6f (default peak %.4f)\n",
+                atMinRms, atDefaultRms, atMaxRms, atDefault.peak);
+    check(atDefault.peak > 0.02, "early dB: default level produced no early reflections");
+    check(atMinRms < atDefaultRms * 0.45, "early dB: minimum level does not silence the lattice");
+    check(atMaxRms > atDefaultRms * 1.15, "early dB: maximum level is not louder than default");
+}
+
+void testDampingAudible()
+{
+    std::printf("[test] damping audibly darkens the tail (harmonic cut)\n");
+    auto hfRatio = [](double dampingHz)
+    {
+        Host h;
+        h.indexParams();
+        h.setCardIndex(3);
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        h.setCardIndex(3);
+        h.setRaw("predelay", 10.0);
+        h.setRaw("early", 0.0);
+        h.setRaw("decay", 4.0);
+        h.setRaw("wash", 70.0);
+        h.setRaw("low", 120.0);
+        h.setRaw("modulation", 0.0);
+        h.setRaw("pigment", 0.0);
+        h.setRaw("damping", dampingHz);
+        h.setRaw("mix", 100.0);
+        h.settleSeconds(0.6);
+        h.resetInputState();
+        h.run(11025, InputMode::Noise);
+        std::vector<float> out;
+        h.run(66150, InputMode::Silence, &out);
+        check(h.finite && h.peak <= 2.0, "damping probe: unbounded");
+
+        // First-difference energy ratio over the settled tail (0.4 s onward).
+        double total = 0.0;
+        double diff = 0.0;
+        double prev = 0.0;
+        bool first = true;
+        const int n = static_cast<int>(out.size()) / 2;
+        for (int i = 17640; i < n; ++i)
+        {
+            const double x = out[static_cast<size_t>(2 * i)];
+            total += x * x;
+            if (!first)
+            {
+                const double d = x - prev;
+                diff += d * d;
+            }
+            prev = x;
+            first = false;
+        }
+        check(total > 0.0, "damping probe: tail died");
+        return total > 0.0 ? diff / total : 0.0;
+    };
+
+    const double dark = hfRatio(400.0);
+    const double bright = hfRatio(18000.0);
+    std::printf("  [note] tail HF ratios: damping 400 Hz %.4f, 18000 Hz %.4f\n", dark, bright);
+    check(dark < bright * 0.6, "damping: 400 Hz tail is not clearly darker than 18000 Hz");
+}
+
 void testRenderAfterStateLoad()
 {
     std::printf("[test] render after state load stays alive\n");
@@ -1425,6 +1684,10 @@ int main(int argc, char* argv[])
     testEndpointRenders();
     testCardSwitchTransitions();
     testPigmentAndWashAudible();
+    testStereoBalance();
+    testModulationAudible();
+    testEarlyDbBehaviour();
+    testDampingAudible();
     testRenderAfterStateLoad();
 
     std::printf("%s (%d failure(s), %d checks)\n",

@@ -48,7 +48,8 @@ Signal flow (per sample, canonical order adapted to the FDN,
    `0.09·exp(−i/8.5)` (Σ|g| ≈ 0.76 before the pan law), per-tap 1-pole
    low-pass (brightness falls with tap order), constant-power pan law
    plus an ITD offset of up to 0.6 ms toward the pan side. The lattice input passes through its own 15 Hz DC blocker (it is feedforward, so without one a DC input would reach the output through the tap sum). ER output is
-   scaled by `Early` × the card's ER factor and clamped to ±2.
+   scaled by the `Early` dB gain (0 to ×2.0, exactly 0 at −48 dB by branch)
+   × the card's ER factor and clamped to ±2.
 3. **Input diffusers** — two Schroeder all-pass stages per channel
    (prime delays 157/277 samples L, 197/331 R at the 44.1 kHz reference,
    coefficient 0.75). `Wash` crossfades between the dry pre-delayed
@@ -71,9 +72,11 @@ Signal flow (per sample, canonical order adapted to the FDN,
    cannot guarantee that clamp (its negative lobes overshoot), which is
    why the rings here are preallocated `float` vectors written only in
    `prepareToPlay`. The read delay also carries line *i*'s asynchronous
-   modulation: `depth = Modulation × cardModScale × 2.0 ms` [DESIGN max
-   excursion] × sin(phase_i), phase_i advancing once per sample at its
-   own fixed slow rate (0.07–0.31 Hz, irrationally related [DESIGN]).
+   modulation: `depth = Modulation × cardModScale × 3.0 ms` [DESIGN max
+   excursion], additionally capped per line at 25 % of that line's own
+   length so the shortest lines at minimum Size never rail into the
+   clamp, × sin(phase_i), phase_i advancing once per sample at its own
+   fixed slow rate (0.13–0.73 Hz, mutually incommensurate [DESIGN]).
    Final read delay clamped to `[2, capacity−3]`.
    2. 1st-order DC blocker, 15 Hz (§3), states clamped to ±2 (§4).
    3. Three-region damping (§III of the description), all inside the
@@ -128,10 +131,11 @@ Signal flow (per sample, canonical order adapted to the FDN,
 - `Output` up to +12 dB after the mix, before the [−2, 2] guard: the
   only user gain above unity on the master path, as labelled.
 - Cubic interpolation: clamped to the tap range, gain ≤ 1 (§5).
-- Everything else is ≤ unity by construction: Hadamard (orthogonal),
-  injection patterns (energy preserving), decay gains (< 1, below),
-  damping cascade (shelf ≤ 1, LP sections ≤ 1), ER tap sum ≈ 0.76 ×
-  pan law ≤ 1 × `Early` × card factor ≤ 1.15.
+- Everything else is ≤ unity by construction except the labelled
+  `Early` level itself (≤ ×2.0 = +6 dB, × card ≤ 1.15): Hadamard
+  (orthogonal), injection patterns (energy preserving), decay gains
+  (< 1, below), damping cascade (shelf ≤ 1, LP sections ≤ 1), and the
+  ER tap sum ≈ 0.76 × pan law ≤ 1 before the Early gain.
 - Wet-bus worst case before the guard is therefore bounded by the
   ±2 write/state clamps and the 0.5 product-clip ceiling per line;
   sustained-input peaks are *measured* in the suite, not assumed.
@@ -196,6 +200,7 @@ therefore glide (read delays move continuously, never jump).
 | DC blocker, damping, ER tap, all-pass history | `double` states | writes clamped ±2 (§4); sanitised range check before use (§7) |
 | Modulation phases (16) | shared `double` in [0,1) | advanced once per sample, never per channel/block |
 | Smoothers | `SmoothedValue<double>` ×11 + 6 card factors | 20 ms ramps (card 500 ms) [DESIGN], seeded from parameters in `prepareToPlay` |
+| Display telemetry | per-line level peaks + wet L/R peaks, `std::atomic<float>` ×18 | relaxed stores once per block; editor applies ballistics and repaints at 30 Hz |
 
 `prepareToPlay` reallocates for the actual sample rate, zero-fills every
 ring, resets all recursive state and phases, and re-seeds every smoother
@@ -231,13 +236,13 @@ computed from the pinned `juce_NormalisableRange.h` semantics
 | ID | Name / label / unit | Type | Range + step | Default (basis) | Mapping (reason) | DSP meaning / neutral point | Smoothing |
 |---|---|---|---|---|---|---|---|
 | `predelay` | Pre-Delay / `ms` | Float | 0–200 ms, step 0.1 | 15 ms [DESIGN] | Power skew, centre 40 ms: 0/¼/½/¾/1 → 0 / 8.0 / 40 / 102.5 / 200 ms. Resolution at short, transient-clearing times [DESIGN]. Not a log taper (§3.1) | Wet-path pre-delay ring delay. 0 ⇒ most recent sample | `SmoothedValue<double>` 20 ms |
-| `early` | Early / `%` | Float | 0–100 %, step 0.1 | 55 % [DESIGN] | Linear | ER lattice level × card factor (≤1.15 internal). Waveshaper-free wet gain on the ER sum only | 20 ms |
+| `early` | Early / `dB` | Float | −48…+6 dB, step 0.1 | −5 dB [DESIGN] | Linear in dB (§4 Gain row): gain target `10^(dB/20)` clamped [0, 2.0]; −48 dB is exactly 0 by branch in the mapping, so the lattice can be fully silenced | ER lattice level × card factor (≤1.15 internal); smoother works on the linear gain | 20 ms |
 | `size` | Size / `%` | Float | 25–200 %, step 0.1 | 100 % [DEF: unity scale] | Linear in % (a ratio) | Multiplies all 16 prime lengths (× card length). Internal read clamp keeps delays inside capacity | 20 ms |
 | `decay` | Decay / `s` | Float | 0.3–12 s, step 0.01 | 3.2 s [DESIGN] | Power skew, centre 2.5 s: 0/¼/½/¾/1 → 0.3 / 0.71 / 2.5 / 6.15 / 12 s. Resolution at musical decay times [DESIGN] | −60 dB time T in `g_i=10^(−3D/T)` (× card factor, effective max 15.6 s; loop still contractive, see above) | 20 ms |
 | `wash` | Wash / `%` | Float | 0–100 %, step 0.1 | 70 % [DESIGN] | Linear %→blend; card adds −0.20…+0.30, clamped 0–1 internally (documented clamp) | Diffuser crossfade. 0 % ⇒ exact dry-into-FDN by branch | 20 ms |
-| `damping` | Damping / `Hz` (`kHz` ≥ 1000) | Float | 400–18000 Hz, step 1 | 9000 Hz [DESIGN] | Power skew, centre 4000 Hz: 0/¼/½/¾/1 → 400 / 1136 / 4000 / 9509 / 18000 Hz | In-loop damping: two cascaded 1-pole sections at this corner (mid shoulder + HF slope), magnitude ≤ 1 everywhere. Internal clamp ≤0.45·sr and × card factor 0.45–1.30 (documented clamps, §2.4) | Coefficient from smoothed Hz, 20 ms |
+| `damping` | Damping / `Hz` (`kHz` ≥ 1000) | Float | 400–18000 Hz, step 1 | 6000 Hz [DESIGN] | Power skew, centre 4000 Hz: 0/¼/½/¾/1 → 400 / 1136 / 4000 / 9509 / 18000 Hz | In-loop damping: two cascaded 1-pole sections at this corner (mid shoulder + HF slope), magnitude ≤ 1 everywhere. Internal clamp ≤0.45·sr and × card factor 0.45–1.30 (documented clamps, §2.4) | Coefficient from smoothed Hz, 20 ms |
 | `low` | Low / `Hz` | Float | 20–500 Hz, step 0.1 | 120 Hz [DESIGN] | Power skew, centre 100 Hz: 0/¼/½/¾/1 → 20 / 33.3 / 100 / 248.2 / 500 Hz | In-loop low shelf corner; low band trimmed ×0.55/pass by the complementary shelf. Internal clamp ≤0.5×Damping and ≤0.45·sr (§2.4) | Coefficient from smoothed Hz, 20 ms |
-| `modulation` | Modulation / `%` | Float | 0–100 %, step 0.1 | 35 % [DESIGN] | Linear %→depth; max excursion 2.0 ms [DESIGN] × card 0.5–1.9, clamped so reads stay in-ring | Per-line asynchronous delay drift (destination unit: ms of delay time). 0 ⇒ exact branch, no drift | Depth 20 ms |
+| `modulation` | Modulation / `%` | Float | 0–100 %, step 0.1 | 50 % [DESIGN: clearly audible drift at default, stoppable at 0] | Linear %→depth; max excursion 3.0 ms [DESIGN] × card 0.5–1.9, additionally capped per line at 25 % of the line length (documented internal clamp, §2.4) so reads stay in-ring | Per-line asynchronous delay drift at 0.13–0.73 Hz [DESIGN] (destination unit: ms of delay time). 0 ⇒ exact branch, no drift | Depth 20 ms |
 | `pigment` | Mineral / `%` | Float | 0–100 %, step 0.1 | 0 % [DESIGN; 0 is exactly linear by branch] | Linear %→blend; drive `1+7p` (max 8× ≈ +18.06 dB into the shaper [DEF]) [DESIGN curve] | In-loop saturation before the Hadamard. Never boosts, zero at zero input | 20 ms |
 | `card` | Card / choice text | Choice | `Jan - Matsu (Pine & Crane)`, `Feb - Ume (Plum & Bush Warbler)`, `Mar - Sakura (Cherry & Nightingale)`, `Apr - Fuji (Wisteria & Cuckoo)`, `May - Shobu (Iris & Bridge)`, `Jun - Botan (Peony & Butterflies)`, `Jul - Hagi (Bush Clover & Boar)`, `Aug - Susuki (Pampas & Moon)`, `Sep - Kiku (Chrysanthemum & Sake Cup)`, `Oct - Momiji (Maple & Deer)`, `Nov - Yanagi (Willow & Rain)`, `Dec - Kiri (Paulownia & Phoenix)` (12, order frozen) | Jan (index 0) [DESIGN] | Stepped, one step per choice | Macro morph table above; crossfade 500 ms | None — discrete, factor smoothers crossfade |
 | `mix` | Mix / `%` | Float | 0–100 %, step 0.1 | 35 % [DESIGN: parallel-by-design send-style default for a reverb; §6 insert rule does not apply because the dry path is the point] | Linear crossfade | `(1−Mix)·dry + Mix·wet`, ends exact by branch (0 % bit-exact dry tested, 100 % pure wet) | 20 ms |
@@ -245,8 +250,9 @@ computed from the pinned `juce_NormalisableRange.h` semantics
 
 Internal constants and reasons: DC blocker 15 Hz (§3 range 10–20 Hz);
 product-clip ceiling 0.5 (§2 range); damping low trim 0.55; modulation
-max 2.0 ms and per-line rates 0.07–0.31 Hz [DESIGN: slow drift without
-audible chorus pitch wobble at musical decays]; parameter ramps 20 ms,
+max 3.0 ms (per-line capped at 25 % of line length) and per-line rates
+0.13–0.73 Hz [DESIGN: audible hand-tremor drift without seasick chorus
+pitch wobble at musical decays]; parameter ramps 20 ms,
 card crossfade 500 ms [DESIGN]; state ceiling ±2.0 (§4); sanitize band
 ±100 (§7 pattern); all-pass coefficient 0.75 [DESIGN]; ER tap table and
 gains [DESIGN, normalised Σ|g| ≈ 0.76]; meter full bar at +6 dBFS
@@ -274,19 +280,31 @@ Default*) and falls back to a *Reset to Default* menu otherwise. The
 slider, switch or menu code exists in the editor, so right-click
 behaviour is identical to the shared base editor on every control.
 
-Layout (800 × 560, header/preset bar from the shared base): a strip of
+Layout (920 × 700, header/preset bar from the shared base): a strip of
 twelve Hanafuda card paintings across the top (artwork in `paint()`,
 behind the controls; the currently drawn card — read from the `card`
 parameter on the message thread — is ringed in vermillion and named
-under the strip), then a 4 × 3 grid of hardware rotary knobs:
-`PRE-DELAY / EARLY / SIZE / DECAY`, `WASH / DAMPING / LOW / CARD`,
-`MODULATION / MINERAL / MIX / OUTPUT`, with a shared level cell fed by
-the processor's relaxed atomic peak (30 Hz `refreshMeters()`). Artwork
-(pale moon disc, pine branch strokes top-left, willow strands right,
-grain strokes) is drawn in `paint()` behind the child controls and
-never mimics a control. Kanji glyphs are deliberately not drawn: the
-shared Satoshi fonts are Latin-only in this repo, so romaji/English
-labels are used to avoid missing-glyph boxes.
+under the strip at 14 pt), then two live instruments, then a 6 × 2 grid
+of hardware rotary knobs (`PRE-DELAY / EARLY / SIZE / DECAY / WASH /
+DAMPING` over `LOW / MODULATION / MINERAL / CARD / MIX / OUTPUT`):
+
+- **Live FDN field** — sixteen hexagons in a ring around a central
+  Hadamard node, spokes showing the cross-feed. Each hexagon's fill is
+  driven by that delay line's real per-block peak level, published by
+  the processor as relaxed atomics (`getLineLevel`) and smoothed with
+  editor-side ballistics in the 30 Hz `refreshMeters()`. This is a
+  picture of the actual network state, not decoration.
+- **Stereo out meters** — per-channel vertical bars with peak-dB
+  readouts from the processor's wet L/R peak atomics, so the stereo
+  image (or a collapse to one side) is visible at a glance.
+
+Fonts are sized for legibility at these panel sizes (card months
+10 pt, panel titles 13.5 pt, hex numbers 12.5 pt bold, meter labels
+19 pt bold; knob labels use the shared base editor's sizes). Artwork
+(card motifs, moon glow) is drawn in `paint()` behind the child
+controls and never mimics a control. Kanji glyphs are deliberately
+not drawn: the shared Satoshi fonts are Latin-only in this repo, so
+romaji/English labels are used to avoid missing-glyph boxes.
 
 ## Test plan (headless, ASan+UBSan)
 
@@ -317,7 +335,12 @@ zero-length and oversized blocks (B4); sample-rate sweep 8–192 kHz
 (B2); float + double paths; prepare/reset-equals-fresh; card-switch
 click/boundedness across the crossfade; state round-trip incl. card
 index, corrupt/truncated state ignored; automation fuzz at every rate;
-mono layout; no-allocation trap inside `processBlock`.
+mono layout; no-allocation trap inside `processBlock`; stereo balance
+(L/R RMS within 3 dB for uncorrelated noise on Jan/Aug/Nov and for
+identical-channel input); modulation audibility (0 % vs 100 % tail
+relative difference > 0.25); Early-as-dB behaviour (ER-window RMS at
+−48 dB < 45 % of −5 dB, at +6 dB > 115 % of −5 dB); damping audibility
+(tail HF energy ratio at 400 Hz < 60 % of that at 18000 Hz).
 
 Honest gaps: the harness stubs the GUI — editor drawing, the card
 strip painting and the VST3 wrapper are **not** covered headless
