@@ -83,7 +83,7 @@ stop and ask first.
 - **Perceptual Scaling (Skew/Taper)**: Apply musically appropriate parameter curves (`NormalisableRange` skew factors or logarithmic mapping) so knobs feel natural—e.g., logarithmic scaling for frequency (`20 Hz–20 kHz`) and time constants, and fine resolution around `0 dB` for gain/trim controls.
 - **Sensible Defaults**: Set default parameter values to transparent, musically useful starting points (e.g., `0.0 dB` for Gain/Trim, `100%` for Mix on insert effects unless parallel by design, `0.71` for Q).
 
-## 7. User Hearing & Equipment Safety (CRITICAL — Anti-Blowup Protection)
+## 7. User Hearing & Equipment Safety (CRITICAL — Anti-Blowup Protection) ## **PR's not following this are rejected!**
 - **Risk Awareness**: Unbounded DSP math (unstable filters, runaway feedback loops, NaN/Inf propagation, or extreme gain staging) can generate full-scale digital blasts (`+100 dBFS` bursts) that cause **permanent hearing damage** to end users wearing headphones and destroy studio monitors. Treat DSP safety with the same strictness as real-time thread safety.
 - **Filter Stability**: Always clamp filter cutoff frequencies strictly below the Nyquist limit (e.g., `<= sampleRate * 0.45`) and cap resonance/`Q` values to safe, non-self-oscillating bounds unless self-oscillation is explicitly requested and gain-compensated.
 - **Feedback Loop Protection**: Every feedback path (delays, reverbs, flangers, comb filters, resonant loops) MUST include a soft-clipper/saturator inside the feedback loop.
