@@ -5,6 +5,13 @@ these rules, stop and ask first. These rules describe the canonical feedback
 delay architecture; plugin-specific documents may add constraints but must
 not contradict them.
 
+> **Hearing/equipment safety:** the math here is necessary but not
+> sufficient. The binding Safety Constitution is in
+> [`../AGENTS.md`](../AGENTS.md#safety-constitution) and the detailed
+> normative criteria are in [`audio-safety.md`](audio-safety.md). Read both
+> before creating or modifying feedback, resonant, diffusive, saturating,
+> or high-gain DSP.
+
 ## 1. Canonical Feedback Loop Order (Per Sample)
 
 Every feedback delay loop processes one sample in this order:

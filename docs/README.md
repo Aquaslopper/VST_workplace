@@ -3,6 +3,7 @@
 | File | Purpose | Read before |
 |---|---|---|
 | `DSP_RULES.md` | Canonical feedback-delay DSP math (loop order, soft-clip, DC blocking, filter states, interpolation, crossfades, golden-reference) | Any DSP change — **MANDATORY** |
+| `audio-safety.md` | Normative hearing/equipment safety criteria (loop energy, gain honesty, DC/bands, decay/RMS/spectrum gates, safety case) linked to the AGENTS.md Safety Constitution | Any DSP/feedback/resonance/gain/output change — **MANDATORY** |
 | `realtime-safety-rules.md` | Audio-thread checklist, per-block hoisting, block/rate audit bars, allocation-trap test | Any `processBlock` change — **MANDATORY** |
 | `juce-dsp-catalog.md` | JUCE DSP primitives to use before hand-rolling DSP | Writing DSP — **MANDATORY** |
 | `parameter-rules.md` | General parameter standard (range / default / skew / mapping) | Parameter work — **MANDATORY** |
