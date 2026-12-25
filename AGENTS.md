@@ -13,7 +13,7 @@ stop and ask first.
 ## 1. Strict Task Adherence
 - Execute the exact user request without deviation.
 - Never push back against, second-guess, or alter the user's intended functionality.
-- Never make assumptions about missing requirements, architecture, or DSP behavior—stop and ask for clarification if anything is ambiguous.
+- Never make assumptions, always consult actual source online and never assume missing requirements, architecture, or DSP behavior—stop.
 
 ## 2. Minimalism & Simplicity
 - Write the absolute minimum amount of code required to solve the task.
@@ -54,7 +54,8 @@ stop and ask first.
 ## 5. Headless Sanitizer Harness (tools/headless-test)
 - After any DSP or `processBlock()` change, build and run the manual ASan+UBSan harness. It is deliberately not part of CMake or CI, and a green run does NOT cover the GUI or VST3 validation — pluginval in CI still owns those.
 - **Plugins without `APVTS`** (DSP inside `PluginProcessor.cpp`, plain `addParameterGroup()` / `addParameter()`): run `./tools/headless-test/build.sh plugins/<Name>` then `tools/headless-test/build/harness 1`. It needs no CMake/X11 and auto-clones the pinned JUCE tag (`8.0.18-security`). Use `tools/headless-test/plugins/XenoKoi/tests.cpp` as the template.
-- **Plugins using `juce::AudioProcessorValueTreeState` (`APVTS`) or with a JUCE-free DSP header** (e.g., `plugins/Prophet5/source/Prophet5DSP.h`): **do NOT modify** `tools/headless-test/build.sh`, `juce_ap_headless_partial.cpp`, `juce_ap_editor_partial.cpp`, or `stubs/` to pull in `APVTS`, `juce_data_structures`, or `juce_gui_basics`. Instead, write a standalone pure-C++ ASan+UBSan test suite under `tools/headless-test/plugins/<Name>/tests.cpp` that includes only the JUCE-free DSP header and compile/run it directly with `g++` (see `tools/headless-test/plugins/Prophet5/tests.cpp` as the template and `tools/headless-test/README.md`). Leave `APVTS`/host wrapper checks to `pluginval` in CI.
+- IF USER CHOSE **using `juce::AudioProcessorValueTreeState` (`APVTS`) or with a JUCE-free DSP header** (e.g., `plugins/Prophet5/source/Prophet5DSP.h`): **do NOT modify** `tools/headless-test/build.sh`, `juce_ap_headless_partial.cpp`, `juce_ap_editor_partial.cpp`, or `stubs/` to pull in `APVTS`, `juce_data_structures`, or `juce_gui_basics`. Instead, write a standalone pure-C++ ASan+UBSan test suite under `tools/headless-test/plugins/<Name>/tests.cpp` that includes only the JUCE-free DSP header and compile/run it directly with `g++` (see `tools/headless-test/plugins/Prophet5/tests.cpp` as the template and `tools/headless-test/README.md`). Leave `APVTS`/host wrapper checks to `pluginval` in CI.
+- **Never do JUCE-free DSP header**, only the User can make this choice or present you a code with APVTS. This choice is not yours to make.
 - Before trusting results on a different plugin, read `tools/headless-test/README.md` (honest limits): GUI stubbed, JUCE-version-coupled to 8.0.18-security, auto-stubs are only safe for symbols never called headless, and test suites are per-plugin.
 - **Prevent hangs & enforce timeouts:** Always run `tools/headless-test` commands with an explicit timeout (e.g. `timeout 120s bash run.sh`).
 - If a run times out, immediately diagnose whether it stalled during CMake/JUCE compilation or inside the test binary execution:
