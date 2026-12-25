@@ -239,7 +239,7 @@ bool XenomorphDelayProcessor::hasEditor() const
 
 juce::AudioProcessorEditor* XenomorphDelayProcessor::createEditor()
 {
-    return new XenomorphDelayEditor(*this);
+    return new BasePluginEditor(*this);
 }
 
 void XenomorphDelayProcessor::getStateInformation(juce::MemoryBlock& destData)
