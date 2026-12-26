@@ -24,12 +24,12 @@ constexpr double kMaxModExcursionMs = 3.50;   // Base modulation excursion at 10
 constexpr double kMinModRateHz = 0.05;
 constexpr double kMaxModRateHz = 3.00;
 constexpr double kDcBlockerHz = 15.0;         // In-loop 1st-order HPF DC blocker (DSP_RULES.md §3)
-constexpr double kLowShelfHz = 220.0;
+constexpr double kLowShelfHz = 380.0;
 constexpr double kMidContourHz = 1200.0;
 constexpr double kMidContourQ = 0.71;         // Butterworth 1/sqrt(2)
 constexpr double kHighDampBrightHz = 15000.0;
 constexpr double kHighDampDarkHz = 1800.0;
-constexpr double kLowDampMaxCutDb = -6.0;
+constexpr double kLowDampMaxCutDb = -18.0;
 constexpr double kMidDampMaxCutDb = -3.5;
 constexpr double kSoftClipCeilClean = 0.50;   // -6 dBFS ceiling at 0% harmonics (DSP_RULES.md §2)
 constexpr double kSoftClipCeilWarm = 0.35;    // -9 dBFS ceiling at 100% harmonics (DSP_RULES.md §2)
@@ -60,13 +60,9 @@ constexpr std::array<double, PluginProcessor::kNumFdnLines> kLfoRateMult = {
 };
 constexpr double kGoldenRatioInv = 0.6180339887498949;
 
-// Permutation & sign flips defining the second orthogonal 16x16 scattering matrix H_perm = P * H * P^T
+// Deterministic cross-channel pairing for the lossless 2D Givens orthogonal rotations
 constexpr std::array<int, PluginProcessor::kNumFdnLines> kPermIdx = {
     5, 12, 2, 15, 8, 1, 14, 7, 11, 4, 13, 0, 9, 6, 3, 10
-};
-constexpr std::array<double, PluginProcessor::kNumFdnLines> kPermSign = {
-     1.0, -1.0,  1.0, -1.0, -1.0,  1.0,  1.0, -1.0,
-     1.0,  1.0, -1.0,  1.0, -1.0, -1.0,  1.0, -1.0
 };
 
 // Readout polarity pairs for decorrelated stereo projection from the 16 FDN channels
@@ -338,7 +334,7 @@ const PluginProcessor::CardProfile& PluginProcessor::getCardProfile(int index) n
         { 1.20,  0.32, 1.22, 1.32,  0.32,  0.06, 1.75, 0.95,
           { 1.06, 0.91, 1.13, 0.95, 1.09, 0.89, 1.12, 0.94, 1.07, 0.92, 1.14, 0.96, 1.08, 0.90, 1.11, 0.97 } },
         // 11: Dec · Kiri (Paulownia) — pale winter chamber, hushed indigo
-        { 1.12,  0.22, 1.15, 0.95,  0.24,  0.18, 1.05, 1.00,
+        { 1.12,  0.22, 1.15, 0.95,  0.24,  0.10, 1.05, 1.00,
           { 0.95, 1.09, 0.92, 1.06, 0.99, 1.11, 0.93, 1.04, 0.97, 1.08, 0.91, 1.05, 0.96, 1.10, 0.94, 1.03 } }
     }};
 
@@ -665,7 +661,7 @@ void PluginProcessor::updateFilterCoefficients() noexcept
     const double effHigh = juce::jlimit(0.0, 1.0, dampHighSmooth.getCurrentValue() + cardDampHighSmooth.getCurrentValue());
     const double effEdge = juce::jlimit(0.0, 1.0, earlyEdgeSmooth.getCurrentValue() + cardErEdgeSmooth.getCurrentValue());
 
-    // Low-shelf trim inside loop (0 dB flat at 0%, -6 dB at 100%)
+    // Low-shelf trim inside loop (0 dB flat at 0%, -18 dB/pass at 100% below 380 Hz)
     lowShelfG = onePoleCoeff(kLowShelfHz);
     lowShelfGain = (effLow <= 0.0) ? 1.0 : std::pow(10.0, (kLowDampMaxCutDb * effLow) / 20.0);
 
@@ -744,7 +740,6 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
 
     std::array<double, kNumFdnLines> fdnRead {};
     std::array<double, kNumFdnLines> scatterBase {};
-    std::array<double, kNumFdnLines> scatterPerm {};
 
     for (int n = 0; n < numSamples; ++n)
     {
@@ -925,25 +920,40 @@ void PluginProcessor::processAudio(juce::AudioBuffer<SampleType>& buffer)
             fdnRead[idx] = s;
         }
 
-        // 5. Orthogonal 16x16 scattering matrix (convex blend of two unitary Hadamard transforms -> ||M||_2 <= 1.0)
+        // 5. Orthogonal 16x16 scattering matrix: FWHT followed by strictly lossless Givens rotations
+        //    (||R(theta) * H||_2 == 1.0 for ALL matrixMix in [0, 1], eliminating mid-morph energy loss)
         scatterBase = fdnRead;
         fwht16(scatterBase);
 
         if (matrixMix > 1e-6)
         {
-            for (int i = 0; i < kNumFdnLines; ++i)
+            const double theta = matrixMix * (0.5 * kPi);
+            const double c1 = std::cos(theta);
+            const double s1 = std::sin(theta);
+            for (int i = 0; i < kNumFdnLines; i += 2)
             {
-                const size_t idx = static_cast<size_t>(i);
-                const size_t src = static_cast<size_t>(kPermIdx[idx]);
-                scatterPerm[idx] = fdnRead[src] * kPermSign[idx];
+                const size_t a = static_cast<size_t>(i);
+                const size_t b = static_cast<size_t>(kPermIdx[a]);
+                if (a != b)
+                {
+                    const double va = scatterBase[a];
+                    const double vb = scatterBase[b];
+                    scatterBase[a] = c1 * va - s1 * vb;
+                    scatterBase[b] = s1 * va + c1 * vb;
+                }
             }
-            fwht16(scatterPerm);
-            const double invMix = 1.0 - matrixMix;
-            for (int i = 0; i < kNumFdnLines; ++i)
+
+            const double theta2 = theta * 0.73;
+            const double c2 = std::cos(theta2);
+            const double s2 = std::sin(theta2);
+            for (int i = 0; i < 8; ++i)
             {
-                const size_t idx = static_cast<size_t>(i);
-                const size_t dst = static_cast<size_t>(kPermIdx[idx]);
-                scatterBase[dst] = invMix * scatterBase[dst] + matrixMix * (scatterPerm[idx] * kPermSign[idx]);
+                const size_t a = static_cast<size_t>(i);
+                const size_t b = static_cast<size_t>(i + 8);
+                const double va = scatterBase[a];
+                const double vb = scatterBase[b];
+                scatterBase[a] = c2 * va - s2 * vb;
+                scatterBase[b] = s2 * va + c2 * vb;
             }
         }
 

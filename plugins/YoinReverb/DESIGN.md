@@ -16,7 +16,7 @@
      1. Read from masked ring buffer using **overshoot-clamped `double` Lagrange-3rd cubic interpolation** (monotonic clamp to `[min(s1, s2), max(s1, s2)]` guarantees zero amplitude boost).
      2. Normalized 1st-order high-pass **DC blocker** (`15 Hz`): `H(z) = ((1 + R) / 2) * (1 - z^-1) / (1 - R * z^-1)` (`H(1) = 0`, `|H(ω)| <= 1.0` for all `ω`).
      3. In-loop **3-band passive TPT damping network** (`|H(ω)| <= 1.0` strictly at every frequency and setting):
-        - Low-shelf trim (1st-order TPT at `220 Hz`, `0` to `-6.0 dB` per pass).
+        - Low-shelf trim (1st-order TPT at `380 Hz`, `0` to `-18.0 dB` per pass).
         - Mid-body contour dip (2nd-order TPT SVF normalized bandpass subtraction at `1.2 kHz`, `Q = 0.71`, `0` to `-3.5 dB` per pass).
         - High-frequency damping slope (1st-order TPT LPF, `15 kHz` down to `1.8 kHz`, clamped to `[200 Hz, 0.45 * fs]`).
      4. Feedback gain `g_i = 10^(-3 * d_i / decaySeconds)` applied to the circulating sample, then passed through the **Mineral Pigment** C^1 asymmetric soft-clipper:
@@ -24,7 +24,7 @@
         - `h(u) = (u > 0) ? u / (1 + b * u) : u`, `b = 0.85 * harmonics`.
         - `out = c * tanh(h(u))`.
         - Properties: `f(0) = 0`, C^1 smooth, `0 < f'(x) <= 1.0` everywhere, `|f(x)| <= |x|`, `|f(x)| < c <= 0.5`.
-     5. **Orthogonal 16×16 scattering matrix** (`M = (1 - m) * H_base + m * H_perm`, each implemented as a fast Walsh-Hadamard transform scaled by `1/4 = 0.25`). Each matrix is strictly unitary (`||H||_2 = 1.0`); by convexity `||M||_2 <= 1.0`.
+     5. **Orthogonal 16×16 scattering matrix** (fast Walsh-Hadamard transform scaled by `1/4 = 0.25`, followed by card-driven lossless 2D Givens orthogonal rotations `R(theta)`). Strictly unitary (`||R(theta) * H||_2 == 1.000` for every card and every morph position — zero mid-morph energy loss!).
      6. Sum with diffused input (orthonormal `1/sqrt(8)` injection) and write back clamped to `[-2.0, 2.0]`.
 4. **Stage III — Asynchronous Modulation**:
    - Each of the 16 lines has an independent dual-sine incommensurate drifting LFO (`double` phase, rate multipliers `0.63–1.41`, secondary ratio `0.6180339887...`), ticking at the absolute sample index (bar B1 partition invariant). Excursion `0–3.5 ms` scaled by card multiplier, strictly clamped inside buffer margin.
@@ -63,7 +63,7 @@ XML root tag: `"yoinreverb"` (`version="1"`). All IDs frozen at v1.
 | `size` | Size | `%` | Float | `50.0–200.0` (`0.1`) | `100.0 %` [DESIGN] | Linear (`100%` = nominal prime lengths) | 25 ms delay glide |
 | `dampHigh` | High Damping | `%` | Float | `0.0–100.0` (`0.1`) | `45.0 %` [DESIGN] | Linear (`15 kHz -> 1.8 kHz` LPF damping) | 20 ms `SmoothedValue<double>` |
 | `dampMid` | Mid Damping | `%` | Float | `0.0–100.0` (`0.1`) | `20.0 %` [DESIGN] | Linear (`0 -> -3.5 dB` dip at `1.2 kHz`) | 20 ms `SmoothedValue<double>` |
-| `dampLow` | Low Damping | `%` | Float | `0.0–100.0` (`0.1`) | `30.0 %` [DESIGN] | Linear (`0 -> -6.0 dB` low shelf below `220 Hz`) | 20 ms `SmoothedValue<double>` |
+| `dampLow` | Low Damping | `%` | Float | `0.0–100.0` (`0.1`) | `30.0 %` [DESIGN] | Linear (`0 -> -18.0 dB` low shelf below `380 Hz`) | 20 ms `SmoothedValue<double>` |
 | `harmonics` | Harmonics | `%` | Float | `0.0–100.0` (`0.1`) | `20.0 %` [DESIGN] | Linear (Mineral Pigment even-harmonic soft-clip) | 20 ms `SmoothedValue<double>` |
 | `modDepth` | Mod Depth | `%` | Float | `0.0–100.0` (`0.1`) | `25.0 %` [DESIGN] | Linear (`0–3.5 ms` base excursion; exact 0) | 20 ms `SmoothedValue<double>` |
 | `modRate` | Mod Rate | `Hz` | Float | `0.05–3.00` (`0.01`) | `0.45 Hz` [DESIGN] | Power skew centre `0.45` (fine slow wind drift) | 20 ms `SmoothedValue<double>` |

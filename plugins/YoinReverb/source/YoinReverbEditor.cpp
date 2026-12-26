@@ -207,8 +207,14 @@ public:
         };
         onValueChange = [this]
         {
-            if (isDragging)
+            if (!isSyncing)
+            {
+                if (!isDragging)
+                    param.beginChangeGesture();
                 param.setValueNotifyingHost(static_cast<float>(getValue()));
+                if (!isDragging)
+                    param.endChangeGesture();
+            }
             editor.setHoverReadout(param.getName(24) + ": " + param.getCurrentValueAsText());
             repaint();
         };
@@ -288,7 +294,11 @@ public:
             return;
         const double pv = static_cast<double>(param.getValue());
         if (std::abs(getValue() - pv) > 1e-4)
+        {
+            isSyncing = true;
             setValue(pv, juce::dontSendNotification);
+            isSyncing = false;
+        }
     }
 
     juce::String getReadout() const { return param.getCurrentValueAsText(); }
@@ -299,6 +309,7 @@ private:
     juce::String label;
     bool overlayText = false;
     bool isDragging = false;
+    bool isSyncing = false;
 };
 
 //==============================================================================
@@ -323,8 +334,14 @@ public:
         };
         onValueChange = [this]
         {
-            if (isDragging)
+            if (!isSyncing)
+            {
+                if (!isDragging)
+                    param.beginChangeGesture();
                 param.setValueNotifyingHost(static_cast<float>(getValue()));
+                if (!isDragging)
+                    param.endChangeGesture();
+            }
             editor.setHoverReadout(param.getName(24) + ": " + param.getCurrentValueAsText());
         };
         onDragEnd = [this]
@@ -382,13 +399,18 @@ public:
             return;
         const double pv = static_cast<double>(param.getValue());
         if (std::abs(getValue() - pv) > 1e-4)
+        {
+            isSyncing = true;
             setValue(pv, juce::dontSendNotification);
+            isSyncing = false;
+        }
     }
 
 private:
     YoinReverbEditor& editor;
     juce::RangedAudioParameter& param;
     bool isDragging = false;
+    bool isSyncing = false;
 };
 
 //==============================================================================
@@ -521,12 +543,21 @@ public:
             return;
         }
 
-        auto* targetParam = e.mods.isShiftDown() ? proc.getCardBParam() : proc.getCardAParam();
+        const bool pickB = e.mods.isShiftDown();
+        auto* targetParam = pickB ? proc.getCardBParam() : proc.getCardAParam();
         if (targetParam != nullptr)
         {
             targetParam->beginChangeGesture();
             targetParam->setValueNotifyingHost(targetParam->convertTo0to1(static_cast<float>(idx)));
             targetParam->endChangeGesture();
+        }
+        // Selecting Card B while morph is at 0% would have zero audible effect; auto-blend to 50%.
+        if (pickB && proc.getCardMorphParam() != nullptr && proc.getCardMorphParam()->get() <= 0.5f)
+        {
+            auto* morphParam = proc.getCardMorphParam();
+            morphParam->beginChangeGesture();
+            morphParam->setValueNotifyingHost(0.5f);
+            morphParam->endChangeGesture();
         }
         repaint();
     }
@@ -578,7 +609,7 @@ public:
                 g.drawImage(img, dst, juce::RectanglePlacement::centred | juce::RectanglePlacement::onlyReduceInSize);
                 if (!isA && !isB && !isHov)
                 {
-                    g.setColour(juce::Colour(0x28352A18));
+                    g.setColour(isBStandby ? juce::Colour(0x3C352A18) : juce::Colour(0x28352A18));
                     g.fillRect(dst);
                 }
             }
@@ -597,9 +628,9 @@ public:
             }
             else if (isBStandby)
             {
-                g.setColour(kGoldSeal.withAlpha(0.60f));
-                g.drawRect(dst, 1.2f);
-                drawSealTag(g, dst.getRight() - 15.0f, dst.getY() + 2.0f, "B", kGoldSeal.withAlpha(0.82f));
+                g.setColour(kGoldSeal.withAlpha(0.45f));
+                g.drawRect(dst, 1.0f);
+                drawSealTag(g, dst.getRight() - 15.0f, dst.getY() + 2.0f, "B", kGoldSeal.withAlpha(0.50f));
             }
             else if (isHov)
             {
@@ -766,6 +797,13 @@ void YoinReverbEditor::showCardContextMenu(int cardIndex, juce::Component& targe
                 p->beginChangeGesture();
                 p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(cardIndex)));
                 p->endChangeGesture();
+                if (auto* morphParam = safeThis->proc.getCardMorphParam(); morphParam != nullptr && morphParam->get() <= 0.5f)
+                {
+                    morphParam->beginChangeGesture();
+                    morphParam->setValueNotifyingHost(0.5f);
+                    morphParam->endChangeGesture();
+                }
+                safeThis->syncAllControls();
                 safeThis->cardStrip->repaint();
                 safeThis->repaint(kBottomBarRect);
             }
@@ -885,7 +923,7 @@ void YoinReverbEditor::resized()
     wetKnob->setBounds(794, 420, 56, 56);
 
     // Bottom Strip: The Twelve Cards (x=81..919, y=508..614)
-    cardMorphSlider->setBounds(96, 583, 120, 20);
+    cardMorphSlider->setBounds(108, 583, 98, 20);
     cardStrip->setBounds(230, 513, 682, 95);
 }
 
@@ -1027,6 +1065,11 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.setFont(valueFont);
     g.drawText("A / B  " + proc.getCardMorphParam()->getCurrentValueAsText(),
                94, 568, 130, 14, juce::Justification::centredLeft, false);
+    g.setColour(kVermilion);
+    g.setFont(subFont);
+    g.drawText("A", 92, 584, 15, 18, juce::Justification::centred, false);
+    g.setColour(kGoldSeal);
+    g.drawText("B", 207, 584, 15, 18, juce::Justification::centred, false);
 
     // --- Bottom Thin Parchment Readout Bar ---
     const int idxA = proc.getCardAParam()->getIndex();
