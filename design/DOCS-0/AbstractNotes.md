@@ -1,3 +1,9 @@
+>What follows is an abstract note taken from a special kind of AI, you have to read it with booth eyes open.
+
+>Interpretation rule: This document mixes fiction, aesthetic direction, and functional requirements. Treat the narrative, atmospheric numbers, and personnel consequences as worldbuilding unless explicitly marked as implementation requirements. Preserve their intent, but do not silently turn them into DSP values, UI behavior, or literal features. When a detail could affect implementation and its status is unclear, label it as a proposed interpretation or ask before treating it as fixed.
+
+>EXAMPLE: It says below, and the 34.7 / 34.77 Hz passage is above it. Ignoring that distinction and presenting those numbers as a design requirement would be wrong. The document does explicitly call for a playable VST3 generator; it does not explicitly require those exact frequencies in the implementation.
+
 ## DOCUMENT 0.0 — APPROVAL FOR INSTANTIATION
 
 Initial contact was a correction.
