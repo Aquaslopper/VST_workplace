@@ -19,11 +19,11 @@
         - Low-shelf trim (1st-order TPT at `380 Hz`, `0` to `-18.0 dB` per pass).
         - Mid-body contour dip (2nd-order TPT SVF normalized bandpass subtraction at `1.2 kHz`, `Q = 0.71`, `0` to `-3.5 dB` per pass).
         - High-frequency damping slope (1st-order TPT LPF, `15 kHz` down to `1.8 kHz`, clamped to `[200 Hz, 0.45 * fs]`).
-     4. Feedback gain `g_i = 10^(-3 * d_i / decaySeconds)` applied to the circulating sample, then passed through the **Mineral Pigment** C^1 asymmetric soft-clipper:
-        - `u = (delayed * g_i) / c` with static ceiling `c ∈ [0.35, 0.50]` (`-9` to `-6 dBFS`, tightening smoothly with `Harmonics` control).
-        - `h(u) = (u > 0) ? u / (1 + b * u) : u`, `b = 0.85 * harmonics`.
-        - `out = c * tanh(h(u))`.
-        - Properties: `f(0) = 0`, C^1 smooth, `0 < f'(x) <= 1.0` everywhere, `|f(x)| <= |x|`, `|f(x)| < c <= 0.5`.
+     4. Feedback gain `g_i = 10^(-3 * d_i / decaySeconds)` applied to the circulating sample, then passed through the **Mineral Pigment** C^1 soft-knee asymmetric clipper:
+        - Static ceiling `c ∈ [0.42, 0.50]` (`-7.5` to `-6.0 dBFS`, tightening smoothly with `Harmonics` control).
+        - Strictly linear (`0.000 dB` loss) below the knee (`kneeNeg = 0.72 * c`, `kneePos = (0.72 - 0.20 * harmonics) * c`) so quiet, mid-level, and card-sculpted FDN tails pass completely uncrushed.
+        - Above the knee, smooth C^1 `tanh` saturation into `c`: `knee + (c - knee) * tanh((x - knee) / (c - knee))`.
+        - Properties: `f(0) = 0`, C^1 smooth, `0 < f'(x) <= 1.0` everywhere, `|f(x)| <= |x|`, `|f(x)| < c <= 0.50`.
      5. **Orthogonal 16×16 scattering matrix** (fast Walsh-Hadamard transform scaled by `1/4 = 0.25`, followed by card-driven lossless 2D Givens orthogonal rotations `R(theta)`). Strictly unitary (`||R(theta) * H||_2 == 1.000` for every card and every morph position — zero mid-morph energy loss!).
      6. Sum with diffused input (orthonormal `1/sqrt(8)` injection) and write back clamped to `[-2.0, 2.0]`.
 4. **Stage III — Asynchronous Modulation**:
