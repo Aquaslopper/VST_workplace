@@ -32,9 +32,9 @@ constexpr double kHighDampDarkHz = 1800.0;
 constexpr double kLowDampMaxCutDb = -18.0;
 constexpr double kMidDampMaxCutDb = -3.5;
 constexpr double kSoftClipCeilClean = 0.50;   // -6 dBFS ceiling at 0% harmonics (DSP_RULES.md §2)
-constexpr double kSoftClipCeilWarm = 0.35;    // -9 dBFS ceiling at 100% harmonics (DSP_RULES.md §2)
+constexpr double kSoftClipCeilWarm = 0.42;    // -7.5 dBFS ceiling at 100% harmonics (DSP_RULES.md §2)
 constexpr double kMaxCardDelayScale = 1.40;
-constexpr double kMaxCardLineRatio = 1.15;
+constexpr double kMaxCardLineRatio = 1.28;
 constexpr double kMaxCardModMult = 1.80;
 constexpr int kCoefUpdateInterval = 16;
 constexpr int kMeterUpdateInterval = 512;
@@ -269,12 +269,27 @@ double PluginProcessor::MidDipTpt::process(double x, double a1, double a2, doubl
 double PluginProcessor::mineralPigmentClip(double x, double ceiling, double harmonicsAmt) noexcept
 {
     const double safeCeil = (ceiling > 0.25) ? ceiling : 0.25;
-    const double u = x / safeCeil;
-    // C^1 asymmetric compression on positive half produces warm even-order harmonics
-    // while strictly maintaining 0 < f'(x) <= 1.0, |f(x)| <= |x|, and |f(x)| < safeCeil.
-    const double asym = 0.85 * juce::jlimit(0.0, 1.0, harmonicsAmt);
-    const double warped = (u > 0.0) ? (u / (1.0 + asym * u)) : u;
-    return safeCeil * std::tanh(warped);
+    const double h = juce::jlimit(0.0, 1.0, harmonicsAmt);
+
+    // Linear (0.000 dB loss) below the soft-knee threshold so quiet, mid-level, and
+    // card-sculpted FDN tails pass through uncrushed; C^1 tanh saturation only near
+    // the static ceiling strictly guarantees f(0) = 0, 0 < f'(x) <= 1.0, |f(x)| <= |x|,
+    // and |f(x)| < safeCeil <= 0.50. Harmonics gently lowers only the positive knee
+    // for warm even-order mineral pigment sheen on hot transients.
+    const double kneeNeg = safeCeil * 0.72;
+    const double kneePos = safeCeil * (0.72 - 0.20 * h);
+
+    if (x > kneePos)
+    {
+        const double r = safeCeil - kneePos;
+        return kneePos + r * std::tanh((x - kneePos) / r);
+    }
+    if (x < -kneeNeg)
+    {
+        const double r = safeCeil - kneeNeg;
+        return -kneeNeg - r * std::tanh((-x - kneeNeg) / r);
+    }
+    return x;
 }
 
 void PluginProcessor::fwht16(std::array<double, kNumFdnLines>& v) noexcept
@@ -301,41 +316,41 @@ const PluginProcessor::CardProfile& PluginProcessor::getCardProfile(int index) n
 {
     static const std::array<CardProfile, kNumCards> kCards = {{
         // 0: Jan · Matsu (Pine) — crisp winter eaves, crystalline, tightened FDN
-        { 0.62, -0.22, 0.68, 0.65, -0.22,  0.05, 0.45, 0.00,
-          { 0.94, 1.02, 0.91, 1.05, 0.96, 1.01, 0.92, 1.04, 0.95, 1.03, 0.90, 1.06, 0.97, 1.02, 0.93, 1.00 } },
+        { 0.72, -0.28, 0.66, 0.52, -0.28,  0.08, 0.40, 0.00,
+          { 0.84, 1.04, 0.80, 1.10, 0.88, 1.02, 0.82, 1.08, 0.86, 1.06, 0.79, 1.12, 0.90, 1.03, 0.83, 1.00 } },
         // 1: Feb · Ume (Plum) — brisk courtyard, delicate bloom
-        { 0.72, -0.15, 0.76, 0.80, -0.14,  0.02, 0.60, 0.12,
-          { 0.97, 0.95, 1.03, 0.99, 1.05, 0.94, 1.01, 0.96, 1.04, 0.92, 1.02, 0.98, 1.06, 0.93, 1.00, 0.97 } },
+        { 0.80, -0.18, 0.76, 0.74, -0.18,  0.02, 0.58, 0.12,
+          { 0.92, 0.87, 1.08, 0.96, 1.14, 0.85, 1.03, 0.90, 1.10, 0.82, 1.05, 0.94, 1.16, 0.84, 1.00, 0.93 } },
         // 2: Mar · Sakura (Cherry) — airy spring hall, gentle shimmer
-        { 0.88, -0.05, 0.92, 1.05, -0.10, -0.05, 0.95, 0.25,
-          { 1.02, 0.96, 1.04, 0.98, 0.93, 1.07, 0.99, 1.03, 0.95, 1.05, 0.97, 1.01, 0.94, 1.06, 1.00, 0.98 } },
+        { 0.92, -0.06, 0.94, 1.08, -0.14, -0.08, 1.00, 0.25,
+          { 1.05, 0.91, 1.11, 0.95, 0.85, 1.18, 0.98, 1.07, 0.89, 1.13, 0.93, 1.02, 0.87, 1.15, 1.00, 0.96 } },
         // 3: Apr · Fuji (Wisteria) — hanging canopy, fluid diffusion
-        { 0.95,  0.10, 1.00, 1.15,  0.02, -0.04, 1.10, 0.35,
-          { 1.05, 0.98, 1.01, 0.94, 1.07, 0.96, 1.04, 0.92, 1.03, 0.99, 1.08, 0.95, 1.02, 0.97, 1.06, 0.93 } },
+        { 0.98,  0.12, 1.04, 1.22,  0.00, -0.06, 1.18, 0.35,
+          { 1.12, 0.94, 1.02, 0.86, 1.18, 0.90, 1.09, 0.82, 1.06, 0.97, 1.20, 0.88, 1.04, 0.93, 1.15, 0.84 } },
         // 4: May · Ayame (Iris) — clear garden pond, poised focus
-        { 0.80, -0.18, 0.85, 0.90, -0.18,  0.10, 0.75, 0.45,
-          { 0.93, 1.04, 0.96, 1.02, 0.91, 1.06, 0.98, 1.03, 0.94, 1.05, 0.97, 1.01, 0.92, 1.07, 0.95, 1.00 } },
+        { 0.86, -0.22, 0.86, 0.86, -0.22,  0.12, 0.72, 0.45,
+          { 0.83, 1.10, 0.90, 1.05, 0.79, 1.15, 0.95, 1.07, 0.86, 1.12, 0.92, 1.02, 0.81, 1.18, 0.88, 1.00 } },
         // 5: Jun · Botan (Peony) — lush interior chamber, warm mid
-        { 0.90,  0.08, 0.96, 1.10,  0.10, -0.08, 0.85, 0.55,
-          { 1.00, 1.06, 0.95, 1.03, 0.98, 0.92, 1.07, 0.99, 1.04, 0.94, 1.02, 0.96, 1.05, 0.91, 1.01, 1.03 } },
+        { 0.94,  0.10, 0.98, 1.14,  0.10, -0.12, 0.88, 0.55,
+          { 1.00, 1.14, 0.88, 1.07, 0.96, 0.82, 1.18, 0.98, 1.10, 0.86, 1.04, 0.91, 1.12, 0.80, 1.02, 1.06 } },
         // 6: Jul · Hagi (Bush Clover) — soft dusk thicket, velvety rolloff
-        { 1.05,  0.18, 1.08, 1.12,  0.16,  0.04, 1.15, 0.62,
-          { 1.04, 0.97, 1.08, 0.94, 1.01, 1.05, 0.93, 1.02, 0.98, 1.06, 0.95, 1.03, 0.99, 1.07, 0.92, 1.04 } },
+        { 1.08,  0.22, 1.10, 1.18,  0.18,  0.00, 1.22, 0.62,
+          { 1.10, 0.92, 1.20, 0.86, 1.02, 1.13, 0.84, 1.05, 0.95, 1.16, 0.88, 1.08, 0.98, 1.19, 0.82, 1.11 } },
         // 7: Aug · Susuki (Pampas Grass) — vast moonlit field, expansive tail
-        { 1.32,  0.12, 1.35, 1.25,  0.06, -0.10, 1.35, 0.75,
-          { 1.08, 0.96, 1.11, 0.99, 1.05, 0.94, 1.09, 1.02, 1.12, 0.95, 1.06, 1.00, 1.10, 0.93, 1.07, 1.01 } },
+        { 1.38,  0.14, 1.36, 1.30,  0.04, -0.14, 1.42, 0.75,
+          { 1.16, 0.90, 1.22, 0.97, 1.10, 0.86, 1.19, 1.04, 1.24, 0.88, 1.13, 1.00, 1.21, 0.84, 1.15, 1.02 } },
         // 8: Sep · Kiku (Chrysanthemum) — golden temple sanctuary, balanced
-        { 1.00,  0.00, 1.04, 1.00, -0.05,  0.00, 0.80, 0.82,
-          { 1.00, 1.01, 0.99, 1.02, 0.98, 1.03, 0.97, 1.01, 0.99, 1.02, 0.98, 1.00, 1.01, 0.99, 1.02, 0.97 } },
-        // 9: Oct · Momiji (Maple) — tight autumn courtyard, dry ER
-        { 0.66, -0.26, 0.84, 0.72,  0.04,  0.12, 0.70, 0.88,
-          { 0.90, 0.98, 1.05, 0.92, 1.03, 0.95, 1.07, 0.91, 1.02, 0.96, 1.04, 0.93, 1.06, 0.94, 1.01, 0.97 } },
+        { 1.02,  0.00, 1.05, 1.02, -0.06, -0.02, 0.80, 0.82,
+          { 1.00, 1.03, 0.97, 1.05, 0.95, 1.06, 0.94, 1.02, 0.98, 1.04, 0.96, 1.00, 1.02, 0.98, 1.04, 0.95 } },
+        // 9: Oct · Momiji (Maple) — tight autumn courtyard, crisp dry stone ER
+        { 0.94, -0.32, 0.86, 0.62, -0.02,  0.04, 0.66, 0.88,
+          { 0.80, 0.95, 1.12, 0.83, 1.08, 0.90, 1.16, 0.81, 1.04, 0.92, 1.10, 0.85, 1.14, 0.87, 1.02, 0.94 } },
         // 10: Nov · Yanagi (Willow in Rain) — wide wash, weeping drift, heavy darkening
-        { 1.20,  0.32, 1.22, 1.32,  0.32,  0.06, 1.75, 0.95,
-          { 1.06, 0.91, 1.13, 0.95, 1.09, 0.89, 1.12, 0.94, 1.07, 0.92, 1.14, 0.96, 1.08, 0.90, 1.11, 0.97 } },
+        { 1.26,  0.34, 1.26, 1.38,  0.34,  0.04, 1.80, 0.95,
+          { 1.14, 0.82, 1.25, 0.88, 1.19, 0.79, 1.23, 0.86, 1.16, 0.84, 1.26, 0.90, 1.18, 0.80, 1.21, 0.93 } },
         // 11: Dec · Kiri (Paulownia) — pale winter chamber, hushed indigo
-        { 1.12,  0.22, 1.15, 0.95,  0.24,  0.10, 1.05, 1.00,
-          { 0.95, 1.09, 0.92, 1.06, 0.99, 1.11, 0.93, 1.04, 0.97, 1.08, 0.91, 1.05, 0.96, 1.10, 0.94, 1.03 } }
+        { 1.10,  0.24, 1.16, 0.98,  0.18,  0.04, 1.08, 1.00,
+          { 0.88, 1.18, 0.83, 1.13, 0.96, 1.22, 0.85, 1.09, 0.92, 1.16, 0.80, 1.11, 0.90, 1.20, 0.86, 1.06 } }
     }};
 
     const int safeIdx = juce::jlimit(0, kNumCards - 1, index);

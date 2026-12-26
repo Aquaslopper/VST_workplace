@@ -471,11 +471,11 @@ public:
             {
                 const int idx = row * 4 + col;
                 const float ratio = static_cast<float>(topo.lineRatios[static_cast<size_t>(idx)]);
-                const float ratioDelta = (ratio - 1.0f); // approx [-0.11, +0.14]
+                const float ratioDelta = juce::jlimit(-0.22f, 0.26f, ratio - 1.0f);
 
-                const float r = juce::jlimit(baseHexR * 0.62f, baseHexR * 1.08f,
-                                             baseHexR * (0.76f + 0.20f * static_cast<float>(topo.delayScale) * ratio - 0.08f)
-                                             + ratioDelta * 18.0f);
+                const float r = juce::jlimit(baseHexR * 0.56f, baseHexR * 1.10f,
+                                             baseHexR * (0.76f + 0.18f * static_cast<float>(topo.delayScale) * ratio - 0.08f)
+                                             + ratioDelta * 12.0f);
                 hexRadii[static_cast<size_t>(idx)] = r;
 
                 float px = originX + static_cast<float>(col) * cellW;
@@ -483,7 +483,7 @@ public:
                 // Push longer delay nodes outward from centre along their radial vector
                 const float dx = px - gridCentre.x;
                 const float dy = py - gridCentre.y;
-                const float radialPull = 1.0f + ratioDelta * 0.55f;
+                const float radialPull = 1.0f + ratioDelta * 0.42f;
                 px = juce::jlimit(frame.getX() + r + 2.0f, frame.getRight() - r - 2.0f, gridCentre.x + dx * radialPull);
                 py = juce::jlimit(frame.getY() + r + 2.0f, frame.getBottom() - r - 2.0f, gridCentre.y + dy * radialPull);
                 centres[static_cast<size_t>(idx)] = { px, py };
@@ -548,7 +548,7 @@ public:
             const float r = hexRadii[static_cast<size_t>(i)];
             const float lvl = juce::jlimit(0.0f, 1.0f, energies[static_cast<size_t>(i)]);
             const float ratio = static_cast<float>(topo.lineRatios[static_cast<size_t>(i)]);
-            const float ratioNorm = juce::jlimit(0.0f, 1.0f, (ratio - 0.89f) / 0.25f);
+            const float ratioNorm = juce::jlimit(0.0f, 1.0f, (ratio - 0.78f) / 0.48f);
 
             juce::Path hex;
             for (int v = 0; v < 6; ++v)
