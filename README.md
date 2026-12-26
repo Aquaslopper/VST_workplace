@@ -17,3 +17,17 @@ Plugins in this workspace share a default hardware-style UI base set (`shared/` 
 
 ## Archive
 Finished, no-longer-developed plugins live in `archive/`. They are kept for reference and are **not** built by CMake or CI — only `plugins/` is discovered. The `PassThrough` template stays in `plugins/`.
+
+## Website
+
+A static landing page presenting every released plugin (screenshot, direct
+`.7z` download, PDF manual where shipped, and a parameter reference for
+plugin) lives in [`website/`](website/). Preview it locally with
+`python3 -m http.server 8000 --bind 0.0.0.0 --directory website`. The page
+**updates itself**: `website/tools/sync_releases.py` (run by
+`.github/workflows/update-website.yml` on every published release) regenerates
+the catalogue from the live releases page, so a new release appears on the
+site — download, manual and screenshot included — without a code change.
+Deep parameter tables are curated per plug-in in `website/catalogue.json`.
+See [`website/README.md`](website/README.md) for the Pages setup and how the
+sync works.

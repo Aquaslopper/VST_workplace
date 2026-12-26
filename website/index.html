@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AquaSlopper — VST3 plug-ins for Windows</title>
+<meta name="description" content="Released AquaSlopper VST3 plug-ins for Windows and FL Studio, with downloads, PDF manuals where supplied, and a parameter reference for each plug-in.">
+<meta property="og:title" content="AquaSlopper — VST3 plug-ins for Windows">
+<meta property="og:description" content="Released VST3 instruments and effects for Windows, with downloads and parameter references.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://raw.githubusercontent.com/Aquaslopper/VST_workplace/main/website/assets/img/r6-banner.png">
+<link rel="icon" href="assets/img/logo.png" type="image/png">
+<link rel="stylesheet" href="assets/css/style.css?v=5">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <a class="brand" href="#top" aria-label="AquaSlopper home">
+      <img src="assets/img/logo.png" alt="AquaSlopper logo" width="108" height="70">
+      <span class="brand-name">AquaSlopper</span>
+    </a>
+    <nav class="topnav" aria-label="Main">
+      <a href="#plugins">Plug-ins</a>
+      <a href="#install">Installation</a>
+      <a href="https://github.com/Aquaslopper/VST_workplace/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/Aquaslopper/VST_workplace" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap">
+      <h1>VST3 instruments and effects for Windows.</h1>
+      <p class="sub">Released plug-ins for FL Studio and other VST3 hosts. Each entry below
+        provides the download and, where supplied, a PDF manual and a parameter reference.</p>
+      <div class="hero-ctas">
+        <a class="btn btn-primary" href="#plugins">View plug-ins</a>
+        <a class="btn btn-ghost" href="https://github.com/Aquaslopper/VST_workplace/releases" target="_blank" rel="noopener">All releases on GitHub</a>
+      </div>
+      <p class="latest-line" id="latest-line"></p>
+    </div>
+  </section>
+
+  <section class="section" id="plugins">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Plug-ins</h2>
+        <span class="catalogue-count" id="catalogue-count"></span>
+      </div>
+      <p class="lede">Released plug-ins, newest first. Select <b>Parameter reference</b> on an entry
+        for the controls, ranges and defaults.</p>
+
+      <div class="toolbar" role="search">
+        <label class="search-box">
+          <span aria-hidden="true">⌕</span>
+          <input id="search-input" type="search" placeholder="Search plug-ins and parameters" aria-label="Search plug-ins and parameters">
+        </label>
+        <div class="chips" id="filter-chips" role="group" aria-label="Filter by type">
+          <button type="button" class="chip-btn active" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="chip-btn" data-filter="Synth" aria-pressed="false">Instruments</button>
+          <button type="button" class="chip-btn" data-filter="Effect" aria-pressed="false">Effects</button>
+        </div>
+      </div>
+      <p class="result-count" id="result-count" aria-live="polite"></p>
+
+      <noscript>
+        <div class="noscript-box">
+          JavaScript is required to display the catalogue. Downloads are available from the
+          <a href="https://github.com/Aquaslopper/VST_workplace/releases">GitHub releases page</a>.
+        </div>
+      </noscript>
+
+      <div class="plugin-list" id="plugin-list"></div>
+      <div class="empty-state" id="empty-state" hidden>
+        No plug-ins match your search.
+        <button type="button" class="link-btn" id="reset-search">Clear search and filters</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="install">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Installation</h2>
+      </div>
+      <p class="lede">For Windows, VST3 format. The same folder is used by FL Studio and other VST3 hosts.</p>
+
+      <div class="steps">
+        <div class="step">
+          <div class="num">1</div>
+          <h3>Download and extract</h3>
+          <p>Download the <code>.7z</code> archive for the plug-in and extract it with
+            <a href="https://www.7-zip.org" target="_blank" rel="noopener">7-Zip</a>.
+            A PDF manual is provided where one is listed.</p>
+        </div>
+        <div class="step">
+          <div class="num">2</div>
+          <h3>Copy the plug-in</h3>
+          <p>Copy the extracted <code>.vst3</code> folder to the VST3 system folder:</p>
+          <p class="step-path"><code class="path-code" id="vst3-path">C:\Program Files\Common Files\VST3</code></p>
+          <button type="button" class="link-btn" id="copy-path">Copy path</button>
+          <span id="copy-feedback" class="copy-feedback" aria-live="polite"></span>
+        </div>
+        <div class="step">
+          <div class="num">3</div>
+          <h3>Refresh in FL Studio</h3>
+          <p>Open <b>Options ▸ Manage plugins</b> and select <b>Find installed plugins</b>, or restart
+            FL Studio. Instruments appear under <code>Generators</code>; effects under <code>Effects</code>.</p>
+        </div>
+      </div>
+      <p class="install-note">Instruments require a MIDI channel; effects are inserted on mixer tracks.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="wrap footer-inner">
+    <p class="footer-copy">© <span id="year">2026</span> AquaSlopper</p>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="#plugins">Plug-ins</a>
+      <a href="#install">Installation</a>
+      <a href="https://github.com/Aquaslopper/VST_workplace/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/Aquaslopper/VST_workplace" target="_blank" rel="noopener">Source code</a>
+    </nav>
+  </div>
+</footer>
+
+<script src="assets/js/plugins-data.js?v=5"></script>
+<script src="assets/js/app.js?v=5"></script>
+</body>
+</html>

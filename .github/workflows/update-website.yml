@@ -1,0 +1,63 @@
+name: Sync website catalogue from releases
+
+# Keeps website/assets/js/plugins-data.js permanently in step with the
+# GitHub releases page. Publishing a release (with a .vst3.7z asset, an
+# optional manual PDF and a screenshot in the body) automatically:
+#   1. regenerates the catalogue (website/tools/sync_releases.py),
+#   2. commits the result to main (only if something changed),
+#   3. dispatches the Pages deploy (GITHUB_TOKEN commits cannot trigger
+#      workflows by themselves, hence the explicit dispatch).
+# A new plug-in with no deep-content entry yet gets a complete stub card
+# (download/manual/screenshot/facts from the release); enrich it afterwards
+# in website/catalogue.json and re-run this workflow manually
+# (Actions -> "Sync website catalogue from releases" -> Run workflow),
+# or just push a catalogue.json change — that also triggers a sync.
+on:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths:
+      - "website/catalogue.json"
+      - "website/tools/sync_releases.py"
+      - ".github/workflows/update-website.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # commit the regenerated catalogue to main
+  actions: write    # dispatch the Pages deploy after the commit
+
+concurrency:
+  group: website-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      # On `release` events the default checkout ref is the tag, not main —
+      # always work on main so the regenerated catalogue lands there.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: sync
+        name: Regenerate catalogue from live releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 website/tools/sync_releases.py
+      - name: Commit catalogue update
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add website/assets/js/plugins-data.js website/assets/img/art
+          git commit -m "chore(website): auto-sync catalogue from GitHub releases"
+          git push origin HEAD:main
+      - name: Deploy website (Pages)
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run pages.yml --ref main
