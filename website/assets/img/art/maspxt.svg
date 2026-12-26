@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" role="img" aria-label="MASP XT panel artwork">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#26241f"/><stop offset="0.5" stop-color="#1b1a16"/><stop offset="1" stop-color="#141311"/></linearGradient></defs>
+<rect width="1200" height="800" fill="url(#bg)"/>
+<rect y="0" width="1200" height="10" fill="#E44C35"/>
+<rect x="0" y="150" width="1200" height="2" fill="#3a382f"/><rect x="0" y="153" width="1200" height="2" fill="#0c0b09"/>
+
+<text x="70" y="112" font-family="Satoshi, Arial, sans-serif" font-size="74" font-weight="700" fill="#EDE6D6" letter-spacing="2">MASP XT</text>
+<text x="72" y="248" font-family="Satoshi, Arial, sans-serif" font-size="34" font-weight="500" fill="#A79F8D" letter-spacing="6">WASP-STYLE SYNTH</text>
+<rect x="70" y="272" width="180" height="8" fill="#E44C35"/>
+<polyline points="90,560 150,390 210,390 210,560 270,390 330,390 330,560 390,390 450,390 450,560 510,390 570,390 570,560 630,390 690,390 690,560 750,390 810,390 810,560 870,390 930,390 930,560 990,390 1050,390 1050,560 1110,390 1170,390 " fill="none" stroke="#E44C35" stroke-width="8" stroke-linejoin="round"/>
+<circle cx="36" cy="36" r="13" fill="#2b2a26" stroke="#4a4840" stroke-width="2"/><line x1="28" y1="36" x2="44" y2="36" stroke="#6b675c" stroke-width="3"/><circle cx="1164" cy="36" r="13" fill="#2b2a26" stroke="#4a4840" stroke-width="2"/><line x1="1156" y1="36" x2="1172" y2="36" stroke="#6b675c" stroke-width="3"/><circle cx="36" cy="764" r="13" fill="#2b2a26" stroke="#4a4840" stroke-width="2"/><line x1="28" y1="764" x2="44" y2="764" stroke="#6b675c" stroke-width="3"/><circle cx="1164" cy="764" r="13" fill="#2b2a26" stroke="#4a4840" stroke-width="2"/><line x1="1156" y1="764" x2="1172" y2="764" stroke="#6b675c" stroke-width="3"/>
+<text x="1130" y="748" text-anchor="end" font-family="Satoshi, Arial, sans-serif" font-size="26" font-weight="700" fill="#6f6a5c" letter-spacing="3">AQUASLOPPER</text>
+</svg>
