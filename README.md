@@ -21,7 +21,7 @@ Finished, no-longer-developed plugins live in `archive/`. They are kept for refe
 ## Website
 
 A static landing page presenting every released plugin (screenshot, direct
-`.7z` download, PDF manual where shipped, and a full parameter guide per
+`.7z` download, PDF manual where shipped, and a parameter reference for
 plugin) lives in [`website/`](website/). Preview it locally with
 `python3 -m http.server 8000 --bind 0.0.0.0 --directory website`. The page
 **updates itself**: `website/tools/sync_releases.py` (run by

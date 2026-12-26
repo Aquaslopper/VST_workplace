@@ -3,14 +3,14 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AquaSlopper — VST3 Plugins for FL Studio</title>
-<meta name="description" content="Every released AquaSlopper VST3 plugin for Windows and FL Studio: editor screenshots, direct downloads, PDF manuals where shipped, and the full parameter guide for each plugin. Ridge 6 Synth, Keks, J8X, PSXVerb, MaspXT, XenoKoi, StepGate, StringEnsemble, New York Synth, 4delayer and DeepVerb.">
-<meta property="og:title" content="AquaSlopper — VST3 Plugins for FL Studio">
-<meta property="og:description" content="11 released Windows VST3 plugins with direct downloads, PDF manuals and full in-depth parameter guides.">
+<title>AquaSlopper — VST3 plug-ins for Windows</title>
+<meta name="description" content="Released AquaSlopper VST3 plug-ins for Windows and FL Studio, with downloads, PDF manuals where supplied, and a parameter reference for each plug-in.">
+<meta property="og:title" content="AquaSlopper — VST3 plug-ins for Windows">
+<meta property="og:description" content="Released VST3 instruments and effects for Windows, with downloads and parameter references.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://raw.githubusercontent.com/Aquaslopper/VST_workplace/main/website/assets/img/r6-banner.png">
 <link rel="icon" href="assets/img/logo.png" type="image/png">
-<link rel="stylesheet" href="assets/css/style.css?v=4">
+<link rel="stylesheet" href="assets/css/style.css?v=5">
 </head>
 <body>
 
@@ -18,167 +18,116 @@
   <div class="wrap topbar-inner">
     <a class="brand" href="#top" aria-label="AquaSlopper home">
       <img src="assets/img/logo.png" alt="AquaSlopper logo" width="108" height="70">
-      <span class="brand-name">AQUASLOPPER<small>VST3 PLUGINS</small></span>
+      <span class="brand-name">AquaSlopper</span>
     </a>
     <nav class="topnav" aria-label="Main">
-      <a href="#plugins">Plugins</a>
-      <a href="#install">Install</a>
+      <a href="#plugins">Plug-ins</a>
+      <a href="#install">Installation</a>
       <a href="https://github.com/Aquaslopper/VST_workplace/releases" target="_blank" rel="noopener">Releases</a>
-      <a href="https://github.com/Aquaslopper/VST_workplace" target="_blank" rel="noopener" class="cta">GitHub ↗</a>
+      <a href="https://github.com/Aquaslopper/VST_workplace" target="_blank" rel="noopener">GitHub</a>
     </nav>
   </div>
 </header>
 
 <main id="top">
-  <!-- ======================= HERO ======================= -->
   <section class="hero">
-    <div class="wrap hero-grid">
-      <div>
-        <span class="eyebrow">WINDOWS · VST3 · FL STUDIO</span>
-        <h1>Hardware-grade plugins.<br><span class="hl">No fluff, raw downloads.</span></h1>
-        <p class="sub">Every released AquaSlopper plugin on one page — editor screenshot, the direct
-          <code style="background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:1px 7px;color:#f0cf9f">.vst3.7z</code>
-          download, the PDF manual where one ships, and a full parameter-by-parameter guide for each instrument and effect.</p>
-        <div class="hero-ctas">
-          <a class="btn btn-primary" href="#plugins">Browse all plugins ↓</a>
-          <a class="btn btn-ghost" href="https://github.com/Aquaslopper/VST_workplace/releases" target="_blank" rel="noopener">All releases on GitHub ↗</a>
-        </div>
-        <div class="stats" id="hero-stats" aria-label="Catalogue statistics">
-          <div class="stat"><b>11</b><span>Released plugins</span></div>
-          <div class="stat"><b>9</b><span>GitHub releases</span></div>
-          <div class="stat"><b>3</b><span>PDF manuals</span></div>
-          <div class="stat"><b>383</b><span>Documented parameters</span></div>
-        </div>
+    <div class="wrap">
+      <h1>VST3 instruments and effects for Windows.</h1>
+      <p class="sub">Released plug-ins for FL Studio and other VST3 hosts. Each entry below
+        provides the download and, where supplied, a PDF manual and a parameter reference.</p>
+      <div class="hero-ctas">
+        <a class="btn btn-primary" href="#plugins">View plug-ins</a>
+        <a class="btn btn-ghost" href="https://github.com/Aquaslopper/VST_workplace/releases" target="_blank" rel="noopener">All releases on GitHub</a>
       </div>
-
-      <div class="featured-panel screws" id="featured-panel">
-        <!-- Filled by app.js from the latest release entry (Ridge 6 Synth, v11).
-             Static fallback underneath keeps the links alive without JavaScript. -->
-        <div class="panel-frame">
-          <img class="shot" src="https://github.com/user-attachments/assets/0b89c3f4-3377-485b-9e4b-d8aa3e29f0f3"
-               alt="Ridge 6 Synth editor screenshot" width="1453" height="953"
-               onerror="this.onerror=null;this.src='assets/img/art/r6-synth.svg';">
-          <div class="featured-meta">
-            <span class="badge-latest">Latest · v11</span>
-            <span class="fname">Ridge 6 Synth</span>
-            <span class="fsub">6-oscillator ladder synthesizer — per-oscillator ladder filters, golden-angle unison, mod matrix.</span>
-            <a class="btn btn-primary" href="https://github.com/Aquaslopper/VST_workplace/releases/download/v11/R6-Synth.vst3.7z">↓ Download .7z <small>4.0 MB</small></a>
-            <a class="btn btn-manual" href="https://github.com/Aquaslopper/VST_workplace/releases/download/v11/Ridge_6_Synth_Manual.pdf">▤ Manual (PDF) <small>24.2 MB</small></a>
-          </div>
-          <p class="caption">Editor screenshot — release v11 · <a href="#r6-synth">Full parameter guide ↓</a></p>
-        </div>
-      </div>
+      <p class="latest-line" id="latest-line"></p>
     </div>
   </section>
 
-  <!-- ======================= PLUGIN CATALOGUE ======================= -->
   <section class="section" id="plugins">
     <div class="wrap">
       <div class="section-head">
-        <h2>Released plugins</h2>
-        <span class="kind-badge" id="catalogue-count">11 plugins · v1–v11</span>
-        <p class="lede">Newest release first, exactly as published on GitHub. Each unit shows the editor, a direct
-          download (and the manual PDF where the release ships one) — hit <b style="color:var(--ivory)">Full parameter guide</b>
-          for the deep table: every control, its range/default and what it actually does in the DSP.</p>
+        <h2>Plug-ins</h2>
+        <span class="catalogue-count" id="catalogue-count"></span>
       </div>
-      <div class="rule"></div>
+      <p class="lede">Released plug-ins, newest first. Select <b>Parameter reference</b> on an entry
+        for the controls, ranges and defaults.</p>
 
       <div class="toolbar" role="search">
         <label class="search-box">
           <span aria-hidden="true">⌕</span>
-          <input id="search-input" type="search" placeholder="Search plugins and parameters… (e.g. “ladder”, “sidechain”, “FDN”)" aria-label="Search plugins and parameters">
+          <input id="search-input" type="search" placeholder="Search plug-ins and parameters" aria-label="Search plug-ins and parameters">
         </label>
         <div class="chips" id="filter-chips" role="group" aria-label="Filter by type">
-          <button type="button" class="chip-btn active" data-filter="all">All</button>
-          <button type="button" class="chip-btn" data-filter="Synth">Synths</button>
-          <button type="button" class="chip-btn" data-filter="Effect">Effects</button>
-          <button type="button" class="chip-btn" data-filter="manual">With manual</button>
+          <button type="button" class="chip-btn active" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="chip-btn" data-filter="Synth" aria-pressed="false">Instruments</button>
+          <button type="button" class="chip-btn" data-filter="Effect" aria-pressed="false">Effects</button>
         </div>
-        <label class="sort-box">
-          <select id="sort-select" aria-label="Sort plugins">
-            <option value="newest">Newest release first</option>
-            <option value="oldest">Oldest release first</option>
-            <option value="az">Name A–Z</option>
-            <option value="downloads">Most downloaded</option>
-          </select>
-        </label>
-        <button type="button" class="link-btn" id="expand-all">Expand all ▾</button>
-        <button type="button" class="link-btn" id="collapse-all">Collapse all ▴</button>
       </div>
       <p class="result-count" id="result-count" aria-live="polite"></p>
 
       <noscript>
         <div class="noscript-box">
-          <b style="color:var(--ivory)">JavaScript is disabled.</b>
-          The catalogue below is rendered by JavaScript. Without it, grab everything straight from the
-          <a href="https://github.com/Aquaslopper/VST_workplace/releases">GitHub releases page</a> — every plugin, manual and parameter write-up lives there too.
+          JavaScript is required to display the catalogue. Downloads are available from the
+          <a href="https://github.com/Aquaslopper/VST_workplace/releases">GitHub releases page</a>.
         </div>
       </noscript>
 
       <div class="plugin-list" id="plugin-list"></div>
       <div class="empty-state" id="empty-state" hidden>
-        <b>No plugins match that search.</b><br>
-        Try a different term — or <button type="button" class="link-btn" id="reset-search">clear search &amp; filters</button>.
+        No plug-ins match your search.
+        <button type="button" class="link-btn" id="reset-search">Clear search and filters</button>
       </div>
     </div>
   </section>
 
-  <!-- ======================= INSTALL ======================= -->
   <section class="section" id="install">
     <div class="wrap">
       <div class="section-head">
-        <h2>Install in FL Studio</h2>
-        <p class="lede">Windows only, VST3 format — the same target the plugins are built and validated for (JUCE, pluginval strictness 10, FL Studio). Three steps, under a minute:</p>
+        <h2>Installation</h2>
       </div>
-      <div class="rule"></div>
+      <p class="lede">For Windows, VST3 format. The same folder is used by FL Studio and other VST3 hosts.</p>
+
       <div class="steps">
         <div class="step">
           <div class="num">1</div>
-          <h3>Download &amp; extract</h3>
-          <p>Hit <b>Download .7z</b> on any plugin above (plus the <b>Manual (PDF)</b> where shown) and extract the archive with
-            <a href="https://www.7-zip.org" target="_blank" rel="noopener">7-Zip</a> — every release is a <code>.7z</code> containing the <code>.vst3</code> bundle.</p>
+          <h3>Download and extract</h3>
+          <p>Download the <code>.7z</code> archive for the plug-in and extract it with
+            <a href="https://www.7-zip.org" target="_blank" rel="noopener">7-Zip</a>.
+            A PDF manual is provided where one is listed.</p>
         </div>
         <div class="step">
           <div class="num">2</div>
-          <h3>Copy the .vst3 bundle</h3>
-          <p>Drop the extracted <code>.vst3</code> folder into FL Studio's VST3 system folder:</p>
-          <p style="margin-top:10px"><code>C:\Program Files\Common Files\VST3</code></p>
+          <h3>Copy the plug-in</h3>
+          <p>Copy the extracted <code>.vst3</code> folder to the VST3 system folder:</p>
+          <p class="step-path"><code class="path-code" id="vst3-path">C:\Program Files\Common Files\VST3</code></p>
+          <button type="button" class="link-btn" id="copy-path">Copy path</button>
+          <span id="copy-feedback" class="copy-feedback" aria-live="polite"></span>
         </div>
         <div class="step">
           <div class="num">3</div>
-          <h3>Rescan in FL Studio</h3>
-          <p>Open <b>Options ▸ Manage plugins</b>, hit <b>Find installed plugins</b> (or restart FL Studio). The plugin appears under
-            <code>Installed ▸ Effects</code> (effects/delays/reverbs) or <code>Installed ▸ Generators</code> (synths) — drag it onto a mixer track or channel rack.</p>
+          <h3>Refresh in FL Studio</h3>
+          <p>Open <b>Options ▸ Manage plugins</b> and select <b>Find installed plugins</b>, or restart
+            FL Studio. Instruments appear under <code>Generators</code>; effects under <code>Effects</code>.</p>
         </div>
       </div>
-      <div class="path-row">
-        <b>VST3 system folder:</b>
-        <code class="path-code" id="vst3-path">C:\Program Files\Common Files\VST3</code>
-        <button type="button" class="btn btn-ghost" id="copy-path">⧉ Copy path</button>
-        <span id="copy-feedback" style="color:var(--green);font-size:13.5px" aria-live="polite"></span>
-      </div>
-      <p class="install-notes">Notes: instrument plug-ins need a MIDI channel in FL Studio (Channel rack / piano roll keyboard); effects go on mixer insert tracks — XenoKoi's external sidechain listens on its sidechain input bus, so route/ghost-note it accordingly.
-        Every release's source lives in this repository — released plug-ins are kept under <a href="https://github.com/Aquaslopper/VST_workplace/tree/main/archive" target="_blank" rel="noopener">archive/</a>, next-up plug-ins under <a href="https://github.com/Aquaslopper/VST_workplace/tree/main/plugins" target="_blank" rel="noopener">plugins/</a>, all sharing the <a href="https://github.com/Aquaslopper/VST_workplace/tree/main/shared" target="_blank" rel="noopener">hardware editor</a> in <code>shared/</code>.</p>
+      <p class="install-note">Instruments require a MIDI channel; effects are inserted on mixer tracks.</p>
     </div>
   </section>
 </main>
 
 <footer class="site">
   <div class="wrap footer-inner">
-    <img src="assets/img/logo.png" alt="AquaSlopper logo">
+    <p class="footer-copy">© <span id="year">2026</span> AquaSlopper</p>
     <nav class="footer-links" aria-label="Footer">
-      <a href="#plugins">Plugins</a>
-      <a href="#install">Install</a>
+      <a href="#plugins">Plug-ins</a>
+      <a href="#install">Installation</a>
       <a href="https://github.com/Aquaslopper/VST_workplace/releases" target="_blank" rel="noopener">Releases</a>
-      <a href="https://github.com/Aquaslopper/VST_workplace" target="_blank" rel="noopener">Source on GitHub</a>
+      <a href="https://github.com/Aquaslopper/VST_workplace" target="_blank" rel="noopener">Source code</a>
     </nav>
-    <p class="footer-note">© <span id="year">2026</span> AquaSlopper · Built in C++ with JUCE · Windows VST3 · Lock-free DSP (float + double) with a mandatory ±2.0 (+6 dBFS) output safety guard in every plug-in.
-      Screenshots are the editors as shipped in each GitHub release (the four grouped-release shots — DeepVerb, StepGate, StringEnsemble, 4delayer — are self-hosted copies; panel artwork is only a fallback).
-      This catalogue syncs itself from the GitHub releases page — publish a release and this page updates. Details in <code>website/README.md</code>.</p>
   </div>
 </footer>
 
-<script src="assets/js/plugins-data.js?v=4"></script>
-<script src="assets/js/app.js?v=4"></script>
+<script src="assets/js/plugins-data.js?v=5"></script>
+<script src="assets/js/app.js?v=5"></script>
 </body>
 </html>

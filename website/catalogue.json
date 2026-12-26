@@ -8,10 +8,10 @@
     {
       "id": "r6-synth",
       "name": "Ridge 6 Synth",
-      "tagline": "6-oscillator ladder synthesizer",
+      "tagline": "Six-oscillator polyphonic synthesizer",
       "kind": "Synth",
-      "kindBadge": "Instrument · Synth",
-      "blurb": "A 6-oscillator, 16-voice polyphonic synthesizer: every oscillator gets its own stereo ladder filter and saturation stage, with golden-angle unison, an 8-slot modulation matrix and a fully lock-free, double-precision DSP engine.",
+      "kindBadge": "Instrument",
+      "blurb": "A six-oscillator polyphonic synthesizer with 16 voices. Each oscillator has its own filter and saturation stage. Unison and a modulation matrix are included.",
       "highlights": [
         "6 oscillators × discrete stereo ladder filters — up to 96 stereo ladder filters running at full 16-voice polyphony",
         "Per-oscillator 12 dB/oct, 24 dB/oct or bypass, 5 ms click-free crossfades, pre-filter tanh drive up to +24 dB with gain compensation",
@@ -314,10 +314,10 @@
     {
       "id": "keks",
       "name": "Keks",
-      "tagline": "Vintage two-oscillator synth",
+      "tagline": "Two-oscillator subtractive synthesizer",
       "kind": "Synth",
-      "kindBadge": "Instrument · Synth",
-      "blurb": "A vintage-style subtractive synth in the classic mould: oscillators A and B (B syncs to A and can run un-key-tracked), a resonant low-pass with its own envelope, the old-school POLY-MOD section that feeds the filter envelope and oscillator B into pitch and pulse width, plus a wheel-mod LFO — all wrapped in a vintage-drift master stage.",
+      "kindBadge": "Instrument",
+      "blurb": "A two-oscillator subtractive synthesizer in the style of early polyphonic instruments. It includes oscillator sync, a resonant low-pass filter, separate envelopes and an LFO.",
       "highlights": [
         "Two oscillators: A with saw/pulse + PWM + hard sync; B with saw/triangle/pulse, fine tune, low-freq mode and optional keyboard tracking",
         "POLY-MOD routing: filter-env and osc-B amounts into Freq A, PW A and Filter — the classic vintage modulation trick",
@@ -605,10 +605,10 @@
     {
       "id": "j8x",
       "name": "J8X",
-      "tagline": "Hardware-layout vintage polysynth",
+      "tagline": "Two-VCO polyphonic synthesizer",
       "kind": "Synth",
-      "kindBadge": "Instrument · Synth",
-      "blurb": "A two-VCO vintage polysynth rebuilt around a custom hardware-layout editor: PolyBLEP triangle/saw/pulse/square VCOs with cross-mod, sync and PWM (manual, LFO or ENV-1), a −12/−24 dB VCF, dual ADSRs, a Mod LFO, chorus I/II — and a built-in effect/delay/reverb panel that ships bypassed so factory patches keep their balance.",
+      "kindBadge": "Instrument",
+      "blurb": "A two-VCO polyphonic synthesizer with a hardware-style editor. Cross-modulation, sync and pulse-width modulation, a resonant filter, two envelopes, an arpeggiator and chorus are included.",
       "highlights": [
         "VCO-1 + VCO-2 (incl. noise) with 32'/16'/8'/4' ranges, cross-mod, hard sync, sub-range and fine tune",
         "PWM from Manual, the LFO or ENV-1; VCO modulation switchable to VCO-1, Both or VCO-2",
@@ -1002,10 +1002,10 @@
     {
       "id": "psxverb",
       "name": "PSXVerb",
-      "tagline": "PlayStation 1 SPU reverb, surgically exposed",
+      "tagline": "Reverb modeled on the PlayStation SPU",
       "kind": "Effect",
-      "kindBadge": "Fx · Reverb",
-      "blurb": "A faithful emulation of the original PlayStation 1 SPU hardware reverb — then every register of the SPU reverb area (1F801DC0h–1F801DFFh) is put on a knob. Where classic emulations lock you to Sony's PsyQ presets (pick “Hall”, get Hall), PSXVerb hands you vWALL, vIIR, the comb volumes, APF offsets/feedback and the cross-channel coupling itself: alien rooms and impossible halls that still carry that unmistakable 16-bit character.",
+      "kindBadge": "Effect · Reverb",
+      "blurb": "A reverb modeled on the PlayStation sound processor. The original factory presets are included, and the underlying registers for diffusion, feedback and comb filters are exposed as parameters.",
       "highlights": [
         "True SPU topology: IIR reflections with same-side & cross-channel coupling (mLSAME/mRSAME read from dLSAME/dRSAME), 4-tap comb bank per channel (mLCOMB1-4 / mRCOMB1-4, vCOMB1-4), dual all-pass diffusion (vAPF1/vAPF2)",
         "10 factory presets from the original register sets: Room, Studio Small/Medium/Large, Hall, Half Echo, Space Echo, Chaos Echo, Delay, Default",
@@ -1293,10 +1293,10 @@
     {
       "id": "maspxt",
       "name": "MaspXT",
-      "tagline": "WaspXT-clone synth",
+      "tagline": "Subtractive synthesizer",
       "kind": "Synth",
-      "kindBadge": "Instrument · Synth",
-      "blurb": "A clone of the Wasp XT's gloriously nasty architecture: two main oscillators plus a third FM/AM source, ring modulation, a six-mode filter (LP, BP, HP, fat LP, LP+notch, double notch), two LFOs with sync/reset, independent amp and filter envelopes, a mod envelope, velocity routing and an output drive stage — the “wasps in a jar” synth, rebuilt in JUCE.",
+      "kindBadge": "Instrument",
+      "blurb": "A subtractive synthesizer based on the Wasp XT. Two main oscillators and an additional FM/AM source, ring modulation, a six-mode filter and two LFOs are included.",
       "highlights": [
         "OSC 1 + OSC 2 (saw/square/sine/noise, ±36 st coarse, ±100 ct fine) with mixer fader and ring-mod toggle",
         "OSC 3 (saw/square) as an FM/AM sub-source with its own amount, plus pulse width and FM depth",
@@ -1599,10 +1599,10 @@
     {
       "id": "xenokoi",
       "name": "XenoKoi Effect",
-      "tagline": "Bass / space / chorus colour engine with sidechain",
+      "tagline": "Stereo multi-effect with sidechain input",
       "kind": "Effect",
-      "kindBadge": "Fx · Multi-effect",
-      "blurb": "A stereo multi-effect built around five hardware-panel sections — Bass, Space, Chorus, Sidechain and Master/Signal. A multiband-style bass processor (shelf + threshold/ratio with mono-bass control) feeds a modulated stereo room (size/decay/diffusion offsets, early reflections, pre-delay, stereo tap offset) and a fully tweakable stereo chorus with per-side delays and phases — all duckable through an external sidechain, with Synergy/Dysergie macro blends and a final limiter.",
+      "kindBadge": "Effect · Multi-effect",
+      "blurb": "A stereo multi-effect with three sections: a bass processor, a modulated room reverb and a stereo chorus. The wet signal can be ducked by an external sidechain input.",
       "highlights": [
         "Bass section: boost, shelf frequency/gain trim, threshold + ratio dynamics, attack/release and mono-bass width control",
         "Space section: room size/decay/damping/diffusion offsets around tuned defaults, pre-delay, early reflections, room HP/LP and stereo tap offset (±24 samples)",
@@ -1861,10 +1861,10 @@
     {
       "id": "stepgate",
       "name": "StepGate",
-      "tagline": "16-step rhythmic gate with per-step tone",
+      "tagline": "Tempo-synced 16-step gate",
       "kind": "Effect",
-      "kindBadge": "Fx · Gate",
-      "blurb": "A tempo-synced 16-step rhythmic gate: each step is a latch switch plus its own vertical low-pass fader, so the pattern gates rhythm and tone at once. Zero-crossing switching keeps steps click-free, attack/release/intensity shape the gate, Normal/Invert flips the pattern, and a post-gate feedback delay (18 tempo divisions) throws echoes behind the chopped signal.",
+      "kindBadge": "Effect · Gate",
+      "blurb": "A tempo-synced 16-step gate. Each step switches the signal and has its own low-pass fader, so patterns control both level and tone. A feedback delay follows the gate.",
       "highlights": [
         "16 steps, each with on/off latch and an independent low-pass fader (30 Hz–20 kHz, “Open” at maximum)",
         "Tempo divisions 1/2 → 1/64 for the gate rate; zero-crossing latching (max 25 ms wait) so switching never clicks",
@@ -1952,10 +1952,10 @@
     {
       "id": "stringensemble",
       "name": "StringEnsemble",
-      "tagline": "Original string machine — strings, organ & brass",
+      "tagline": "String machine synthesizer",
       "kind": "Synth",
-      "kindBadge": "Instrument · Synth",
-      "blurb": "An original string machine in the classic ensemble tradition: a strings section with 16′/8′/4′ stops and slow swell, a pipe-organ section with its own stops and delayed vibrato, and a brass section with a full ADSR and resonant filter — all run through three modulated stereo ensemble taps with adjustable width, mix and polyphony from 1 to 32 voices. The first plugin to use the shared editor's opt-in vertical faders.",
+      "kindBadge": "Instrument",
+      "blurb": "A string machine synthesizer with strings, organ and brass sections, played through three stereo ensemble stages. Polyphony is adjustable from 1 to 32 voices.",
       "highlights": [
         "Three instrument sections — Strings, Organ, Brass — each with 16′/8′/4′ (organ also 2′) register stops mixed like drawbars",
         "Strings swell (attack/release), organ vibrato (rate/depth/delay), brass ADSR + resonant low-pass with envelope drive",
@@ -2158,10 +2158,10 @@
     {
       "id": "newyorksynth",
       "name": "New York Synth",
-      "tagline": "Destruction synth — circuit-modeled distortion per oscillator",
+      "tagline": "Three-oscillator synthesizer with per-oscillator distortion",
       "kind": "Synth",
-      "kindBadge": "Instrument · Synth",
-      "blurb": "A three-oscillator destruction synth built around an Ohmicide-style distortion strip per oscillator: each osc runs its own circuit model — Tube, Tape, Mech, Amp, Fold, FM or Bit — with drive, saturation and bias, because in this synth distortion is the oscillator's personality, not an insert effect. A resonant filter with its own dual drive stages, NY-parallel bus compression flavour and a Haas spread finish the chain. Ships with a PDF manual.",
+      "kindBadge": "Instrument",
+      "blurb": "A three-oscillator synthesizer in which each oscillator has its own distortion circuit — tube, tape, amp, fold, FM or bit-crushing — ahead of a shared resonant filter.",
       "highlights": [
         "3 oscillators (Sine/Tri/Saw/Pulse/Super — a 3-saw detuned stack) each with its own distortion circuit",
         "7 circuit models per oscillator: Tube · Tape · Mech · Amp · Fold · FM · Bit, with Drive, Saturation and Bias (Drive = circuit intensity, Saturation = wet amount — neither is a plain gain)",
@@ -2371,10 +2371,10 @@
     {
       "id": "4delayer",
       "name": "4delayer",
-      "tagline": "Four independent tempo-synced delay taps",
+      "tagline": "Four independent delay taps",
       "kind": "Effect",
-      "kindBadge": "Fx · Delay",
-      "blurb": "Four fully independent delay taps in one plugin — each tap has its own volume, tempo division, low-pass, high-pass and feedback, all smoothed and click-free, with a 10-second buffer ceiling. Build multi-tap polyrhythmic echoes without printing four delay plugins on the track.",
+      "kindBadge": "Effect · Delay",
+      "blurb": "A delay effect with four independent taps. Each tap has its own tempo division, level, low-pass and high-pass filters and feedback, with a maximum delay time of ten seconds per tap.",
       "highlights": [
         "4 independent taps: Volume, Tact (tempo division), Lowpass, Highpass and Feedback per tap",
         "12 tact divisions per tap from 1/16 to 1/1 (incl. dotted & triplet), host-BPM synced with a 120 BPM fallback (24–999 BPM clamp)",
@@ -2436,10 +2436,10 @@
     {
       "id": "deepverb",
       "name": "DeepVerb",
-      "tagline": "Gold-plate algorithmic reverb (FDN)",
+      "tagline": "Algorithmic plate reverb",
       "kind": "Effect",
-      "kindBadge": "Fx · Reverb",
-      "blurb": "An algorithmic gold-plate reverb built as an 8-line feedback delay network with mutually prime line lengths (29.7–72.4 ms at 44.1 kHz), nested prime-spaced input and tank diffusers, EMT 240-style staggered dispersion all-passes, stereo prime-spaced early reflections with slow plate modulation, and a sidechain-ducked wet path — deep, dense and controllable from pre-delay to low-mono.",
+      "kindBadge": "Effect · Reverb",
+      "blurb": "An algorithmic plate reverb based on an eight-line feedback delay network. Early reflections and sidechain ducking of the wet signal are included.",
       "highlights": [
         "8-channel FDN tank with mutually prime delay lengths (1310–3191 samples @ 44.1 kHz), input + tank Schroeder diffuser stacks (prime lengths 149–613)",
         "Stereo early reflections: 8 prime-spaced taps per side with staggered L/R pickups and alternating gains",

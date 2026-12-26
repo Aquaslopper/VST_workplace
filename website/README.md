@@ -24,7 +24,7 @@ python3 -m http.server 8000 --bind 0.0.0.0 --directory website
 ## How updating works (automatic)
 
 The catalogue on the page — tag, date, download/manual URLs, file sizes,
-download counts, hero “latest” panel, catalogue statistics — is **generated
+download counts and the “latest release” line in the page intro — is **generated
 from the live GitHub releases** by `website/tools/sync_releases.py`. The
 workflow `.github/workflows/update-website.yml` runs it:
 
@@ -41,14 +41,14 @@ never hand-edited** — publish the GitHub release and the website follows.
 | Automatic (from the release) | Curated (`website/catalogue.json`) |
 |---|---|
 | Plugin appears/disappears, release tag & date, newest-first order | Name, tagline, blurb |
-| `.7z` download button (URL, size, live download count) | Highlights & spec chips |
+| `.7z` download button (URL, size) | Highlights & spec chips (searchable, not displayed) |
 | PDF manual button **iff** the release ships a PDF asset | The deep parameter-guide tables |
 | Screenshot = first image in the release body (or local override) | Screenshot override (`image`/`imageLabel`) |
-| Hero “Latest” panel + catalogue stats | Source link/label |
+| Latest-release line (newest release) | Source link/label |
 
 A **new plug-in with no catalogue entry yet** gets a complete stub card the
 moment its release publishes: download, manual (when shipped), screenshot
-from the release body (first download asset only), facts, plus highlights
+from the release body (first download asset only), plus highlights
 harvested from the release-body bullets. Its parameter guide shows
 “in preparation” until you add the deep entry — then the next sync fills it
 in. Plug-ins under `plugins/` with **no release yet are not listed at all** —
@@ -79,13 +79,13 @@ release, it appears automatically as a normal released card.
 
 | File | Purpose |
 |---|---|
-| `index.html` | Page structure: hero (latest release), catalogue toolbar, install section, footer |
+| `index.html` | Page structure: intro (with latest-release line), catalogue with search, installation section, footer |
 | `website/catalogue.json` | **Hand-curated deep content** (blurb, highlights, parameter tables, asset/manual filename matching) — the only catalogue file you edit by hand |
 | `website/assets/js/plugins-data.js` | **Generated** by the sync script (release facts + curated content). Do not hand-edit facts here |
 | `website/tools/sync_releases.py` | The automation (stdlib only): GitHub API → merge → validate → `plugins-data.js`; also generates fallback panel artwork into `assets/img/art/` when needed |
 | `website/check_catalogue.py` | Independent validator: checks the generated catalogue against the live releases page |
-| `assets/js/app.js` | Renders the catalogue; search (incl. parameter rows), Synth/Effect/manual filters, sorting, expandable guides, `#plugin-id` deep links, screenshot fallbacks |
-| `assets/css/style.css` | Hardware-panel theme (charcoal/ivory/amber `#D9953B`/LED red `#E44C35`, matching `shared/source/HardwareLookAndFeel`) |
+| `assets/js/app.js` | Renders the catalogue; search (incl. parameter rows), Instruments/Effects filter, expandable parameter references, `#plugin-id` deep links, screenshot fallbacks |
+| `assets/css/style.css` | Minimal light theme (white surfaces, neutral ink, thin borders; bundled Satoshi) |
 | `assets/img/logo.png` | Copied from `shared/assets/AquaSlopperLogo.png` |
 | `assets/img/r6-banner.png` | Copied from `design/R6.png` (Ridge 6 artwork; social-preview image) |
 | `assets/img/shots/*.png` | Self-hosted editor screenshots supplied for the grouped v1/v4 releases (DeepVerb, StepGate, StringEnsemble, 4delayer) |

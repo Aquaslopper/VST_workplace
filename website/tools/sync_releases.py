@@ -293,7 +293,7 @@ def build(catalogue, releases, repo):
                     "id": pid, "name": name,
                     "tagline": strip_md((rel.get("name") or name).splitlines()[0])[:80] or name,
                     "kind": kind,
-                    "kindBadge": "Instrument · Synth" if kind == "Synth" else "Fx",
+                    "kindBadge": "Instrument" if kind == "Synth" else "Effect",
                     "blurb": blurb[:340],
                     "highlights": body_highlights(rel.get("body") or []),
                     "chips": [tag] + (["PDF manual"] if manual_asset else []),
