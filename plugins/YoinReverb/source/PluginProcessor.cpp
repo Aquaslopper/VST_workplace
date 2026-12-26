@@ -348,6 +348,55 @@ const juce::String& PluginProcessor::getCardDisplayName(int index)
     return kNames[juce::jlimit(0, kNumCards - 1, index)];
 }
 
+const juce::String& PluginProcessor::getCardDescription(int index)
+{
+    static const juce::StringArray kDescriptions = {
+        "Crisp winter eaves & crane wings - tightened delay lattice, crystalline early reflections, open bright air.",
+        "First plum blossoms in a brisk courtyard - light diffusion with a delicate, poised spring bloom.",
+        "Drifting petals across a timber hall - airy early reflections, gentle shimmer, soft-edged mist.",
+        "Hanging wisteria canopy - fluid braided diffusion swaying softly around warm harmonic mids.",
+        "Clear iris pond between stone steps - focused, taut reflections with a poised, sunlit upper edge.",
+        "Velvet peony chamber in full bloom - plush diffusion, warm mid-body resonance, deep lacquer stillness.",
+        "Bush clover in evening breeze - soft dusk contours, gentle wandering drift, velvety high rolloff.",
+        "Full moon over silver pampas grass - expansive horizon, lush mist, luminous drifting late tail.",
+        "Golden temple sanctuary at equinox - serene symmetry, balanced warmth, clear lingering breath.",
+        "Autumn maple courtyard - dry, crisp stone reflections framed by tight timber walls and amber tone.",
+        "Weeping willow in steady rain - wide soaking diffusers, deeper tremor, dark rain-soaked twilight tail.",
+        "Pale winter paulownia hall - hushed indigo stillness, softened edges, quiet resting decay."
+    };
+    return kDescriptions[juce::jlimit(0, kNumCards - 1, index)];
+}
+
+int PluginProcessor::getFdnScatterPair(int channel) noexcept
+{
+    if (channel < 0 || channel >= kNumFdnLines)
+        return 0;
+    return kPermIdx[static_cast<size_t>(channel)];
+}
+
+PluginProcessor::CardTopologySnapshot PluginProcessor::getCardTopologySnapshot() const noexcept
+{
+    const int idxA = cardAParam != nullptr ? cardAParam->getIndex() : 0;
+    const int idxB = cardBParam != nullptr ? cardBParam->getIndex() : 7;
+    const double morph = cardMorphParam != nullptr ? juce::jlimit(0.0, 1.0, static_cast<double>(cardMorphParam->get()) * 0.01) : 0.0;
+    const auto& cardA = getCardProfile(idxA);
+    const auto& cardB = getCardProfile(idxB);
+    const auto lerp = [morph](double a, double b) noexcept { return a + (b - a) * morph; };
+
+    CardTopologySnapshot snap;
+    snap.delayScale     = lerp(cardA.delayScale,     cardB.delayScale);
+    snap.matrixMix      = lerp(cardA.matrixMix,      cardB.matrixMix);
+    snap.washMult       = lerp(cardA.washMult,       cardB.washMult);
+    snap.erScale        = lerp(cardA.erScale,        cardB.erScale);
+    snap.dampHighOffset = lerp(cardA.dampHighOffset, cardB.dampHighOffset);
+    snap.dampLowOffset  = lerp(cardA.dampLowOffset,  cardB.dampLowOffset);
+    snap.modDepthMult   = lerp(cardA.modDepthMult,   cardB.modDepthMult);
+    for (int i = 0; i < kNumFdnLines; ++i)
+        snap.lineRatios[static_cast<size_t>(i)] = lerp(cardA.lineRatios[static_cast<size_t>(i)],
+                                                       cardB.lineRatios[static_cast<size_t>(i)]);
+    return snap;
+}
+
 //==============================================================================
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties()

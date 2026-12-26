@@ -64,6 +64,18 @@ public:
     juce::AudioParameterChoice* getCardBParam() const noexcept     { return cardBParam; }
     juce::AudioParameterFloat* getCardMorphParam() const noexcept  { return cardMorphParam; }
 
+    struct CardTopologySnapshot
+    {
+        std::array<double, kNumFdnLines> lineRatios {};
+        double delayScale = 1.0;
+        double matrixMix = 0.0;
+        double washMult = 1.0;
+        double erScale = 1.0;
+        double dampHighOffset = 0.0;
+        double dampLowOffset = 0.0;
+        double modDepthMult = 1.0;
+    };
+
     float getFdnChannelEnergy(int channel) const noexcept
     {
         if (channel < 0 || channel >= kNumFdnLines)
@@ -71,7 +83,10 @@ public:
         return fdnEnergy[static_cast<size_t>(channel)].load(std::memory_order_relaxed);
     }
 
+    CardTopologySnapshot getCardTopologySnapshot() const noexcept;
+    static int getFdnScatterPair(int channel) noexcept;
     static const juce::String& getCardDisplayName(int index);
+    static const juce::String& getCardDescription(int index);
 
 private:
     struct CardProfile

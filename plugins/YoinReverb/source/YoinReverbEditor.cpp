@@ -414,12 +414,15 @@ private:
 };
 
 //==============================================================================
-// Live 16-hexagon FDN scattering lattice matching layout.png Panel II
+// Live topology-reactive 16-hexagon FDN scattering lattice matching the active
+// Hanafuda card(s), exact delay-line ratios, Givens orthogonal cross-feed pairs,
+// spectral damping tint, and per-line live audio energy.
 class YoinReverbEditor::FdnHexVisualizer final : public juce::Component
 {
 public:
-    explicit FdnHexVisualizer(const std::array<float, PluginProcessor::kNumFdnLines>& levels)
-        : energies(levels)
+    FdnHexVisualizer(PluginProcessor& processor,
+                     const std::array<float, PluginProcessor::kNumFdnLines>& levels)
+        : proc(processor), energies(levels)
     {
         setInterceptsMouseClicks(false, false);
     }
@@ -427,86 +430,170 @@ public:
     void paint(juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat();
-        const float gridTop = bounds.getY() + 4.0f;
-        const float gridH = bounds.getHeight() - 24.0f;
-        const float cellW = (bounds.getWidth() - 12.0f) / 4.0f;
-        const float cellH = gridH / 4.0f;
-        const float hexR = juce::jmin(cellW, cellH) * 0.44f;
-        const float originX = bounds.getCentreX() - cellW * 1.5f;
-        const float originY = gridTop + cellH * 0.5f;
+        const auto topo = proc.getCardTopologySnapshot();
 
-        // Subtle geometric drafting lines framing the 4x4 block lattice
-        g.setColour(kInkDark.withAlpha(0.18f));
-        g.drawRect(bounds.withTrimmedBottom(20.0f).reduced(2.0f), 0.8f);
+        const float frameBottom = bounds.getBottom() - 32.0f;
+        const juce::Rectangle<float> frame(bounds.getX() + 1.0f, bounds.getY() + 2.0f,
+                                           bounds.getWidth() - 2.0f, frameBottom - bounds.getY() - 2.0f);
 
+        // Subtle ink wash backdrop tint reflecting card high-frequency openness/darkness
+        const float darkNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>((topo.dampHighOffset + 0.25) / 0.60));
+        const float warmNorm = juce::jlimit(0.0f, 1.0f, static_cast<float>((0.15 - topo.dampLowOffset) / 0.30));
+        const auto cardTint = juce::Colour(0xFFC5CFD8)   // Crisp pale frost-slate (Jan Matsu)
+                                .interpolatedWith(kGoldSeal.brighter(0.25f), warmNorm * 0.32f)
+                                .interpolatedWith(kIndigoTrack.darker(0.25f), darkNorm * 0.55f);
+
+        g.setColour(cardTint.withAlpha(0.14f + darkNorm * 0.08f));
+        g.fillRoundedRectangle(frame, 3.0f);
+        g.setColour(kInkDark.withAlpha(0.28f));
+        g.drawRoundedRectangle(frame, 3.0f, 0.9f);
+
+        // Spatial expansion driven directly by card delayScale (0.68x tight Jan -> 1.35x vast Aug)
+        const float spread = juce::jlimit(0.76f, 1.06f, static_cast<float>(0.68 + (topo.delayScale - 0.65) * 0.52));
+        const float baseCellW = (frame.getWidth() - 10.0f) / 4.0f;
+        const float baseCellH = (frame.getHeight() - 10.0f) / 4.0f;
+        const float cellW = baseCellW * spread;
+        const float cellH = baseCellH * spread;
+        const float baseHexR = juce::jmin(baseCellW, baseCellH) * 0.42f;
+        const auto gridCentre = frame.getCentre();
+        const float originX = gridCentre.x - cellW * 1.5f;
+        const float originY = gridCentre.y - cellH * 1.5f;
+
+        const float mix = juce::jlimit(0.0f, 1.0f, static_cast<float>(topo.matrixMix));
+        const float theta = mix * (juce::MathConstants<float>::pi * 0.5f);
+
+        // Compute exact per-node position shifted subtly by lineRatios[i] (clamped inside frame)
         std::array<juce::Point<float>, PluginProcessor::kNumFdnLines> centres {};
+        std::array<float, PluginProcessor::kNumFdnLines> hexRadii {};
         for (int row = 0; row < 4; ++row)
         {
             for (int col = 0; col < 4; ++col)
             {
                 const int idx = row * 4 + col;
-                centres[static_cast<size_t>(idx)] = {
-                    originX + static_cast<float>(col) * cellW,
-                    originY + static_cast<float>(row) * cellH
-                };
+                const float ratio = static_cast<float>(topo.lineRatios[static_cast<size_t>(idx)]);
+                const float ratioDelta = (ratio - 1.0f); // approx [-0.11, +0.14]
+
+                const float r = juce::jlimit(baseHexR * 0.62f, baseHexR * 1.08f,
+                                             baseHexR * (0.76f + 0.20f * static_cast<float>(topo.delayScale) * ratio - 0.08f)
+                                             + ratioDelta * 18.0f);
+                hexRadii[static_cast<size_t>(idx)] = r;
+
+                float px = originX + static_cast<float>(col) * cellW;
+                float py = originY + static_cast<float>(row) * cellH;
+                // Push longer delay nodes outward from centre along their radial vector
+                const float dx = px - gridCentre.x;
+                const float dy = py - gridCentre.y;
+                const float radialPull = 1.0f + ratioDelta * 0.55f;
+                px = juce::jlimit(frame.getX() + r + 2.0f, frame.getRight() - r - 2.0f, gridCentre.x + dx * radialPull);
+                py = juce::jlimit(frame.getY() + r + 2.0f, frame.getBottom() - r - 2.0f, gridCentre.y + dy * radialPull);
+                centres[static_cast<size_t>(idx)] = { px, py };
             }
         }
 
-        // Cross-hatching lines evoking the Hadamard 16-direction scatter
-        g.setColour(kIndigoTrack.withAlpha(0.16f));
+        // 1. Base FWHT orthogonal butterfly connections (dim slightly as Givens cross-feed takes over)
+        g.setColour(kIndigoTrack.withAlpha(0.32f * (1.0f - mix * 0.55f)));
         for (int row = 0; row < 4; ++row)
         {
             for (int col = 0; col < 4; ++col)
             {
                 const auto p = centres[static_cast<size_t>(row * 4 + col)];
                 if (col + 1 < 4)
-                    g.drawLine(p.x, p.y, centres[static_cast<size_t>(row * 4 + col + 1)].x, p.y, 0.7f);
+                    g.drawLine(p.x, p.y, centres[static_cast<size_t>(row * 4 + col + 1)].x, p.y, 0.8f);
                 if (row + 1 < 4)
-                    g.drawLine(p.x, p.y, p.x, centres[static_cast<size_t>((row + 1) * 4 + col)].y, 0.7f);
-                if (row + 1 < 4 && col + 1 < 4)
-                {
-                    const auto q = centres[static_cast<size_t>((row + 1) * 4 + col + 1)];
-                    g.drawLine(p.x, p.y, q.x, q.y, 0.5f);
-                }
+                    g.drawLine(p.x, p.y, p.x, centres[static_cast<size_t>((row + 1) * 4 + col)].y, 0.8f);
             }
         }
 
+        // 2. ACTUAL Givens Stage 1 cross-feed pairs (i <-> kPermIdx[i], i = 0,2,4,...,14)
+        if (mix > 0.01f)
+        {
+            const float s1 = std::sin(theta);
+            for (int i = 0; i < PluginProcessor::kNumFdnLines; i += 2)
+            {
+                const int j = PluginProcessor::getFdnScatterPair(i);
+                if (i == j)
+                    continue;
+                const auto p = centres[static_cast<size_t>(i)];
+                const auto q = centres[static_cast<size_t>(j)];
+                const float pairEnergy = juce::jmax(energies[static_cast<size_t>(i)],
+                                                    energies[static_cast<size_t>(j)]);
+                const float alpha = juce::jlimit(0.12f, 0.90f, s1 * (0.36f + pairEnergy * 0.50f));
+                g.setColour(kVermilion.withAlpha(alpha));
+                juce::Path arc;
+                arc.startNewSubPath(p);
+                const auto mid = (p + q) * 0.5f;
+                const auto perp = juce::Point<float>(-(q.y - p.y), q.x - p.x) * (0.14f * s1);
+                arc.quadraticTo(mid + perp, q);
+                g.strokePath(arc, juce::PathStrokeType(0.95f + pairEnergy * 0.9f));
+            }
+
+            // 3. ACTUAL Givens Stage 2 half-swap couplings (i <-> i + 8)
+            const float s2 = std::sin(theta * 0.73f);
+            for (int i = 0; i < 8; ++i)
+            {
+                const auto p = centres[static_cast<size_t>(i)];
+                const auto q = centres[static_cast<size_t>(i + 8)];
+                const float pairEnergy = juce::jmax(energies[static_cast<size_t>(i)],
+                                                    energies[static_cast<size_t>(i + 8)]);
+                g.setColour(kGoldSeal.withAlpha(juce::jlimit(0.08f, 0.65f, s2 * (0.28f + pairEnergy * 0.35f))));
+                g.drawLine(p.x, p.y, q.x, q.y, 0.7f + pairEnergy * 0.6f);
+            }
+        }
+
+        // 4. Draw the 16 individual FDN hexagons (rotated slightly by matrixMix & sized by lineRatios[i])
+        const float hexTwist = (juce::MathConstants<float>::pi / 6.0f) + mix * 0.26f;
         for (int i = 0; i < PluginProcessor::kNumFdnLines; ++i)
         {
             const auto c = centres[static_cast<size_t>(i)];
+            const float r = hexRadii[static_cast<size_t>(i)];
             const float lvl = juce::jlimit(0.0f, 1.0f, energies[static_cast<size_t>(i)]);
+            const float ratio = static_cast<float>(topo.lineRatios[static_cast<size_t>(i)]);
+            const float ratioNorm = juce::jlimit(0.0f, 1.0f, (ratio - 0.89f) / 0.25f);
 
             juce::Path hex;
             for (int v = 0; v < 6; ++v)
             {
-                const float a = juce::MathConstants<float>::pi / 6.0f
-                              + static_cast<float>(v) * (juce::MathConstants<float>::twoPi / 6.0f);
-                const float px = c.x + std::cos(a) * hexR;
-                const float py = c.y + std::sin(a) * hexR;
+                const float a = hexTwist + static_cast<float>(v) * (juce::MathConstants<float>::twoPi / 6.0f);
+                const float px = c.x + std::cos(a) * r;
+                const float py = c.y + std::sin(a) * r;
                 if (v == 0) hex.startNewSubPath(px, py);
                 else        hex.lineTo(px, py);
             }
             hex.closeSubPath();
 
-            // Fill shifts softly from quiet parchment wash -> indigo -> warm vermilion-gold ink
-            const auto fillCol = kIndigoTrack.interpolatedWith(kGoldSeal, lvl * 0.75f).withAlpha(0.08f + lvl * 0.42f);
-            g.setColour(fillCol);
+            // Fill reflects card spectral tone + individual line delay ratio + live audio pulse
+            const auto baseHexFill = cardTint.interpolatedWith(kIndigoTrack, ratioNorm * 0.45f)
+                                             .interpolatedWith(kGoldSeal, lvl * 0.70f);
+            g.setColour(baseHexFill.withAlpha(0.24f + ratioNorm * 0.16f + lvl * 0.42f));
             g.fillPath(hex);
 
-            g.setColour(kInkDark.interpolatedWith(kIndigoTrack, lvl).withAlpha(0.75f));
-            g.strokePath(hex, juce::PathStrokeType(1.05f));
+            const auto strokeCol = kInkDark.interpolatedWith(kVermilion, mix * 0.28f + lvl * 0.45f);
+            g.setColour(strokeCol.withAlpha(0.70f + lvl * 0.25f));
+            g.strokePath(hex, juce::PathStrokeType(0.95f + lvl * 0.5f));
 
-            const float dotR = 1.6f + lvl * 2.1f;
-            g.setColour(lvl > 0.35f ? kVermilion : kInkDark);
+            const float dotR = 1.5f + ratioNorm * 0.7f + lvl * 2.0f;
+            g.setColour(lvl > 0.28f ? kVermilion : (mix > 0.5f ? kGoldSeal.darker(0.3f) : kInkDark));
             g.fillEllipse(c.x - dotR, c.y - dotR, dotR * 2.0f, dotR * 2.0f);
         }
 
+        // Caption + live topology readout
         g.setColour(kInkDark);
-        g.setFont(juce::Font(juce::FontOptions().withHeight(12.0f).withStyle("Bold")));
-        g.drawText("FDN x 16", bounds.toNearestInt().removeFromBottom(18), juce::Justification::centred, false);
+        g.setFont(juce::Font(juce::FontOptions().withHeight(11.5f).withStyle("Bold")));
+        g.drawText("FDN x 16", static_cast<int>(bounds.getX()), static_cast<int>(frameBottom + 2.0f),
+                   static_cast<int>(bounds.getWidth()), 15, juce::Justification::centred, false);
+
+        const juce::String mixText = (mix <= 0.01f)
+            ? ("FWHT  " + juce::String(topo.delayScale, 2) + "x")
+            : ("GIVENS " + juce::String(static_cast<int>(std::round(mix * 100.0f))) + "%  "
+               + juce::String(topo.delayScale, 2) + "x");
+        g.setColour(kInkMuted);
+        g.setFont(juce::Font(juce::FontOptions().withHeight(9.5f)));
+        g.drawText(mixText, static_cast<int>(bounds.getX()), static_cast<int>(frameBottom + 16.0f),
+                   static_cast<int>(bounds.getWidth()), 13, juce::Justification::centred, false);
     }
 
 private:
+    PluginProcessor& proc;
     const std::array<float, PluginProcessor::kNumFdnLines>& energies;
 };
 
@@ -559,6 +646,10 @@ public:
             morphParam->setValueNotifyingHost(0.5f);
             morphParam->endChangeGesture();
         }
+        editor.syncAllControls();
+        if (editor.fdnVisualizer != nullptr)
+            editor.fdnVisualizer->repaint();
+        editor.repaint(kBottomBarRect);
         repaint();
     }
 
@@ -568,9 +659,9 @@ public:
         if (idx != hoveredCard)
         {
             hoveredCard = idx;
+            editor.setHoveredCard(idx);
             if (idx >= 0)
-                editor.setHoverReadout("Card " + juce::String(idx + 1) + ": "
-                    + PluginProcessor::getCardDisplayName(idx) + "  (Click=A, Shift+Click/R-Click=B)");
+                editor.setHoverReadout("Click = Card A  |  Shift+Click / R-Click = Card B");
             repaint();
         }
     }
@@ -578,6 +669,7 @@ public:
     void mouseExit(const juce::MouseEvent&) override
     {
         hoveredCard = -1;
+        editor.setHoveredCard(-1);
         repaint();
     }
 
@@ -606,12 +698,11 @@ public:
             const auto& img = cards[static_cast<size_t>(i)];
             if (img.isValid())
             {
+                // CRITICAL: reset Graphics opacity before EVERY drawImage()!
+                // JUCE multiplies image alpha by the previous setColour() alpha; leaving
+                // a translucent overlay colour active fades every subsequent card.
+                g.setOpacity(1.0f);
                 g.drawImage(img, dst, juce::RectanglePlacement::centred | juce::RectanglePlacement::onlyReduceInSize);
-                if (!isA && !isB && !isHov)
-                {
-                    g.setColour(isBStandby ? juce::Colour(0x3C352A18) : juce::Colour(0x28352A18));
-                    g.fillRect(dst);
-                }
             }
 
             if (isA)
@@ -628,14 +719,14 @@ public:
             }
             else if (isBStandby)
             {
-                g.setColour(kGoldSeal.withAlpha(0.45f));
-                g.drawRect(dst, 1.0f);
-                drawSealTag(g, dst.getRight() - 15.0f, dst.getY() + 2.0f, "B", kGoldSeal.withAlpha(0.50f));
+                g.setColour(kGoldSeal.withAlpha(0.75f));
+                g.drawRect(dst, 1.3f);
+                drawSealTag(g, dst.getRight() - 15.0f, dst.getY() + 2.0f, "B", kGoldSeal.withAlpha(0.75f));
             }
             else if (isHov)
             {
-                g.setColour(kIndigoTrack.withAlpha(0.85f));
-                g.drawRect(dst, 1.5f);
+                g.setColour(kIndigoTrack.withAlpha(0.90f));
+                g.drawRect(dst, 1.8f);
             }
         }
     }
@@ -700,11 +791,11 @@ YoinReverbEditor::YoinReverbEditor(PluginProcessor& processor)
     earlyLevelKnob = makeKnob(proc.getEarlyLevelParam(), "EARLY LEVEL", false);
     edgeSoftSlider = makeSlider(proc.getEarlyEdgeParam());
 
-    // Panel II: Bokashi in Code
-    washKnob  = makeKnob(proc.getWashParam(),  "WASH",  true);
-    decayKnob = makeKnob(proc.getDecayParam(), "DECAY", true);
-    sizeKnob  = makeKnob(proc.getSizeParam(),  "SIZE",  true);
-    fdnVisualizer = std::make_unique<FdnHexVisualizer>(fdnLevels);
+    // Panel II: Bokashi in Code (labels sit cleanly ABOVE each knob, never on top)
+    washKnob  = makeKnob(proc.getWashParam(),  "WASH",  false);
+    decayKnob = makeKnob(proc.getDecayParam(), "DECAY", false);
+    sizeKnob  = makeKnob(proc.getSizeParam(),  "SIZE",  false);
+    fdnVisualizer = std::make_unique<FdnHexVisualizer>(proc, fdnLevels);
     addAndMakeVisible(*fdnVisualizer);
 
     // Panel III: Absorbency of Paper
@@ -759,6 +850,17 @@ void YoinReverbEditor::setHoverReadout(const juce::String& text)
     }
 }
 
+void YoinReverbEditor::setHoveredCard(int cardIndex)
+{
+    if (hoveredCardIndex != cardIndex)
+    {
+        hoveredCardIndex = cardIndex;
+        if (cardIndex < 0)
+            hoverStatus.clear();
+        repaint(kBottomBarRect);
+    }
+}
+
 void YoinReverbEditor::showCardContextMenu(int cardIndex, juce::Component& target)
 {
     auto* cardAParam = proc.getCardAParam();
@@ -789,6 +891,8 @@ void YoinReverbEditor::showCardContextMenu(int cardIndex, juce::Component& targe
                 p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(cardIndex)));
                 p->endChangeGesture();
                 safeThis->cardStrip->repaint();
+                if (safeThis->fdnVisualizer != nullptr)
+                    safeThis->fdnVisualizer->repaint();
                 safeThis->repaint(kBottomBarRect);
             }
             else if (result == 2)
@@ -805,6 +909,8 @@ void YoinReverbEditor::showCardContextMenu(int cardIndex, juce::Component& targe
                 }
                 safeThis->syncAllControls();
                 safeThis->cardStrip->repaint();
+                if (safeThis->fdnVisualizer != nullptr)
+                    safeThis->fdnVisualizer->repaint();
                 safeThis->repaint(kBottomBarRect);
             }
             else if (result == 3 && safeTarget != nullptr)
@@ -881,6 +987,8 @@ void YoinReverbEditor::refreshMeters()
         repaint();
         if (cardStrip != nullptr)
             cardStrip->repaint();
+        if (fdnVisualizer != nullptr)
+            fdnVisualizer->repaint();
     }
 
     bool changed = false;
@@ -905,22 +1013,23 @@ void YoinReverbEditor::resized()
     edgeSoftSlider->setBounds(152, 424, 134, 24);
 
     // Panel II: Bokashi in Code (x=370..632, y=89..493)
-    washKnob->setBounds(394, 192, 76, 76);
-    decayKnob->setBounds(394, 286, 76, 76);
-    sizeKnob->setBounds(394, 380, 76, 76);
-    fdnVisualizer->setBounds(488, 260, 128, 190);
+    // Labels sit above each knob; numeric values sit below each knob.
+    washKnob->setBounds(398, 186, 68, 68);
+    decayKnob->setBounds(398, 294, 68, 68);
+    sizeKnob->setBounds(398, 402, 68, 68);
+    fdnVisualizer->setBounds(480, 212, 140, 240);
 
     // Panel III: Absorbency of Paper (x=647..902, y=89..493)
-    dampHighSlider->setBounds(712, 204, 174, 24);
-    dampMidSlider->setBounds(712, 238, 174, 24);
-    dampLowSlider->setBounds(712, 272, 174, 24);
+    dampHighSlider->setBounds(712, 200, 174, 24);
+    dampMidSlider->setBounds(712, 234, 174, 24);
+    dampLowSlider->setBounds(712, 268, 174, 24);
 
-    harmonicsKnob->setBounds(668, 336, 58, 58);
-    modDepthKnob->setBounds(758, 344, 38, 38);
-    modRateKnob->setBounds(836, 344, 38, 38);
+    harmonicsKnob->setBounds(668, 332, 58, 58);
+    modDepthKnob->setBounds(762, 334, 36, 36);
+    modRateKnob->setBounds(832, 334, 36, 36);
 
-    dryKnob->setBounds(696, 420, 56, 56);
-    wetKnob->setBounds(794, 420, 56, 56);
+    dryKnob->setBounds(698, 422, 52, 52);
+    wetKnob->setBounds(796, 422, 52, 52);
 
     // Bottom Strip: The Twelve Cards (x=81..919, y=508..614)
     cardMorphSlider->setBounds(108, 583, 98, 20);
@@ -929,6 +1038,7 @@ void YoinReverbEditor::resized()
 
 void YoinReverbEditor::paint(juce::Graphics& g)
 {
+    g.setOpacity(1.0f);
     if (backgroundImage.isValid())
         g.drawImage(backgroundImage, getLocalBounds().toFloat());
     else
@@ -982,7 +1092,7 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.setFont(valueFont);
     g.drawText(proc.getEarlyEdgeParam()->getCurrentValueAsText(), 152, 449, 134, 14, juce::Justification::centred, false);
 
-    // --- Panel II header & value labels ---
+    // --- Panel II header & labels (ABOVE each knob) + value readouts (BELOW each knob) ---
     g.setColour(kInkDark);
     g.setFont(titleFont);
     g.drawFittedText(juce::CharPointer_UTF8("II. BOKASHI IN CODE \xe2\x80\xa2"),
@@ -993,11 +1103,21 @@ void YoinReverbEditor::paint(juce::Graphics& g)
                      kPanel2Rect.getX() + 8, 131, kPanel2Rect.getWidth() - 16, 16, juce::Justification::centred, 1);
     drawHandRuledLine(g, 388.0f, 154.0f, 614.0f, 154.0f, kInkDark.withAlpha(0.32f));
 
+    g.setColour(kInkDark);
+    g.setFont(labelFont);
+    g.drawText("WASH",  394, 170, 76, 15, juce::Justification::centred, false);
+    g.drawText("DECAY", 394, 278, 76, 15, juce::Justification::centred, false);
+    g.drawText("SIZE",  394, 386, 76, 15, juce::Justification::centred, false);
+
     g.setColour(kInkMuted);
     g.setFont(valueFont);
-    g.drawText(washKnob->getReadout(),  394, 267, 76, 14, juce::Justification::centred, false);
-    g.drawText(decayKnob->getReadout(), 394, 361, 76, 14, juce::Justification::centred, false);
-    g.drawText(sizeKnob->getReadout(),  394, 455, 76, 14, juce::Justification::centred, false);
+    g.drawText(washKnob->getReadout(),  394, 255, 76, 14, juce::Justification::centred, false);
+    g.drawText(decayKnob->getReadout(), 394, 363, 76, 14, juce::Justification::centred, false);
+    g.drawText(sizeKnob->getReadout(),  394, 471, 76, 14, juce::Justification::centred, false);
+
+    g.setColour(kInkDark);
+    g.setFont(subFont);
+    g.drawText("SCATTER TOPOLOGY", 480, 194, 140, 14, juce::Justification::centred, false);
 
     // --- Panel III header & labels ---
     g.setColour(kInkDark);
@@ -1012,35 +1132,38 @@ void YoinReverbEditor::paint(juce::Graphics& g)
 
     g.setColour(kInkDark);
     g.setFont(labelFont);
-    g.drawText("DAMPING", 664, 178, 222, 18, juce::Justification::centred, false);
+    g.drawText("DAMPING", 664, 174, 222, 18, juce::Justification::centred, false);
 
     g.setFont(subFont);
-    g.drawText("HIGH", 660, 207, 46, 18, juce::Justification::centredRight, false);
-    g.drawText("MID",  660, 241, 46, 18, juce::Justification::centredRight, false);
-    g.drawText("LOW",  660, 275, 46, 18, juce::Justification::centredRight, false);
+    g.drawText("HIGH", 660, 203, 46, 18, juce::Justification::centredRight, false);
+    g.drawText("MID",  660, 237, 46, 18, juce::Justification::centredRight, false);
+    g.drawText("LOW",  660, 271, 46, 18, juce::Justification::centredRight, false);
 
     // Harmonics label
     g.setFont(labelFont);
-    g.drawText("harmonics", 654, 316, 86, 18, juce::Justification::centred, false);
+    g.drawText("harmonics", 654, 314, 86, 16, juce::Justification::centred, false);
     g.setColour(kInkMuted);
     g.setFont(valueFont);
-    g.drawText(harmonicsKnob->getReadout(), 654, 395, 86, 14, juce::Justification::centred, false);
+    g.drawText(harmonicsKnob->getReadout(), 654, 392, 86, 14, juce::Justification::centred, false);
 
-    // Modulation box
-    const juce::Rectangle<float> modBox(746.0f, 320.0f, 140.0f, 84.0f);
+    // Modulation box (with explicit DEPTH & RATE numeric values)
+    const juce::Rectangle<float> modBox(746.0f, 314.0f, 140.0f, 97.0f);
     g.setColour(kInkDark.withAlpha(0.05f));
     g.fillRoundedRectangle(modBox, 4.0f);
     g.setColour(kInkDark.withAlpha(0.35f));
     g.drawRoundedRectangle(modBox, 4.0f, 1.0f);
-    drawHandRuledLine(g, modBox.getCentreX(), modBox.getY() + 24.0f, modBox.getCentreX(), modBox.getBottom() - 8.0f,
+    drawHandRuledLine(g, modBox.getCentreX(), modBox.getY() + 22.0f, modBox.getCentreX(), modBox.getBottom() - 6.0f,
                       kInkDark.withAlpha(0.28f));
 
     g.setColour(kInkDark);
     g.setFont(subFont);
-    g.drawText("MODULATION", 748, 324, 136, 16, juce::Justification::centred, false);
+    g.drawText("MODULATION", 748, 317, 136, 15, juce::Justification::centred, false);
     g.setFont(valueFont);
-    g.drawText("DEPTH", 748, 381, 60, 14, juce::Justification::centred, false);
-    g.drawText("RATE",  826, 381, 60, 14, juce::Justification::centred, false);
+    g.drawText("DEPTH", 748, 373, 64, 13, juce::Justification::centred, false);
+    g.drawText("RATE",  818, 373, 64, 13, juce::Justification::centred, false);
+    g.setColour(kInkMuted);
+    g.drawText(modDepthKnob->getReadout(), 748, 387, 64, 14, juce::Justification::centred, false);
+    g.drawText(modRateKnob->getReadout(),  818, 387, 64, 14, juce::Justification::centred, false);
 
     // Mix Dry/Wet labels
     g.setColour(kInkDark);
@@ -1051,8 +1174,8 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.drawText("WET", 854, 440, 40, 16, juce::Justification::centredLeft, false);
     g.setColour(kInkMuted);
     g.setFont(valueFont);
-    g.drawText(dryKnob->getReadout(), 696, 474, 56, 13, juce::Justification::centred, false);
-    g.drawText(wetKnob->getReadout(), 794, 474, 56, 13, juce::Justification::centred, false);
+    g.drawText(dryKnob->getReadout(), 696, 476, 56, 13, juce::Justification::centred, false);
+    g.drawText(wetKnob->getReadout(), 794, 476, 56, 13, juce::Justification::centred, false);
 
     // --- Bottom Card Strip Title ---
     g.setColour(kInkDark);
@@ -1071,23 +1194,61 @@ void YoinReverbEditor::paint(juce::Graphics& g)
     g.setColour(kGoldSeal);
     g.drawText("B", 207, 584, 15, 18, juce::Justification::centred, false);
 
-    // --- Bottom Thin Parchment Readout Bar ---
+    // --- Bottom Thin Parchment Readout Bar (2 crisp lines: active card/readout + artist-voice card effect) ---
     const int idxA = proc.getCardAParam()->getIndex();
     const int idxB = proc.getCardBParam()->getIndex();
-    const juce::String cardStatus = "A: " + PluginProcessor::getCardDisplayName(idxA)
-        + "   |   Morph: " + proc.getCardMorphParam()->getCurrentValueAsText()
-        + "   |   B: " + PluginProcessor::getCardDisplayName(idxB);
+    const float morphPct = proc.getCardMorphParam()->get();
+
+    juce::String topLeft;
+    juce::String poeticLine;
+    if (hoveredCardIndex >= 0 && hoveredCardIndex < PluginProcessor::kNumCards)
+    {
+        topLeft = "Card " + juce::String(hoveredCardIndex + 1) + ": "
+                + PluginProcessor::getCardDisplayName(hoveredCardIndex);
+        poeticLine = PluginProcessor::getCardDescription(hoveredCardIndex);
+    }
+    else if (morphPct <= 0.5f || idxA == idxB)
+    {
+        topLeft = "A: " + PluginProcessor::getCardDisplayName(idxA)
+                + "   |   Morph: " + proc.getCardMorphParam()->getCurrentValueAsText()
+                + "   |   B (standby): " + PluginProcessor::getCardDisplayName(idxB);
+        poeticLine = PluginProcessor::getCardDescription(idxA);
+    }
+    else if (morphPct >= 99.5f)
+    {
+        topLeft = "A: " + PluginProcessor::getCardDisplayName(idxA)
+                + "   |   Morph: " + proc.getCardMorphParam()->getCurrentValueAsText()
+                + "   |   B: " + PluginProcessor::getCardDisplayName(idxB);
+        poeticLine = PluginProcessor::getCardDescription(idxB);
+    }
+    else
+    {
+        const auto nameA = PluginProcessor::getCardDisplayName(idxA);
+        const auto nameB = PluginProcessor::getCardDisplayName(idxB);
+        topLeft = "A: " + nameA
+                + "   |   Morph: " + proc.getCardMorphParam()->getCurrentValueAsText()
+                + "   |   B: " + nameB;
+        poeticLine = "Collage: blending the courtyard breath of " + nameA
+                   + " (" + juce::String(static_cast<int>(std::round(100.0f - morphPct))) + "%) into the lingering shadow of "
+                   + nameB + " (" + juce::String(static_cast<int>(std::round(morphPct))) + "%).";
+    }
 
     g.setColour(kInkDark);
-    g.setFont(juce::Font(juce::FontOptions().withHeight(11.0f).withStyle("Bold")));
-    g.drawText(cardStatus, kBottomBarRect.getX() + 14, kBottomBarRect.getY(), 560, kBottomBarRect.getHeight(),
-               juce::Justification::centredLeft, false);
+    g.setFont(juce::Font(juce::FontOptions().withHeight(10.5f).withStyle("Bold")));
+    g.drawFittedText(topLeft, kBottomBarRect.getX() + 14, kBottomBarRect.getY() + 1, 596, 13,
+                     juce::Justification::centredLeft, 1);
 
     g.setColour(kInkMuted);
-    g.setFont(juce::Font(juce::FontOptions().withHeight(10.5f)));
+    g.setFont(juce::Font(juce::FontOptions().withHeight(10.0f)));
     const auto rightText = hoverStatus.isNotEmpty()
         ? hoverStatus
         : juce::String("Right-click any control for DAW menu  |  Double-click to reset");
-    g.drawText(rightText, 570, kBottomBarRect.getY(), 404, kBottomBarRect.getHeight(),
-               juce::Justification::centredRight, false);
+    g.drawFittedText(rightText, 614, kBottomBarRect.getY() + 1, 360, 13,
+                     juce::Justification::centredRight, 1);
+
+    g.setColour(kInkMuted.darker(0.15f));
+    g.setFont(juce::Font(juce::FontOptions().withHeight(10.0f).withStyle("Italic")));
+    g.drawFittedText(poeticLine, kBottomBarRect.getX() + 14, kBottomBarRect.getY() + 14,
+                     kBottomBarRect.getWidth() - 28, 13,
+                     juce::Justification::centredLeft, 1);
 }

@@ -26,6 +26,7 @@ private:
     void showCardContextMenu(int cardIndex, juce::Component& target);
     void showHeaderMenu(juce::Component& target);
     void setHoverReadout(const juce::String& text);
+    void setHoveredCard(int cardIndex);
     void syncAllControls();
 
     PluginProcessor& proc;
@@ -62,6 +63,7 @@ private:
     std::array<float, PluginProcessor::kNumFdnLines> fdnLevels {};
     juce::String hoverStatus;
     juce::String lastReadoutDigest;
+    int hoveredCardIndex = -1;
 
     static constexpr int kCanvasWidth  = 1000;
     static constexpr int kCanvasHeight = 667;
