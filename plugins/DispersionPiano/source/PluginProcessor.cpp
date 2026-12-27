@@ -159,7 +159,7 @@ PluginProcessor::PluginProcessor()
     stiffnessParam = new juce::AudioParameterFloat(
         juce::ParameterID(DispersionParamIDs::stiffness, 1),
         "Stiffness (B)",
-        makeSkewedRange(0.0f, 1.0f, 0.001f, 0.25f),
+        makeSkewedRange(0.0f, 1.0f, 0.001f, 0.35f),
         dispersion::Defaults::stiffness,
         juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction([](float v, int) { return juce::String(v, 3); })
@@ -298,7 +298,7 @@ PluginProcessor::PluginProcessor()
     gainParam = new juce::AudioParameterFloat(
         juce::ParameterID(DispersionParamIDs::gain, 1),
         "Gain",
-        juce::NormalisableRange<float>(-60.0f, 12.0f, 0.1f),
+        makeSkewedRange(-60.0f, 12.0f, 0.1f, -6.0f),
         dispersion::Defaults::gainDb,
         juce::AudioParameterFloatAttributes()
             .withLabel("dB")

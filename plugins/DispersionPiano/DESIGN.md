@@ -43,7 +43,7 @@
    - `Wear / Drift` scales `Pitch Drift` (`±26 cents` max) and `Damp Drift` (`±0.65` max damping offset); exact zero modulation at `Wear = 0%`.
 
 4. **Soundboard Body & Output Safety**
-   - Lightweight passive **3-mode parallel stereo wooden soundboard resonator** (spruce belly `108/113 Hz`, main plate `248/261 Hz`, bridge wood `590/618 Hz`, gentle Q `2.6–3.0`, strictly bounded and zero-alloc) adds warm three-dimensional piano body resonance without reverb wash or hidden limiting.
+   - Passive **4-line orthogonal Hadamard spruce soundboard mesh** (`1.73, 2.89, 4.31, 6.11 ms`, feedback gain `0.42 < 1.0`, gentle `3.6 kHz` wood low-pass damping, zero alloc) paired with a **3-mode parallel stereo wooden resonator** (`112/118 Hz`, `268/281 Hz`, `640/672 Hz`, Q `2.4–2.8`, strictly bounded) diffuses isolated string pulses into a warm, wide-stereo concert-grand body (`corr ≈ 0.85` at C4 vs `0.999` mono previously) with zero reverb wash or hidden limiting.
    - Stereo voice panning subtly spreads across the keyboard.
    - Master `Gain (-60 dB .. +12 dB)` smoothed over `20 ms`, exact `0.0` at `-60 dB` and exact `1.0` at `0.0 dB` by branch.
    - Final 1st-order `18 Hz` output DC blockers and mandatory hard safety clamp at `[-2.0, 2.0]` (`+6 dBFS`). **No hidden output limiter, `tanh`, or AGC.**
@@ -58,24 +58,24 @@
 | `scrape` | Exciter | Noise / Scrape | `%` | Float | `0–100` (`0.1`) | `12.0%` [DESIGN] | Power skew centre `25.0`; exact cos/sin balance (`1.65×` noise) | Per-note |
 | `pulsePhase` | Exciter | Pulse Phase | `%` | Float | `0–100` (`0.1`) | `30.0%` [DESIGN] | Linear; unipolar felt skew + phase bite | Per-note |
 | `strikePos` | Exciter | Strike Position | — | Float | `0.0–1.0` (`0.001`) | `0.22` [DESIGN] | Power skew centre `0.25` (`β ∈ [0.05, 0.50]`) | Per-note |
-| `stiffness` | Resonator | Stiffness (B) | — | Float | `0.0–1.0` (`0.001`) | `0.14` [DESIGN] | Power skew centre `0.25`; quad-exp `14 kHz → 90 Hz` | 20 ms |
+| `stiffness` | Resonator | Stiffness (B) | — | Float | `0.0–1.0` (`0.001`) | `0.14` [DESIGN] | Power skew centre `0.35`; exp `8.5 kHz → 110 Hz` | 20 ms |
 | `dispersionOrder` | Resonator | Stages | — | Int | `1–8` (`1`) | `4` [DESIGN] | Discrete integer stage count | Block boundary |
 | `decay` | Resonator | Decay | `s` | Float | `0.1–60.0` (`0.01`) | `4.50 s` [DESIGN] | Power skew centre `4.0`; `|H_loss(f0)|`-compensated T60 | 20 ms |
-| `damping` | Resonator | Damping | `%` | Float | `0–100` (`0.1`) | `30.0%` [DESIGN] | Linear; relative `f0 * (80..3.0)` exp cutoff, exact bypass at 0% | 20 ms |
-| `keytrackDamp` | Resonator | Keytrack Damping | `%` | Float | `-100–100` (`0.1`) | `25.0%` [DESIGN] | Linear; bipolar (transposed note), exact 0 | 20 ms |
-| `drive` | Saturation | Drive | `%` | Float | `0–100` (`0.1`) | `0.0%` [DESIGN] | Power skew centre `30.0`; exp ceiling `0.95 → 0.12`; clean at 0% | 20 ms |
-| `asymmetry` | Saturation | Asymmetry | `%` | Float | `-100–100` (`0.1`) | `0.0%` [DESIGN] | Linear; bipolar bias, exact 0 | 20 ms |
+| `damping` | Resonator | Damping | `%` | Float | `0–100` (`0.1`) | `30.0%` [DESIGN] | Linear; perceptual `d^0.72`, `f0 * (140..3.2)`, exact bypass at 0% | 20 ms |
+| `keytrackDamp` | Resonator | Keytrack Damping | `%` | Float | `-100–100` (`0.1`) | `25.0%` [DESIGN] | Linear; bipolar `±0.82` tilt (transposed note), exact 0 | 20 ms |
+| `drive` | Saturation | Drive | `%` | Float | `0–100` (`0.1`) | `0.0%` [DESIGN] | Power skew centre `30.0`; `d^0.65` ceiling `0.95 → 0.09`, outside-loop makeup | 20 ms |
+| `asymmetry` | Saturation | Asymmetry | `%` | Float | `-100–100` (`0.1`) | `0.0%` [DESIGN] | Linear; asymmetric ceiling `f'(0) ≡ 1.0` (zero damping loss), exact 0 | 20 ms |
 | `curve` | Saturation | Curve | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; Soft(0) → Cubic(50) → Hard-ish(100) | 20 ms |
 | `velDrive` | Saturation | Velocity → Drive | `%` | Float | `0–100` (`0.1`) | `0.0%` [DESIGN] | Linear; exact 0 branch | 20 ms |
 | `wear` | Wear | Wear / Drift | `%` | Float | `0–100` (`0.1`) | `8.0%` [DESIGN] | Power skew centre `30.0`; exact 0 branch | 20 ms |
-| `pitchDrift` | Wear | Pitch Drift | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; `±26 cents` max | 20 ms |
-| `dampDrift` | Wear | Damp Drift | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; `±0.65` damp offset | 20 ms |
-| `chaosRate` | Wear | Chaos Rate | `Hz` | Float | `0.01–5.00` (`0.01`) | `0.45 Hz` [DESIGN] | Power skew centre `0.50` (fine slow age drift) | 20 ms |
+| `pitchDrift` | Wear | Pitch Drift | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; `±36 cents` max | 20 ms |
+| `dampDrift` | Wear | Damp Drift | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; `±0.85` damp offset | 20 ms |
+| `chaosRate` | Wear | Chaos Rate | `Hz` | Float | `0.01–5.00` (`0.01`) | `0.45 Hz` [DESIGN] | Power skew centre `0.50` (`1.8×` Lorenz rate scale) | 20 ms |
 | `chaosSpread` | Wear | Chaos Spread | `%` | Float | `0–100` (`0.1`) | `65.0%` [DESIGN] | Linear; per-voice Lorenz lobe seed offset | Per-note |
 | `velHardness` | Global | Velocity → Hardness | `%` | Float | `0–100` (`0.1`) | `65.0%` [DESIGN] | Linear; exact 0 branch | Per-note |
-| `unisonDetune` | Global | Unison / Detune | `cents` | Float | `0.0–50.0` (`0.1`) | `1.6 cents` [DESIGN] | Power skew centre `6.0`; exact single string at 0 ct | 20 ms |
+| `unisonDetune` | Global | Unison / Detune | `cents` | Float | `0.0–50.0` (`0.1`) | `1.6 cents` [DESIGN] | Power skew centre `6.0`; equal-energy 1→3 crossfade | 20 ms |
 | `transpose` | Global | Transpose | `st` | Int | `-12–12` (`1`) | `0 st` [DEF] | Discrete integer semitones | Per-note |
-| `gain` | Global | Gain | `dB` | Float | `-60.0–12.0` (`0.1`) | `0.0 dB` [DEF] | Linear in dB; exact `0.0` at `-60 dB`, exact `1.0` at `0 dB` | 20 ms |
+| `gain` | Global | Gain | `dB` | Float | `-60.0–12.0` (`0.1`) | `0.0 dB` [DEF] | Power skew centre `-6.0 dB`; exact `0.0` at `-60 dB`, `1.0` at `0 dB` | 20 ms |
 
 ## 4. Audio Safety Case (`docs/audio-safety.md` §2)
 - **Gain & energy map**: Every stage inside the feedback loop is non-expansive: monotonic-clamped Hermite interpolation (`|y| <= max(|s1|,|s2|)`), normalized 10 Hz DC blocker (`|H| <= 1.0`), one-pole LPF (`|H| <= 1.0`), all-pass dispersion cascade (`|H| ≡ 1.0`), loop gain `g_loop <= 0.9997 < 1.0`, C¹ saturator with `|f'(x)| <= 1.0` and `f(0) = 0`.

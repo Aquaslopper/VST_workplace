@@ -215,8 +215,10 @@ void testPitchAccuracyAndDispersion()
         const int start = static_cast<int>(sr * 0.04);
         const int len = static_cast<int>(sr * 0.25);
         const double f1 = findPeakFreq(sig, start, len, sr, 100.0, 120.0, 0.25);
-        const double f2 = findPeakFreq(sig, start, len, sr, f1 * 1.85, f1 * 2.6, 0.5);
-        const double f3 = findPeakFreq(sig, start, len, sr, f1 * 2.85, f1 * 5.0, 0.5);
+        const double f2 = findPeakFreq(sig, start, len, sr, f1 * 1.85, f1 * 2.55, 0.5);
+        const double f3Lo = (stiff < 0.7f) ? f1 * 2.80 : f1 * 3.20;
+        const double f3Hi = (stiff < 0.7f) ? f1 * 3.40 : f1 * 4.50;
+        const double f3 = findPeakFreq(sig, start, len, sr, f3Lo, f3Hi, 0.5);
         char pbuf[160];
         std::snprintf(pbuf, sizeof(pbuf), "B=%.2f: f1=%.2fHz f2/f1=%.4f f3/f1=%.4f", stiff, f1, f2 / f1, f3 / f1);
         note(pbuf);
