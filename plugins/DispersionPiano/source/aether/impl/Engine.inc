@@ -64,6 +64,7 @@ AETHER_INLINE DesignParams Engine::designParamsFromCurrent() const {
     p.intonation[1] = getParam(ParamId::IntonationMid);
     p.intonation[2] = getParam(ParamId::IntonationTreble);
     p.modalFromKey = opt_.modalFromKey;
+    p.threads = std::max(1, designThreads_);
     p.rigidBridge = opt_.rigidBridge;
     p.horizontal = opt_.horizontal;
     p.lid = int(getParam(ParamId::Lid));
@@ -81,6 +82,7 @@ AETHER_INLINE void Engine::prepare(double sampleRate, int maxBlock, const Engine
     opt_.subBlock = std::clamp(opt_.subBlock, 1, std::min(kMaxSubBlock, kVbRing / 2));
     opt_.modalFromKey = std::clamp(opt_.modalFromKey, 0, kNumKeys);
     opt_.workers = std::clamp(opt_.workers, 0, 7);
+    designThreads_ = std::clamp(opt.designThreads, 1, 16);   // design-only, not the audio path
     pool_.start(opt_.workers, opt_.workerSpinUs);
     shares_ = 1 + pool_.size();
     priorityMatched_ = false;
@@ -184,7 +186,13 @@ AETHER_INLINE float Engine::getParam(ParamId id) const {
 AETHER_INLINE bool Engine::updateCoefficients() {
     if (!dirty_.exchange(false, std::memory_order_acq_rel)) return false;
     CoeffSet& dst = *slots_[controlSlot_];
-    designAll(desc_, designParamsFromCurrent(), dst, &designCache_);
+    if (!designAll(desc_, designParamsFromCurrent(), dst, &designCache_, &designAbort_))
+    {
+        // Aborted by prepare(): leave the set unpublished and stay dirty so
+        // a later updateCoefficients() retries the full design.
+        dirty_.store(true, std::memory_order_release);
+        return false;
+    }
     dst.generation = ++generationCounter_;
     controlSlot_ = middleSlot_.exchange(controlSlot_ | kNewFlag, std::memory_order_acq_rel) & 3;
     return true;
@@ -446,7 +454,7 @@ inline namespace Engine_priv {
 inline float duplexStep(Engine::Chorus& c, const DuplexCoeffs& d, float vJ) {
     float f = 0;
     for (int j = 0; j < d.numModes; ++j) {
-        const float q = d.a1[j] * c.dq1[j] + d.a2[j] * c.dq2[j] + d.bv1[j] * c.dv1 + d.bv2[j] * c.dv2;
+        const float q = sanitizeState(d.a1[j] * c.dq1[j] + d.a2[j] * c.dq2[j] + d.bv1[j] * c.dv1 + d.bv2[j] * c.dv2);
         c.dq2[j] = c.dq1[j];
         c.dq1[j] = q;
         f += d.cB[j] * q;
@@ -550,7 +558,7 @@ inline void Engine::processWaveguide(int key, int n, float sympGain, const float
             const float vH = (kap * vb + yH * s2Zh) * dH;
             Fv += kap * (s2Zh - sumZ * vH);
             for (int i = 0; i < ns; ++i) {
-                c.bufH[i][c.wH[i]] = vH - hplus[i];
+                c.bufH[i][c.wH[i]] = softClipLoop(vH - hplus[i]);
                 eAcc += hplus[i] * hplus[i];
             }
         }
@@ -561,7 +569,7 @@ inline void Engine::processWaveguide(int key, int n, float sympGain, const float
             frk[s][1] += duplexRad * fd;
         }
         for (int i = 0; i < ns; ++i) {
-            c.buf[i][c.w[i]] = vJ - vplus[i];
+            c.buf[i][c.w[i]] = softClipLoop(vJ - vplus[i]);
             eAcc += vplus[i] * vplus[i];
         }
 
@@ -702,7 +710,7 @@ AETHER_INLINE void Engine::processModal(int key, int n, float sympGain, const fl
             const float* qp = c.qNew[i];
             float fb = 0;
             for (int j = 0; j < m.numModes; ++j) {
-                const float q = qp[j] + m.bF[j] * Fi;
+                const float q = sanitizeState(qp[j] + m.bF[j] * Fi);
                 q2[j] = q1[j];
                 q1[j] = q;
                 fb += m.cB[j] * q;
@@ -721,7 +729,7 @@ AETHER_INLINE void Engine::processModal(int key, int n, float sympGain, const fl
                 const float* a2 = c.a2eH[i];
                 float fb = 0;
                 for (int j = 0; j < m.numModes; ++j) {
-                    const float q = a1[j] * q1[j] + a2[j] * q2[j] + m.bF[j] * Fi + m.bv1[j] * c.vH1 + m.bv2[j] * c.vH2;
+                    const float q = sanitizeState(a1[j] * q1[j] + a2[j] * q2[j] + m.bF[j] * Fi + m.bv1[j] * c.vH1 + m.bv2[j] * c.vH2);
                     q2[j] = q1[j];
                     q1[j] = q;
                     fb += m.cB[j] * q;
@@ -742,12 +750,12 @@ AETHER_INLINE void Engine::processModal(int key, int n, float sympGain, const fl
         if (hOn) {
             const float vH = kap * vb + yH * FbH;
             c.vH2 = c.vH1;
-            c.vH1 = vH;
+            c.vH1 = sanitizeState(vH);
             const float v = FbH * inv2Z;
             eAcc += v * v;
         }
         c.vJ2 = c.vJ1;
-        c.vJ1 = vJ;
+        c.vJ1 = sanitizeState(vJ);
         c.Fh1 = F;
         const float v = FbSum * inv2Z;
         eAcc += v * v;
@@ -869,10 +877,15 @@ AETHER_INLINE void Engine::processSubBlock(int start, int n, float* outL, float*
                 for (int z = 0; z < kNumZones; ++z) ziPred_[z][s] += ph[z] * v;
             }
         }
+        // AGENTS.md 7 / DESIGN.md 9: the board velocity is fed back into every
+        // string junction of the zone, so it is a feedback path like the string
+        // buffers (Engine.inc:561/572) and the FDN lines (Output.inc:189) - it
+        // was the one loop left without its clamp. Identity below kLoopKnee,
+        // so it cannot colour normal operation.
         for (int z = 0; z < kNumZones; ++z)
             for (int s = 0; s < n; ++s)
-                vbPred_[z][s] = ziPred_[z][s] +
-                                (opt_.busMode == 2 ? resRing_[z][(vbPos_ - (D - s)) & (kVbRing - 1)] : 0.0f);
+                vbPred_[z][s] = softClipLoop(ziPred_[z][s] +
+                                (opt_.busMode == 2 ? resRing_[z][(vbPos_ - (D - s)) & (kVbRing - 1)] : 0.0f));
     }
 
     // Action noises (case, board) for this sub-block
@@ -960,9 +973,9 @@ AETHER_INLINE void Engine::processSubBlock(int start, int n, float* outL, float*
             const auto& ph = bc.phi[k];
             const auto& lw = bc.lowW[k];
             const float Fk = ph[0] * Fz[0] + ph[1] * Fz[1] + ph[2] * Fz[2] + ph[3] * Fz[3];
-            const float v = bc.b0[k] * Fk + boardS1_[k];
-            boardS1_[k] = -bc.a1[k] * v + boardS2_[k];
-            boardS2_[k] = -bc.b0[k] * Fk - bc.a2[k] * v;
+            const float v = softClipLoop(bc.b0[k] * Fk + boardS1_[k]);
+            boardS1_[k] = sanitizeState(-bc.a1[k] * v + boardS2_[k]);
+            boardS2_[k] = sanitizeState(-bc.b0[k] * Fk - bc.a2[k] * v);
             for (int z = 0; z < kNumZones; ++z) {
                 vb[z] += ph[z] * v;
                 low[z] += lw[z] * v;

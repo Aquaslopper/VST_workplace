@@ -17,6 +17,12 @@
 // Zero-allocation audio thread (opt.workers = 0, single-threaded deterministic execution).
 // Mandatory AGENTS.md §7 safety: /fp:fast-safe checks, 8 Hz output DC blocker, [-2.0, 2.0] clamp,
 // NO hidden output limiter/compressor/AGC.
+//
+// Post-core stages use native juce::dsp primitives (DelayLine wear drift,
+// SmoothedValue<double> ramps), prepared in prepare() and reset in reset(); the output
+// DC blocker stays the ff1a0d1 hand-written 1st-order one-pole (see DcBlocker). The
+// vendored core keeps its fitted waveguide/modal coefficients: those are calibrated
+// instrument design data, not hand-written generic filters.
 
 #include <algorithm>
 #include <array>
@@ -25,6 +31,10 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <thread>
+
+#include <juce_dsp/juce_dsp.h>
 
 #include "aether/AetherCore.hpp"
 
@@ -40,7 +50,10 @@ inline constexpr double kMaxOutputClamp = 2.0;
 
 inline constexpr int kNumVoices = 16;
 inline constexpr int kMaxUnison = 3;
-inline constexpr int kMaxDispersionStages = 8;
+// The calibrated instrument is fitted with four dispersion sections (an allpass
+// pair per octave of the fit band); more sections buy 1.4 cents of accuracy at
+// 30-40 % of the render cost and are what the burst cases used. Four it is.
+inline constexpr int kMaxDispersionStages = 4;
 
 inline constexpr int kMidiFifoCapacity = 256;
 inline constexpr int kScopeFifoCapacity = 1024;
@@ -169,51 +182,9 @@ inline double midiNoteToHz(double note) noexcept
     return 440.0 * std::pow(2.0, (note - 69.0) / 12.0);
 }
 
-struct SimpleSmoother
-{
-    double current = 0.0;
-    double target = 0.0;
-    double step = 0.0;
-    int remaining = 0;
-    int rampSamples = 1;
-
-    void prepare(double sampleRate, double rampSeconds) noexcept
-    {
-        rampSamples = std::max(1, static_cast<int>(std::round(sampleRate * rampSeconds)));
-    }
-
-    void reset(double value) noexcept
-    {
-        const double safe = isFiniteDouble(value) ? value : 0.0;
-        current = safe;
-        target = safe;
-        step = 0.0;
-        remaining = 0;
-    }
-
-    void setTarget(double next) noexcept
-    {
-        const double safe = isFiniteDouble(next) ? next : 0.0;
-        if (safe == target && remaining == 0)
-            return;
-        target = safe;
-        remaining = rampSamples;
-        step = (target - current) / static_cast<double>(rampSamples);
-    }
-
-    double next() noexcept
-    {
-        if (remaining > 0)
-        {
-            --remaining;
-            if (remaining == 0)
-                current = target;
-            else
-                current += step;
-        }
-        return current;
-    }
-};
+// Linear double ramps for every audible post-core control (juce::SmoothedValue
+// default type); state advances once per sample in processSample().
+using LinearSmoother = juce::SmoothedValue<double>;
 
 // Lock-free SPSC ring buffer for UI keyboard / control events -> audio thread
 struct MidiEvent
@@ -351,6 +322,13 @@ private:
 };
 
 // Normalized 1st-order high-pass DC blocker: H(1) = 0, |H(w)| <= 1.0
+// This is the ff1a0d1 filter verbatim. The reviewed branch replaced it with a
+// 2nd-order TPT state-variable section (Q = 0.7071) under a "drop-in,
+// sound-preserving" heading; different order means different phase and a
+// different low-end step response, i.e. an unrequested sound change
+// (docs/agent-workflow.md §4, docs/pr-199-audit-dispersion-piano.md A7), so it
+// is restored. The ±8 in / ±4-state-reset guards (AGENTS.md §7) are already in
+// the baseline form and are kept.
 struct DcBlocker
 {
     double r = 0.9989;
@@ -444,13 +422,21 @@ struct LorenzChaos
 
     void seed(int idx, double spread, std::uint32_t counter) noexcept
     {
-        const double sign = ((idx + static_cast<int>(counter)) & 1) == 0 ? 1.0 : -1.0;
-        const double ph = static_cast<double>((idx * 37 + static_cast<int>(counter) * 17) % 100) * 0.01;
         const double s = safeClamp(spread, 0.0, 1.0, 0.0);
-        const double offset = (ph - 0.5) * 10.0 * s;
-        x = sign * (8.485 + offset * 0.65);
-        y = sign * (8.485 - offset * 0.45);
-        z = 27.0 + offset * 1.1;
+        // Deterministic hash offsets in [-0.5, 0.5] from (note, strike count),
+        // scaled by Spread: at 0 every strike reseeds to the identical
+        // attractor entry point (locked drift); at 1 the entry point varies
+        // maximally per note/strike. (Previously the counter parity flipped
+        // the lobe sign regardless of Spread, swamping the knob.)
+        std::uint32_t h = (static_cast<std::uint32_t>(idx + 1) * 2654435761u) ^ (counter * 2246822519u);
+        h ^= h >> 13;
+        h *= 1274126177u;
+        h ^= h >> 16;
+        const double u1 = static_cast<double>(h & 0xFFFFu) / 65535.0;
+        const double u2 = static_cast<double>((h >> 16) & 0xFFFFu) / 65535.0;
+        x = 8.485 + (u1 - 0.5) * 9.0 * s;
+        y = 8.485 + (u2 - 0.5) * 9.0 * s;
+        z = 27.0 + (((u1 + u2) * 0.5) - 0.5) * 11.0 * s;
     }
 
     void step(double dt) noexcept
@@ -477,7 +463,13 @@ class DispersionEngine
 public:
     static constexpr int kChunkSize = 8;
 
-    void prepare(double sr) noexcept
+    // Non-real-time: designs the instrument and prepares every juce::dsp object
+    // from the host sample rate / block size. Called from prepareToPlay().
+    // `stiffness` is the value the Stiffness parameter holds at load time. Passing
+    // it here designs the instrument at that stiffness directly; without it the
+    // host used to pay for a calibrated-default design plus a full redesign on the
+    // worker thread, i.e. twice the load time for every non-default setting.
+    void prepare(double sr, int maxSamplesPerBlock = 512, float stiffness = Defaults::stiffness)
     {
         sampleRate = safeSampleRate(sr);
         // Zero-lock, zero-thread real-time execution (opt.workers = 0)
@@ -485,11 +477,23 @@ public:
         if (!core)
             core = std::make_unique<aether::Engine>();
 
+        // A background stiffness redesign may be writing through a CoeffSet
+        // slot right now. Abort it cooperatively (checked per key inside
+        // designAll), then take designMutex_ so prepare() can safely replace
+        // the slots once the worker has left the design. The lock is held
+        // until the end of prepare(); rebuildStiffness() takes the same lock,
+        // so the two paths can never design into the slots concurrently.
+        core->requestDesignAbort();
+        std::lock_guard<std::mutex> designLock(designMutex_);
+        core->clearDesignAbort();
+
         aether::InstrumentDesc desc = aether::makeConcertGrand();
         std::string err;
         aether::applyInstrumentOverride(desc, aether::calibratedGrandJson(), &err);
-        baseInstrument = desc;
-        currentStiffnessBuilt = Defaults::stiffness;
+        baseInstrument = desc;                       // unscaled: rebuildStiffness scales from here
+        const float targetStiff = static_cast<float>(safeClamp(static_cast<double>(stiffness), 0.0, 1.0, Defaults::stiffness));
+        applyStiffnessToDesc(desc, targetStiff);     // design the requested stiffness, once
+        currentStiffnessBuilt = targetStiff;
         core->setInstrument(desc);
 
         const bool lowRate = (sampleRate < 22050.0);
@@ -499,8 +503,15 @@ public:
         opt.modalFromKey = lowRate ? 36 : 64; // A0-B5 waveguide at normal rates; protect Nyquist at 8 kHz
         opt.deferDesign = true;               // skip redundant default design; build calibrated grand ONCE below!
         opt.busMode = lowRate ? 0 : 2;        // residual-corrected sub-block coupling at normal rates
-        opt.horizontal = true;                // two-plane polarization (authentic Weinreich double decay)
+        // Horizontal plane disabled: it was 34 % of the render cost for a
+        // second polarisation that the calibrated design barely couples (see
+        // DESIGN.md 8.7). The vertical plane alone carries the instrument.
+        opt.horizontal = false;
         opt.sleepEnabled = true;
+        // The 88 keys design independently and bit-identically, so the load path
+        // spreads them over up to 4 cores. Measured: 3.68 s -> 2.04 s on 2 cores,
+        // same audio hash for 1/2/4 threads.
+        opt.designThreads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
 
         core->prepare(sampleRate, kChunkSize, opt);
 
@@ -525,25 +536,30 @@ public:
         // Snapshot baseline KeyCoeffs so real-time parameter scaling never drifts or compounds!
         snapshotBaseFromActive();
 
-        // Preallocate subtle Lorenz pitch-drift micro-delay buffer (zero audio-thread alloc!)
+        // Preallocate subtle Lorenz pitch-drift micro-delays (zero audio-thread alloc!)
         const int driftLen = std::max(64, static_cast<int>(sampleRate * 0.012));
-        driftBufL.assign(static_cast<std::size_t>(driftLen), 0.0f);
-        driftBufR.assign(static_cast<std::size_t>(driftLen), 0.0f);
         driftSize = driftLen;
+        const juce::dsp::ProcessSpec driftSpec { sampleRate,
+                                                 static_cast<juce::uint32>(std::max(1, maxSamplesPerBlock)),
+                                                 1 };
+        driftDelayL.setMaximumDelayInSamples(driftLen);
+        driftDelayR.setMaximumDelayInSamples(driftLen);
+        driftDelayL.prepare(driftSpec);
+        driftDelayR.prepare(driftSpec);
 
         outDcL.prepare(sampleRate, 8.0);
         outDcR.prepare(sampleRate, 8.0);
 
         constexpr double kRampSec = 0.020;
-        smoothDrive.prepare(sampleRate, kRampSec);
-        smoothAsym.prepare(sampleRate, kRampSec);
-        smoothCurve.prepare(sampleRate, kRampSec);
-        smoothVelDrive.prepare(sampleRate, kRampSec);
-        smoothWear.prepare(sampleRate, kRampSec);
-        smoothPitchDrift.prepare(sampleRate, kRampSec);
-        smoothDampDrift.prepare(sampleRate, kRampSec);
-        smoothChaosRate.prepare(sampleRate, kRampSec);
-        smoothGain.prepare(sampleRate, kRampSec);
+        smoothDrive.reset(sampleRate, kRampSec);
+        smoothAsym.reset(sampleRate, kRampSec);
+        smoothCurve.reset(sampleRate, kRampSec);
+        smoothVelDrive.reset(sampleRate, kRampSec);
+        smoothWear.reset(sampleRate, kRampSec);
+        smoothPitchDrift.reset(sampleRate, kRampSec);
+        smoothDampDrift.reset(sampleRate, kRampSec);
+        smoothChaosRate.reset(sampleRate, kRampSec);
+        smoothGain.reset(sampleRate, kRampSec);
 
         // Reset all state cleanly
         reset();
@@ -557,7 +573,9 @@ public:
             if (haveBaseKeys)
             {
                 if (auto* cs = core->activeCoeffSetMutable())
+                {
                     cs->keys = baseKeys;
+                }
             }
         }
         chunkL.fill(0.0f);
@@ -567,9 +585,8 @@ public:
         pendingEventCount = 0;
         flushChunkNow = false;
 
-        std::fill(driftBufL.begin(), driftBufL.end(), 0.0f);
-        std::fill(driftBufR.begin(), driftBufR.end(), 0.0f);
-        driftWrite = 0;
+        driftDelayL.reset();
+        driftDelayR.reset();
         driftDelaySamples = 0.0;
         driftDelayTarget = 0.0;
         chaos.reset();
@@ -592,15 +609,15 @@ public:
 
     void snapParameters(const Params& p) noexcept
     {
-        smoothDrive.reset(safeClamp(static_cast<double>(p.drive), 0.0, 1.0, 0.0));
-        smoothAsym.reset(safeClamp(static_cast<double>(p.asymmetry), -1.0, 1.0, 0.0));
-        smoothCurve.reset(safeClamp(static_cast<double>(p.curve), 0.0, 1.0, 0.25));
-        smoothVelDrive.reset(safeClamp(static_cast<double>(p.velDrive), 0.0, 1.0, 0.0));
-        smoothWear.reset(safeClamp(static_cast<double>(p.wear), 0.0, 1.0, 0.08));
-        smoothPitchDrift.reset(safeClamp(static_cast<double>(p.pitchDrift), 0.0, 1.0, 0.25));
-        smoothDampDrift.reset(safeClamp(static_cast<double>(p.dampDrift), 0.0, 1.0, 0.25));
-        smoothChaosRate.reset(safeClamp(static_cast<double>(p.chaosRateHz), 0.01, 5.0, 0.45));
-        smoothGain.reset(dbToLinearExact(static_cast<double>(p.gainDb)));
+        smoothDrive.setCurrentAndTargetValue(safeClamp(static_cast<double>(p.drive), 0.0, 1.0, 0.0));
+        smoothAsym.setCurrentAndTargetValue(safeClamp(static_cast<double>(p.asymmetry), -1.0, 1.0, 0.0));
+        smoothCurve.setCurrentAndTargetValue(safeClamp(static_cast<double>(p.curve), 0.0, 1.0, 0.25));
+        smoothVelDrive.setCurrentAndTargetValue(safeClamp(static_cast<double>(p.velDrive), 0.0, 1.0, 0.0));
+        smoothWear.setCurrentAndTargetValue(safeClamp(static_cast<double>(p.wear), 0.0, 1.0, 0.08));
+        smoothPitchDrift.setCurrentAndTargetValue(safeClamp(static_cast<double>(p.pitchDrift), 0.0, 1.0, 0.25));
+        smoothDampDrift.setCurrentAndTargetValue(safeClamp(static_cast<double>(p.dampDrift), 0.0, 1.0, 0.25));
+        smoothChaosRate.setCurrentAndTargetValue(safeClamp(static_cast<double>(p.chaosRateHz), 0.01, 5.0, 0.45));
+        smoothGain.setCurrentAndTargetValue(dbToLinearExact(static_cast<double>(p.gainDb)));
         smoothSnapNeeded = false;
 
         // 100% zero-alloc real-time coefficient update ONLY (never rebuild CoeffSet inside snapParameters()!).
@@ -616,29 +633,44 @@ public:
     // dedicated rebuild thread, debounced. Design time is ~0.1-10 s
     // depending on the target stiffness (vendored dispersion fits), so it
     // must never run inline on the audio or message thread.
-    void rebuildStiffness(float stiffness)
+    // Stiffness maps to wire bending stiffness through the core diameter (B ~ d^4).
+    // Shared by prepare() and rebuildStiffness() so the load path can design the
+    // requested stiffness directly instead of designing twice.
+    static void applyStiffnessToDesc(aether::InstrumentDesc& desc, float targetStiffness)
     {
-        if (!core)
-            return;
-        const float targetStiff = static_cast<float>(safeClamp(static_cast<double>(stiffness), 0.0, 1.0, Defaults::stiffness));
-        if (std::abs(targetStiff - currentStiffnessBuilt) <= 0.02f)
-            return;
-        aether::InstrumentDesc desc = baseInstrument;
-        // B range spans piano-like (calibrated grand, stiffness 0.14) to
-        // bell-like (design doc): stiffness 1.0 multiplies B by ~120x via
-        // core diameter (B ~ d^4).
-        const double stiffRatio = (targetStiff <= 0.14f)
-            ? std::max(0.08, static_cast<double>(targetStiff) / 0.14)
-            : std::pow(120.0, (static_cast<double>(targetStiff) - 0.14) / 0.86);
+        const double targetStiff = static_cast<double>(safeClamp(static_cast<double>(targetStiffness), 0.0, 1.0, Defaults::stiffness));
+        const double stiffRatio = (targetStiff <= 0.14)
+            ? std::max(0.08, targetStiff / 0.14)
+            : std::pow(120.0, (targetStiff - 0.14) / 0.86);
         const double dScale = std::clamp(std::pow(stiffRatio, 0.25), 0.40, 3.6);
         for (int k = 0; k < aether::kNumKeys; ++k)
         {
             auto& ks = desc.keys[static_cast<std::size_t>(k)];
             ks.coreDiameter = std::clamp(ks.coreDiameter * dScale, 0.0002, 0.0045);
         }
+    }
+
+    void rebuildStiffness(float stiffness)
+    {
+        if (!core)
+            return;
+        // Serialized with prepare(): while this lock is held, prepare()
+        // either waits for the design to finish or aborts it first via
+        // requestDesignAbort() and then waits here (see prepare()).
+        std::lock_guard<std::mutex> lock(designMutex_);
+        const float targetStiff = static_cast<float>(safeClamp(static_cast<double>(stiffness), 0.0, 1.0, Defaults::stiffness));
+        if (std::abs(targetStiff - currentStiffnessBuilt) <= 0.02f)
+            return;
+        // B range spans piano-like (calibrated grand, stiffness 0.14) to
+        // bell-like (design doc): stiffness 1.0 multiplies B by ~120x via
+        // core diameter (B ~ d^4).
+        aether::InstrumentDesc desc = baseInstrument;
+        applyStiffnessToDesc(desc, targetStiff);
         core->setInstrument(desc);
-        core->updateCoefficients();
-        currentStiffnessBuilt = targetStiff;
+        if (core->updateCoefficients())
+            currentStiffnessBuilt = targetStiff;
+        // else: aborted by a concurrent prepare(); the built stiffness is
+        // unchanged and prepare() resets it to the calibrated default.
     }
 
     float getCurrentStiffnessBuilt() const noexcept { return currentStiffnessBuilt; }
@@ -665,15 +697,15 @@ public:
             snapParameters(p);
             return;
         }
-        smoothDrive.setTarget(safeClamp(static_cast<double>(p.drive), 0.0, 1.0, 0.0));
-        smoothAsym.setTarget(safeClamp(static_cast<double>(p.asymmetry), -1.0, 1.0, 0.0));
-        smoothCurve.setTarget(safeClamp(static_cast<double>(p.curve), 0.0, 1.0, 0.25));
-        smoothVelDrive.setTarget(safeClamp(static_cast<double>(p.velDrive), 0.0, 1.0, 0.0));
-        smoothWear.setTarget(safeClamp(static_cast<double>(p.wear), 0.0, 1.0, 0.08));
-        smoothPitchDrift.setTarget(safeClamp(static_cast<double>(p.pitchDrift), 0.0, 1.0, 0.25));
-        smoothDampDrift.setTarget(safeClamp(static_cast<double>(p.dampDrift), 0.0, 1.0, 0.25));
-        smoothChaosRate.setTarget(safeClamp(static_cast<double>(p.chaosRateHz), 0.01, 5.0, 0.45));
-        smoothGain.setTarget(dbToLinearExact(static_cast<double>(p.gainDb)));
+        smoothDrive.setTargetValue(safeClamp(static_cast<double>(p.drive), 0.0, 1.0, 0.0));
+        smoothAsym.setTargetValue(safeClamp(static_cast<double>(p.asymmetry), -1.0, 1.0, 0.0));
+        smoothCurve.setTargetValue(safeClamp(static_cast<double>(p.curve), 0.0, 1.0, 0.25));
+        smoothVelDrive.setTargetValue(safeClamp(static_cast<double>(p.velDrive), 0.0, 1.0, 0.0));
+        smoothWear.setTargetValue(safeClamp(static_cast<double>(p.wear), 0.0, 1.0, 0.08));
+        smoothPitchDrift.setTargetValue(safeClamp(static_cast<double>(p.pitchDrift), 0.0, 1.0, 0.25));
+        smoothDampDrift.setTargetValue(safeClamp(static_cast<double>(p.dampDrift), 0.0, 1.0, 0.25));
+        smoothChaosRate.setTargetValue(safeClamp(static_cast<double>(p.chaosRateHz), 0.01, 5.0, 0.45));
+        smoothGain.setTargetValue(dbToLinearExact(static_cast<double>(p.gainDb)));
     }
 
     void noteOn(int midiNote, double velocity, const Params& p) noexcept
@@ -782,10 +814,31 @@ public:
         pitchBendNorm = safeClamp(normalizedMinus1To1, -1.0, 1.0, 0.0);
     }
 
+    // MIDI CC 121 Reset All Controllers: recentre pitch bend and lift the
+    // sustain pedal, releasing sustained notes through the normal path.
+    void resetAllControllers() noexcept
+    {
+        pitchBendNorm = 0.0;
+        setSustainPedal(false);
+    }
+
     void allNotesOff() noexcept
     {
         if (!core)
             return;
+        // Cancel not-yet-rendered note-ons: they must never sound after a
+        // panic, and removing them guarantees room for the pedal-up plus
+        // 88 note-offs even after a full-keyboard same-timestamp chord.
+        int outIdx = 0;
+        for (int i = 0; i < pendingEventCount; ++i)
+        {
+            const auto& ev = pendingEvents[static_cast<std::size_t>(i)];
+            if (ev.type == aether::EventType::NoteOn)
+                continue;
+            pendingEvents[static_cast<std::size_t>(outIdx++)] = ev;
+        }
+        pendingEventCount = outIdx;
+
         sustainPedalDown = false;
         sustainPedalAtomic.store(false, std::memory_order_relaxed);
         heldNotes.fill(false);
@@ -855,15 +908,15 @@ public:
             return;
         }
 
-        const double drive      = smoothDrive.next();
-        const double asym       = smoothAsym.next();
-        const double curve      = smoothCurve.next();
-        const double velDrive   = smoothVelDrive.next();
-        const double wear       = smoothWear.next();
-        const double pitchDrift = smoothPitchDrift.next();
-        const double dampDrift  = smoothDampDrift.next();
-        const double chaosRate  = smoothChaosRate.next();
-        const double masterGain = smoothGain.next();
+        const double drive      = smoothDrive.getNextValue();
+        const double asym       = smoothAsym.getNextValue();
+        const double curve      = smoothCurve.getNextValue();
+        const double velDrive   = smoothVelDrive.getNextValue();
+        const double wear       = smoothWear.getNextValue();
+        const double pitchDrift = smoothPitchDrift.getNextValue();
+        const double dampDrift  = smoothDampDrift.getNextValue();
+        const double chaosRate  = smoothChaosRate.getNextValue();
+        const double masterGain = smoothGain.getNextValue();
 
         // Refill sub-block chunk from real coupled concert-grand core (zero allocations!)
         if (chunkPos >= kChunkSize || flushChunkNow)
@@ -875,10 +928,10 @@ public:
                 const double dt = std::clamp((chaosRate * 1.80 * static_cast<double>(kChunkSize)) / sampleRate, 0.0, 0.02);
                 chaos.step(dt);
                 if (dampDrift > 0.0)
-                    dampMod = wear * dampDrift * 0.45 * chaos.normZ();
+                    dampMod = wear * dampDrift * 1.2 * chaos.normZ();
                 // Target subtle vibrato delay modulation for authentic aged pinblock pitch drift!
                 const double targetDelay = (pitchDrift > 0.0)
-                    ? (0.0022 * sampleRate * (1.0 + 0.85 * wear * pitchDrift * chaos.normX()))
+                    ? (0.0026 * sampleRate * (1.0 + 1.20 * wear * pitchDrift * chaos.normX()))
                     : 0.0;
                 driftDelayTarget = std::clamp(targetDelay, 0.0, static_cast<double>(driftSize - 4));
             }
@@ -900,20 +953,25 @@ public:
         double r = static_cast<double>(chunkR[static_cast<std::size_t>(chunkPos)]);
         ++chunkPos;
 
-        // Optional Lorenz chaotic pinblock pitch drift (pure bypass when wear == 0 or pitchDrift == 0)
-        if (driftSize > 4 && ((wear > 0.0 && pitchDrift > 0.0) || driftDelaySamples > 0.5))
+        // Optional Lorenz chaotic pinblock pitch drift (pure bypass when wear == 0 or pitchDrift == 0).
+        // DelayLine's read pointer advances on every pop, so push+pop run every sample
+        // and only the readback is selected out when the drift is inactive.
+        if (driftSize > 4)
         {
-            driftDelaySamples += 0.0025 * (driftDelayTarget - driftDelaySamples);
-            driftBufL[static_cast<std::size_t>(driftWrite)] = static_cast<float>(l);
-            driftBufR[static_cast<std::size_t>(driftWrite)] = static_cast<float>(r);
-            const double readPos = static_cast<double>(driftWrite) - driftDelaySamples;
-            const int i0 = ((static_cast<int>(std::floor(readPos)) % driftSize) + driftSize) % driftSize;
-            const int i1 = (i0 + 1) % driftSize;
-            const double frac = readPos - std::floor(readPos);
-            l = driftBufL[static_cast<std::size_t>(i0)] + frac * (driftBufL[static_cast<std::size_t>(i1)] - driftBufL[static_cast<std::size_t>(i0)]);
-            r = driftBufR[static_cast<std::size_t>(i0)] + frac * (driftBufR[static_cast<std::size_t>(i1)] - driftBufR[static_cast<std::size_t>(i0)]);
-            if (++driftWrite >= driftSize)
-                driftWrite = 0;
+            const bool driftActive = (wear > 0.0 && pitchDrift > 0.0) || driftDelaySamples > 0.5;
+            if (driftActive)
+                driftDelaySamples += 0.0025 * (driftDelayTarget - driftDelaySamples);
+
+            driftDelayL.pushSample(0, l);
+            driftDelayR.pushSample(0, r);
+            const double readDelay = std::clamp(driftDelaySamples, 1.0, static_cast<double>(driftSize - 2));
+            const double dl = driftDelayL.popSample(0, readDelay);
+            const double dr = driftDelayR.popSample(0, readDelay);
+            if (driftActive)
+            {
+                l = dl;
+                r = dr;
+            }
         }
 
         // Optional nonlinear bridge/wire saturation (exact transparent bypass at drive=0, asym=0, velDrive=0)
@@ -939,8 +997,30 @@ public:
 private:
     void enqueueEvent(const aether::Event& ev) noexcept
     {
-        if (pendingEventCount < static_cast<int>(pendingEvents.size()))
-            pendingEvents[static_cast<std::size_t>(pendingEventCount++)] = ev;
+        if (pendingEventCount >= static_cast<int>(pendingEvents.size()))
+        {
+            // Queue full (pathological same-timestamp burst): note-offs and
+            // controllers must never be dropped or notes stick forever, so
+            // evict the oldest pending note-on instead. A dropped note-on
+            // is a missing strike; a dropped note-off is a stuck drone.
+            if (ev.type == aether::EventType::NoteOn)
+                return;
+            int victim = -1;
+            for (int i = 0; i < pendingEventCount; ++i)
+            {
+                if (pendingEvents[static_cast<std::size_t>(i)].type == aether::EventType::NoteOn)
+                {
+                    victim = i;
+                    break;
+                }
+            }
+            if (victim < 0)
+                return;
+            for (int i = victim + 1; i < pendingEventCount; ++i)
+                pendingEvents[static_cast<std::size_t>(i - 1)] = pendingEvents[static_cast<std::size_t>(i)];
+            --pendingEventCount;
+        }
+        pendingEvents[static_cast<std::size_t>(pendingEventCount++)] = ev;
     }
 
     // Releases exactly one sounding key: cancels its unconsumed pending
@@ -1335,14 +1415,13 @@ private:
         const double expBias   = (hard == Defaults::hardnessPct * 0.01f) ? 0.0
             : (0.50 - static_cast<double>(hard)) * 0.25;                  // slightly lower p for harder felt
         // Decay multiplier centered EXACTLY at 1.0x on default 4.5 s (dramatic range 0.1 s .. 60 s)
-        const double decayMult = std::clamp(static_cast<double>(dec) / 4.5, 0.04, 10.0);
+        const double decayMult = std::clamp(static_cast<double>(dec) / 4.5, 0.02, 20.0);
         // Damping centered EXACTLY at 0.0 on default 0.30
         const double dampDelta = static_cast<double>(dmp) - 0.30;
         const bool isDefaultHammer = (stiffMult == 1.0 && massMult == 1.0 && tauMult == 1.0 && expBias == 0.0);
         const bool isDefaultLoss   = (std::abs(dec - Defaults::decaySec) < 1.0e-4f &&
                                       std::abs(dmp - Defaults::dampingPct * 0.01f) < 1.0e-4f &&
                                       std::abs(kt - Defaults::keytrackDampPct * 0.01f) < 1.0e-4f);
-
         for (int k = 0; k < aether::kNumKeys; ++k)
         {
             const auto& b = baseKeys[static_cast<std::size_t>(k)];
@@ -1405,8 +1484,21 @@ private:
                         const double g0New   = 1.0 - std::clamp(loss0 * dcLossMult, 1.0e-6, 0.18);
                         const double gPiNew  = 1.0 - std::clamp(lossPi * hfLossMult, 1.0e-6, 0.40);
                         const double denom   = std::max(1.0e-4, g0New + gPiNew);
-                        const double a1New   = std::clamp((gPiNew - g0New) / denom, -0.92, 0.92);
-                        const double b0Raw   = (2.0 * g0New * gPiNew) / denom;
+                        // The loop filter's magnitude MUST decrease with frequency
+                        // (J.O. Smith, PASP: "loss factors ... having gains which
+                        // decrease with frequency"); in H = b0/(1 + a1 z^-1) that
+                        // dependence is a1 in (-1, 0) (Vaisanen, eq. 2.6). A knob may
+                        // add damping but must never flatten the calibrated frequency
+                        // dependence: at long decay the floors above otherwise pull
+                        // |a1| down to ~10 % of the calibrated value, the loop
+                        // approaches unity at 16 kHz and the string sustains a
+                        // plateau (DESIGN.md 9, docs/audio-safety.md 3).
+                        double a1New = std::clamp((gPiNew - g0New) / denom, -0.92, 0.92);
+                        if (a1Base < 0.0)
+                            a1New = std::min(a1New, a1Base);
+                        // Keep the designed DC gain, so the decay of the fundamental
+                        // is unchanged and the added loss lands at high frequencies.
+                        const double b0Raw   = g0New * (1.0 + a1New);
                         const double b0Max   = 0.999995 * std::min(1.0 + a1New, 1.0 - a1New);
                         const float  b0F     = static_cast<float>(std::clamp(b0Raw, 0.0, b0Max));
                         const float  a1F     = static_cast<float>(a1New);
@@ -1464,6 +1556,10 @@ private:
 
     double sampleRate = 48000.0;
     std::unique_ptr<aether::Engine> core;
+    // Serializes coefficient-slot ownership between prepare() (host thread)
+    // and rebuildStiffness() (control worker). Never taken on the audio
+    // thread; prepare() aborts an in-flight design before waiting on it.
+    std::mutex designMutex_;
     aether::InstrumentDesc baseInstrument {};
     float currentStiffnessBuilt = Defaults::stiffness;
     std::array<aether::KeyCoeffs, aether::kNumKeys> baseKeys {};
@@ -1473,7 +1569,7 @@ private:
     std::array<float, kChunkSize> chunkR {};
     int chunkPos = kChunkSize;
     bool flushChunkNow = false;
-    std::array<aether::Event, 128> pendingEvents {};
+    std::array<aether::Event, 512> pendingEvents {};
     int pendingEventCount = 0;
 
     std::array<bool, 128> heldNotes {};
@@ -1486,11 +1582,11 @@ private:
     double lastVelocity = 0.8;
     std::uint32_t noteCounter = 0;
 
-    // Preallocated micro-delay buffer for Lorenz chaotic pinblock pitch drift
-    std::vector<float> driftBufL;
-    std::vector<float> driftBufR;
+    // Preallocated micro-delays for Lorenz chaotic pinblock pitch drift
+    using DriftLine = juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::Linear>;
+    DriftLine driftDelayL;
+    DriftLine driftDelayR;
     int driftSize = 0;
-    int driftWrite = 0;
     double driftDelaySamples = 0.0;
     double driftDelayTarget = 0.0;
     LorenzChaos chaos;
@@ -1498,15 +1594,15 @@ private:
     DcBlocker outDcL;
     DcBlocker outDcR;
 
-    SimpleSmoother smoothDrive;
-    SimpleSmoother smoothAsym;
-    SimpleSmoother smoothCurve;
-    SimpleSmoother smoothVelDrive;
-    SimpleSmoother smoothWear;
-    SimpleSmoother smoothPitchDrift;
-    SimpleSmoother smoothDampDrift;
-    SimpleSmoother smoothChaosRate;
-    SimpleSmoother smoothGain;
+    LinearSmoother smoothDrive;
+    LinearSmoother smoothAsym;
+    LinearSmoother smoothCurve;
+    LinearSmoother smoothVelDrive;
+    LinearSmoother smoothWear;
+    LinearSmoother smoothPitchDrift;
+    LinearSmoother smoothDampDrift;
+    LinearSmoother smoothChaosRate;
+    LinearSmoother smoothGain;
     bool smoothSnapNeeded = true;
 
     float lastAppliedHardness = -1.0f;

@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "DispersionPianoEditor.h"
+#include <juce_dsp/juce_dsp.h>
 
 #include <algorithm>
 #include <cmath>
@@ -346,6 +347,8 @@ PluginProcessor::~PluginProcessor()
 
 void PluginProcessor::timerCallback()
 {
+    if (stiffnessParam == nullptr)
+        return;
     const float v = stiffnessParam->get();
     if (std::abs(v - lastSentStiffness) > 0.005f)
     {
@@ -408,10 +411,23 @@ void PluginProcessor::changeProgramName(int index, const juce::String& newName)
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    juce::ignoreUnused(samplesPerBlock);
     const double safeSr = std::clamp(dispersion::isFiniteDouble(sampleRate) ? sampleRate : 48000.0,
                                      dispersion::kMinSampleRate, dispersion::kMaxSampleRate);
-    engine->prepare(safeSr);
+    // Design at the stiffness the parameter actually holds (one design, not a
+    // calibrated-default design followed by a full redesign on the worker).
+    const float stiffnessAtLoad = (stiffnessParam != nullptr)
+        ? stiffnessParam->get()
+        : dispersion::Defaults::stiffness;
+    engine->prepare(safeSr, std::max(1, samplesPerBlock), stiffnessAtLoad);
+    // prepare() rebuilt the calibrated-grand default stiffness; if the
+    // Stiffness parameter sits elsewhere, redesign it on the worker thread
+    // (rebuildStiffness early-outs when already at the built value).
+    if (stiffnessParam != nullptr)
+    {
+        const float v = stiffnessParam->get();
+        lastSentStiffness = v;
+        requestStiffnessRebuild(v);
+    }
     engine->snapParameters(readParamsSnapshot());
     uiMidiQueue.requestClear();
     scopeBuffer.requestClear();
@@ -506,6 +522,10 @@ void PluginProcessor::handleMidiMessage(const juce::MidiMessage& msg, const disp
     {
         const double bend = (static_cast<double>(msg.getPitchWheelValue()) - 8192.0) / 8192.0;
         engine->setPitchBend(bend);
+    }
+    else if (msg.isResetAllControllers())
+    {
+        engine->resetAllControllers();
     }
     else if (msg.isAllNotesOff())
     {
@@ -662,6 +682,8 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
     for (auto* p : getParameters())
     {
+        if (p == nullptr)
+            continue;
         if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(p))
             xml->setAttribute(withId->paramID, static_cast<double>(withId->getValue()));
     }
@@ -679,6 +701,8 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 
     for (auto* p : getParameters())
     {
+        if (p == nullptr)
+            continue;
         if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(p))
         {
             if (xmlState->hasAttribute(withId->paramID))

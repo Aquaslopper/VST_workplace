@@ -19,6 +19,7 @@
 #include "Noise.h"
 #include "Output.h"
 #include "Params.h"
+#include "Safety.h"
 #include "Workers.h"
 
 namespace aether {
@@ -38,6 +39,9 @@ struct EngineOptions {
     // Extra threads for the string update (0: everything on the audio
     // thread). Output does not depend on it, bit for bit.
     int workers = 0;
+    // Threads for the (non-real-time) coefficient design at load. Results are
+    // bit-identical for any value; 1 = design on the calling thread.
+    int designThreads = 1;
     int workerSpinUs = 300;     // idle workers spin this long before they sleep
     // Plugin use: prepare() does not design coefficients; process() outputs
     // silence until the control thread has published the first set.
@@ -74,6 +78,13 @@ public:
 
     // Control thread. Returns true if a new set was published.
     bool updateCoefficients();
+
+    // Cooperative cancellation for an in-flight updateCoefficients() design
+    // (checked per key inside designAll). prepare() raises this so it can
+    // replace the CoeffSet slots without freeing the set a control-thread
+    // design is currently writing through; clear it once design has stopped.
+    void requestDesignAbort() noexcept { designAbort_.store(true, std::memory_order_relaxed); }
+    void clearDesignAbort() noexcept { designAbort_.store(false, std::memory_order_relaxed); }
 
     // State (versioned JSON). paramValues (kNumParams entries) overrides the
     // stored values, e.g. to save requested rather than device-capped values.
@@ -203,6 +214,7 @@ private:
     // parameters
     std::atomic<float> params_[kNumParams];
     std::atomic<bool> dirty_{true};
+    std::atomic<bool> designAbort_{false};
 
     // coefficients (triple buffer)
     std::unique_ptr<CoeffSet> slots_[3];
@@ -276,6 +288,7 @@ private:
     // pedals
     float sustain_ = 0;  // 0..1
     int   watchdogResets_ = 0;
+    int   designThreads_ = 1;      // coefficient design at load (never the audio path)
     int    probeKey_ = -1;
     float* probeBuf_ = nullptr;
     int    probeCap_ = 0, probeLen_ = 0;

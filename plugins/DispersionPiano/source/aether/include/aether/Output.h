@@ -15,6 +15,7 @@
 
 #include "Config.h"
 #include "Instrument.h"
+#include "Safety.h"
 
 namespace aether {
 
@@ -127,6 +128,10 @@ private:
     float lpCur_[kMaxMics][kMaxPathsPerMic]{}, lpPrev_[kMaxMics][kMaxPathsPerMic]{};
     float erLp_[kMaxMics]{};
     float fdnAbs_[kMaxFdnLines]{};
+    // In-loop DC blocker on the FDN write path (docs/DSP_RULES.md §3); the room
+    // lines are the only loops where a 12 Hz highpass is phase-safe.
+    float fdnDcX_[kMaxFdnLines]{}, fdnDcY_[kMaxFdnLines]{};
+    float fdnDcR_ = 0.0f;
     float roomGain_ = 1;  // smoothed on/off
     bool  roomClear_ = true;
 };

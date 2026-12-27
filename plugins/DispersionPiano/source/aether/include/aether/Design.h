@@ -2,6 +2,7 @@
 // Coefficient design: converts the instrument description plus macro
 // parameters into filter coefficients. Runs off the audio thread.
 #include <array>
+#include <atomic>
 
 #include "Config.h"
 #include "Instrument.h"
@@ -120,6 +121,9 @@ struct DesignParams {
     int    modalFromKey = 64;          // keys >= this use modal strings
     bool   rigidBridge = false;        // test mode: no bridge coupling at all
     bool   horizontal = true;          // second polarisation (false: vertical plane only)
+    // Threads used to design the 88 keys. The per-key design is independent and
+    // bit-identical for any count; only the load path sets this > 1.
+    int    threads = 1;
     // radiation, microphones, room
     int    lid = 2;
     int    micPreset = 2;
@@ -156,8 +160,11 @@ int waveguideCapacity(double fs, int key);
 // Stretched tuning (partial-matched octaves blended with equal temperament).
 std::array<double, kNumKeys> computeTuning(const InstrumentDesc& d, double a4, double stretch, double lengthScale);
 
-// Full design of all coefficients. 'out' must be preallocated.
-void designAll(const InstrumentDesc& d, const DesignParams& p, CoeffSet& out, DesignCache* cache = nullptr);
+// Full design of all coefficients. 'out' must be preallocated. Returns false
+// (with 'out' left unpublished) if abortFlag was raised mid-design; the
+// caller must then discard 'out'. Checked per key, so an abort strands at
+// most one key of work and never a half-written cache entry.
+bool designAll(const InstrumentDesc& d, const DesignParams& p, CoeffSet& out, DesignCache* cache = nullptr, const std::atomic<bool>* abortFlag = nullptr);
 
 // Frequency of partial n of a stiff string whose first partial is f1.
 double partialHz(double f1, double B, int n);
