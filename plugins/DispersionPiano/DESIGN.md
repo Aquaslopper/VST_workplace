@@ -619,6 +619,43 @@ an assertion.
 clamp), and the reference render is bit-identical (`d00ca5bd2be111c2`). That
 closes the rule-compliance gap. It does not and cannot fix the artefact.
 
+### 8.9 Live parameter changes: why they popped, and what is still slow
+
+Reported: while a track runs, Stiffness and Strike Position "pop in seconds
+later". Two unrelated causes, measured separately.
+
+**Geometry (strike position, dispersion order, unison) - fixed.** Those values
+are applied by `retuneWaveguide()`, which rewrote **all 88 keys including the
+ones still ringing**. Moving the hammer taps of a sounding string re-reads the
+loop at a different point: that is the pop. A strike position also has no meaning
+for a strike that already happened.
+
+- `retuneWaveguide(p, onlyKey)` now skips any key with energy in its loops
+  (`aether::Engine::keySounding`) and records it in `pendingGeometry_[k]`; the key
+  picks up the new geometry on its **next strike** (`noteOn`), which is the only
+  moment the value is physically meaningful.
+- Measured (`bench_live`): largest sample jump in the 5 ms after a Strike Position
+  change while note 60 rings = **0.0076**, versus 0.0083 just before it - no
+  discontinuity. The next strike uses the pending geometry (flag clears).
+- One apply costs **0.38 ms** (88 keys), against a 0.167 ms chunk budget: a single
+  one-off stall, not a glitch source. The loss-only path costs 0.008 ms.
+
+**Stiffness - diagnosed, not yet fast.** It is not a delivery bug: the parameter
+triggers a full physical redesign of the instrument (wire diameter -> B ->
+dispersion fit per key) on the rebuild worker. Measured design times after the
+cost cuts: **3.6 s at 0.35, 10.5 s at 0.70, 8.9 s at 0.90**. That is exactly the
+"seconds later", and it lands as a step because the new set has different loop
+lengths - so a **5 ms fade-in at the swap** (`swapFadeLeft_`, only ever
+attenuating a discontinuity, never a limiter) now hides the click.
+
+Still open: the redesign itself must get cheaper. Candidates, in order:
+profile the per-key dispersion fit and reduce its iteration count; or cache the
+B -> fit mapping per key once at load and interpolate it in log-B (the mapping is
+smooth and monotone). Until then a stiffness change cannot be real-time, and the
+UI should say so rather than pretending.
+
+The reference render is unchanged by this work: hash `1c969981871dcdcc`.
+
 ### 8.8 The four cost cuts (owner-approved) and what they did to the burst
 
 Implemented together, measured after:

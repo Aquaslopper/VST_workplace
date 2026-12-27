@@ -731,6 +731,13 @@ public:
             releaseSoundingNote(prevSounding);
         soundingFor[static_cast<std::size_t>(origNote)] = static_cast<std::int16_t>(note);
 
+        // A key that kept the old geometry because it was still ringing picks up
+        // the pending strike/stages/unison values here, before the strike.
+        if (pendingGeometry_[static_cast<std::size_t>(keyIdx)])
+        {
+            retuneWaveguide(p, keyIdx);
+            pendingGeometry_[static_cast<std::size_t>(keyIdx)] = false;
+        }
         // Apply zero-alloc hammer/strike/dispersion/loss overrides for this strike!
         applyRealtimeCoreParams(p, 0.0);
 
@@ -988,8 +995,18 @@ public:
         }
 
         // Mandatory 8 Hz output DC blocker + user Gain + [-2.0, 2.0] hard safety clamp (NO hidden limiter!)
-        l = outDcL.process(l) * masterGain;
-        r = outDcR.process(r) * masterGain;
+        double fade = 1.0;
+        if (swapFadeLeft_ > 0)
+        {
+            // A stiffness redesign swaps in a coefficient set with different loop
+            // lengths; the buffers keep their old contents, so the first samples
+            // after the swap are a step. 5 ms of fade-in hides it. This is not a
+            // limiter: it only ever attenuates a discontinuity, never the signal.
+            fade = 1.0 - static_cast<double>(swapFadeLeft_) / static_cast<double>(kSwapFadeSamples);
+            --swapFadeLeft_;
+        }
+        l = outDcL.process(l) * masterGain * fade;
+        r = outDcR.process(r) * masterGain * fade;
         outL = sanitizeClamp(l, kMaxOutputClamp);
         outR = sanitizeClamp(r, kMaxOutputClamp);
     }
@@ -1074,6 +1091,7 @@ private:
         haveBaseKeys = true;
         baseGeneration = cs->generation;
         invalidateAppliedCache();
+        std::fill(std::begin(pendingGeometry_), std::end(pendingGeometry_), false);
     }
 
     void invalidateAppliedCache() noexcept
@@ -1127,7 +1145,7 @@ private:
     // with r < 1, so retuning cannot add loop energy; loop loss/gain
     // coefficients are untouched here. Modal keys (C6-C8) keep their
     // designed coefficients (no bend/stages/strike/unison retune).
-    void retuneWaveguide(const Params& p) noexcept
+    void retuneWaveguide(const Params& p, int onlyKey = -1) noexcept
     {
         auto* cs = core ? core->activeCoeffSetMutable() : nullptr;
         if (!cs)
@@ -1194,8 +1212,20 @@ private:
             hRhoGeneration = cs->generation;
         }
 
-        for (int k = 0; k < aether::kNumKeys; ++k)
+        const int kBegin = (onlyKey < 0) ? 0 : std::clamp(onlyKey, 0, aether::kNumKeys - 1);
+        const int kEnd   = (onlyKey < 0) ? aether::kNumKeys : kBegin + 1;
+        for (int k = kBegin; k < kEnd; ++k)
         {
+            // A ringing key keeps its geometry. Moving the hammer taps of a
+            // sounding string re-reads the loop at a different point: the note
+            // clicks and its pitch jumps. It gets the new geometry on its next
+            // strike (see noteOn), which is also the only moment where the strike
+            // position has a physical meaning.
+            if (onlyKey < 0 && core->keySounding(k))
+            {
+                pendingGeometry_[static_cast<std::size_t>(k)] = true;
+                continue;
+            }
             const auto& b = baseKeys[static_cast<std::size_t>(k)];
             if (b.model != aether::StringModel::Waveguide)
                 continue;
@@ -1365,7 +1395,10 @@ private:
         // Adopt a background-rebuilt coefficient set (stiffness thread) as
         // the new adapter base once the engine has swapped it in.
         if (auto* cs0 = core->activeCoeffSetMutable(); cs0 && cs0->generation != 0 && cs0->generation != baseGeneration)
+        {
             snapshotBaseFromActive();
+            swapFadeLeft_ = kSwapFadeSamples;   // hide the loop-length step
+        }
 
         // Action noise suite directly controlled by Noise / Scrape (0 -> exact 0.0 silence!)
         const float scr = static_cast<float>(safeClamp(static_cast<double>(p.scrape), 0.0, 1.0, 0.12));
@@ -1627,6 +1660,11 @@ private:
     unsigned hRhoGeneration = 0;
     int    lastRetuneStages = -1;
     float  lastRetuneStrikePos = -1.0f;
+    // Keys whose geometry was held back because they were ringing when the
+    // parameter changed. They are retuned one key at a time on their next strike.
+    bool   pendingGeometry_[aether::kNumKeys]{};
+    static constexpr int kSwapFadeSamples = 240;   // 5 ms at 48 kHz
+    int    swapFadeLeft_ = 0;
     float  lastRetuneUnisonCents = -1.0f;
     double lastRetuneBendRatio = -1.0;
 

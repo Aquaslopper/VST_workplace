@@ -110,6 +110,16 @@ public:
     void setForceProbe(int key, float* buffer, int capacity) { probeKey_ = key; probeBuf_ = buffer; probeCap_ = capacity; probeLen_ = 0; }
     int  forceProbeLength() const { return probeLen_; }
     const CoeffSet& activeCoefficients() const { return *slots_[audioSlot_]; }
+    // A key is sounding while it still has energy in its loops. Geometry changes
+    // (hammer taps, loop length, dispersion order) must not be applied to it
+    // mid-ring: the read taps would jump and the note would click. The adapter
+    // asks this before retuning.
+    bool keySounding(int key) const noexcept
+    {
+        if (key < 0 || key >= kNumKeys)
+            return false;
+        return chorus_[key].awakeSamples > 0;
+    }
     const InstrumentDesc& instrument() const { return desc_; }
     double sampleRate() const { return fs_; }
 
