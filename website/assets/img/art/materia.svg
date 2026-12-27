@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" role="img" aria-label="MATERIA CHAIN panel artwork">
+  <defs>
+    <linearGradient id="win" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0058b0"/>
+      <stop offset="1" stop-color="#000020"/>
+    </linearGradient>
+    <radialGradient id="glowTL" cx="0" cy="0" r="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#0058b0" stop-opacity="0.9"/><stop offset="1" stop-color="#0058b0" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowBR" cx="1" cy="1" r="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#000020" stop-opacity="0.9"/><stop offset="1" stop-color="#000020" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbFire" cx="0.35" cy="0.3" r="0.9">
+      <stop offset="0" stop-color="#ffb3ab"/><stop offset="0.45" stop-color="#e2483d"/><stop offset="1" stop-color="#7c1d16"/>
+    </radialGradient>
+    <radialGradient id="orbBolt" cx="0.35" cy="0.3" r="0.9">
+      <stop offset="0" stop-color="#fff3c4"/><stop offset="0.45" stop-color="#f2c230"/><stop offset="1" stop-color="#8a6d14"/>
+    </radialGradient>
+    <radialGradient id="orbWater" cx="0.35" cy="0.3" r="0.9">
+      <stop offset="0" stop-color="#c4e6ff"/><stop offset="0.45" stop-color="#3e9be0"/><stop offset="1" stop-color="#18507e"/>
+    </radialGradient>
+    <linearGradient id="rainbow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff3b30"/><stop offset="0.2" stop-color="#ff9500"/>
+      <stop offset="0.4" stop-color="#ffd60a"/><stop offset="0.6" stop-color="#32d74b"/>
+      <stop offset="0.8" stop-color="#0a84ff"/><stop offset="1" stop-color="#bf5af2"/>
+    </linearGradient>
+    <linearGradient id="knob" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a382f"/><stop offset="1" stop-color="#121110"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="800" fill="url(#win)"/>
+  <rect width="1200" height="800" fill="url(#glowTL)"/>
+  <rect width="1200" height="800" fill="url(#glowBR)"/>
+  <rect x="24" y="24" width="1152" height="752" fill="none" stroke="#eceef2" stroke-width="6"/>
+  <rect x="36" y="36" width="1128" height="728" fill="none" stroke="#06062e" stroke-width="3"/>
+
+  <text x="66" y="98" font-family="Satoshi, Arial, sans-serif" font-size="46" font-weight="700" fill="#000028">MATERIA CHAIN</text>
+  <text x="64" y="96" font-family="Satoshi, Arial, sans-serif" font-size="46" font-weight="700" fill="#ffffff">MATERIA CHAIN</text>
+  <text x="66" y="128" font-family="Satoshi, Arial, sans-serif" font-size="17" letter-spacing="6" fill="#eceef2" opacity="0.85">EQUIPPABLE ORB MULTI-FX</text>
+
+  <!-- Slot 1 : Fire -->
+  <g>
+    <rect x="60" y="150" width="260" height="420" fill="url(#win)" stroke="#eceef2" stroke-width="4"/>
+    <rect x="68" y="158" width="244" height="404" fill="none" stroke="#06062e" stroke-width="2"/>
+    <text x="84" y="190" font-family="Satoshi, Arial, sans-serif" font-size="19" font-weight="700" fill="#ffffff">SLOT 1</text>
+    <circle cx="190" cy="262" r="66" fill="url(#orbFire)" stroke="#ffb3ab" stroke-width="4"/>
+    <text x="190" y="272" text-anchor="middle" font-family="Satoshi, Arial, sans-serif" font-size="30" font-weight="700" fill="#ffffff">FIR</text>
+    <rect x="84" y="344" width="212" height="36" fill="#05056e" stroke="#eceef2" stroke-width="2"/>
+    <text x="190" y="369" text-anchor="middle" font-family="Satoshi, Arial, sans-serif" font-size="19" fill="#ffffff">Fire - Drive</text>
+    <circle cx="128" cy="444" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="128" y1="444" x2="146" y2="420" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="252" cy="444" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="252" y1="444" x2="252" y2="416" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="128" cy="524" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="128" y1="524" x2="112" y2="502" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="252" cy="524" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="252" y1="524" x2="268" y2="504" stroke="#eceef2" stroke-width="4"/>
+  </g>
+
+  <!-- Slot 2 : Bolt -->
+  <g>
+    <rect x="340" y="150" width="260" height="420" fill="url(#win)" stroke="#eceef2" stroke-width="4"/>
+    <rect x="348" y="158" width="244" height="404" fill="none" stroke="#06062e" stroke-width="2"/>
+    <text x="364" y="190" font-family="Satoshi, Arial, sans-serif" font-size="19" font-weight="700" fill="#ffffff">SLOT 2</text>
+    <circle cx="470" cy="262" r="66" fill="url(#orbBolt)" stroke="#fff3c4" stroke-width="4"/>
+    <circle cx="470" cy="262" r="74" fill="none" stroke="#5aa2ff" stroke-width="4"/>
+    <text x="470" y="272" text-anchor="middle" font-family="Satoshi, Arial, sans-serif" font-size="30" font-weight="700" fill="#101048">BLT</text>
+    <rect x="364" y="344" width="212" height="36" fill="#05056e" stroke="#eceef2" stroke-width="2"/>
+    <text x="470" y="369" text-anchor="middle" font-family="Satoshi, Arial, sans-serif" font-size="19" fill="#ffffff">Bolt - Delay</text>
+    <circle cx="408" cy="444" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="408" y1="444" x2="424" y2="420" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="532" cy="444" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="532" y1="444" x2="540" y2="418" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="408" cy="524" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="408" y1="524" x2="392" y2="502" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="532" cy="524" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="532" y1="524" x2="548" y2="504" stroke="#eceef2" stroke-width="4"/>
+  </g>
+
+  <!-- Slot 3 : Water -->
+  <g>
+    <rect x="620" y="150" width="260" height="420" fill="url(#win)" stroke="#eceef2" stroke-width="4"/>
+    <rect x="628" y="158" width="244" height="404" fill="none" stroke="#06062e" stroke-width="2"/>
+    <text x="644" y="190" font-family="Satoshi, Arial, sans-serif" font-size="19" font-weight="700" fill="#ffffff">SLOT 3</text>
+    <circle cx="750" cy="262" r="66" fill="url(#orbWater)" stroke="#c4e6ff" stroke-width="4"/>
+    <text x="750" y="272" text-anchor="middle" font-family="Satoshi, Arial, sans-serif" font-size="30" font-weight="700" fill="#ffffff">WTR</text>
+    <rect x="644" y="344" width="212" height="36" fill="#05056e" stroke="#eceef2" stroke-width="2"/>
+    <text x="750" y="369" text-anchor="middle" font-family="Satoshi, Arial, sans-serif" font-size="19" fill="#ffffff">Water - Chorus</text>
+    <circle cx="688" cy="444" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="688" y1="444" x2="706" y2="422" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="812" cy="444" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="812" y1="444" x2="812" y2="416" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="688" cy="524" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="688" y1="524" x2="672" y2="502" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="812" cy="524" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2"/>
+    <line x1="812" y1="524" x2="828" y2="504" stroke="#eceef2" stroke-width="4"/>
+  </g>
+
+  <!-- Slot 4 : Empty socket -->
+  <g>
+    <rect x="900" y="150" width="260" height="420" fill="url(#win)" stroke="#eceef2" stroke-width="4"/>
+    <rect x="908" y="158" width="244" height="404" fill="none" stroke="#06062e" stroke-width="2"/>
+    <text x="924" y="190" font-family="Satoshi, Arial, sans-serif" font-size="19" font-weight="700" fill="#ffffff">SLOT 4</text>
+    <circle cx="1030" cy="262" r="66" fill="#0a0a2e" stroke="#eceef2" stroke-width="4"/>
+    <circle cx="1030" cy="221" r="6" fill="#7a86b8"/><circle cx="1059" cy="233" r="6" fill="#7a86b8"/>
+    <circle cx="1071" cy="262" r="6" fill="#7a86b8"/><circle cx="1059" cy="291" r="6" fill="#7a86b8"/>
+    <circle cx="1030" cy="303" r="6" fill="#7a86b8"/><circle cx="1001" cy="291" r="6" fill="#7a86b8"/>
+    <circle cx="989" cy="262" r="6" fill="#7a86b8"/><circle cx="1001" cy="233" r="6" fill="#7a86b8"/>
+    <rect x="924" y="344" width="212" height="36" fill="#05056e" stroke="#eceef2" stroke-width="2"/>
+    <text x="1030" y="369" text-anchor="middle" font-family="Satoshi, Arial, sans-serif" font-size="19" fill="#ffffff">Empty</text>
+    <circle cx="968" cy="444" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2" opacity="0.45"/>
+    <circle cx="1092" cy="444" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2" opacity="0.45"/>
+    <circle cx="968" cy="524" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2" opacity="0.45"/>
+    <circle cx="1092" cy="524" r="36" fill="url(#knob)" stroke="#8a8578" stroke-width="2" opacity="0.45"/>
+  </g>
+
+  <!-- Support link bars -->
+  <rect x="322" y="240" width="16" height="44" fill="#5aa2ff" stroke="#eceef2" stroke-width="2"/>
+  <rect x="882" y="240" width="16" height="44" fill="#39466e" stroke="#eceef2" stroke-width="2"/>
+
+  <!-- Master / Limit window -->
+  <g>
+    <rect x="60" y="596" width="1080" height="148" fill="url(#win)" stroke="#eceef2" stroke-width="4"/>
+    <rect x="68" y="604" width="1064" height="132" fill="none" stroke="#06062e" stroke-width="2"/>
+    <text x="88" y="634" font-family="Satoshi, Arial, sans-serif" font-size="19" font-weight="700" fill="#ffffff">MASTER</text>
+    <text x="88" y="672" font-family="Satoshi, Arial, sans-serif" font-size="21" font-weight="700" fill="#ffffff">LIMIT</text>
+    <rect x="180" y="650" width="520" height="28" fill="#05052a" stroke="#eceef2" stroke-width="2"/>
+    <rect x="180" y="650" width="520" height="28" fill="url(#rainbow)"/>
+    <text x="716" y="672" font-family="Satoshi, Arial, sans-serif" font-size="22" font-weight="700" fill="#ffffff">100 %</text>
+    <text x="88" y="708" font-family="Satoshi, Arial, sans-serif" font-size="16" fill="#eceef2" opacity="0.85">Fill LIMIT with loud hits - then break it</text>
+    <rect x="800" y="640" width="300" height="48" fill="url(#win)" stroke="#eceef2" stroke-width="3"/>
+    <text x="950" y="672" text-anchor="middle" font-family="Satoshi, Arial, sans-serif" font-size="24" font-weight="700" fill="#ffd24a">LIMIT BREAK!</text>
+  </g>
+</svg>

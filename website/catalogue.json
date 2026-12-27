@@ -2563,6 +2563,105 @@
       "image": "assets/img/shots/deepverb.png",
       "imageLabel": "Editor screenshot",
       "assetMatch": "DeepVerb.vst3.7z"
+    },
+    {
+      "id": "materia-chain",
+      "name": "Materia Chain",
+      "tagline": "Equippable materia-orb multi-effect with Limit Break",
+      "kind": "Effect",
+      "kindBadge": "Effect · Multi-FX",
+      "blurb": "A four-slot multi-effect styled after Final Fantasy VII's menus: equip an orb in each slot (Fire drive, Bolt delay, Water chorus, Wind phaser, Ice gate, Earth crusher, Holy tilt), link slot pairs with blue Support materia, and fill the Limit gauge with loud hits to unleash a bounded Limit Break eruption. All art is drawn in code - no game assets.",
+      "highlights": [
+        "4 equippable materia slots in two joined pairs; 7 orb types (drive, feedback delay, chorus, phaser, gate, bit-crusher, tilt EQ) plus Empty",
+        "Support links (blue materia, faithful to FFVII): a linked orb gets Amount x1.25 (Bolt feedback never exceeds its 85% bound - its wet level rises instead) and Tone x1.5",
+        "Bolt delay follows the repo's canonical feedback loop: in-loop DC blocker, band-limiting, soft-clipped feedback product, 25 Hz glide - strictly lossy at every setting",
+        "Limit gauge fills from input level and leaks slowly; engaging Limit Break drains it over ~2.5 s while Fire gains +12 dB and every slot level rises 20% (all smoothed, all bounded)",
+        "FFVII window design researched from the original: four-corner blue gradient (TL 0/88/176 ... BR 0/0/32), white bevel, shadowed text, socket orbs - drawn entirely in code",
+        "Full Limit gauge shimmers rainbow, like the original game's bar; neutral setting (all Empty, Mix 100%) is bit-exact transparent",
+        "Per-slot Tone lowpass, master HPF / Mix / Output, mandatory +/-2.0 final safety clamp, float + double, no APVTS"
+      ],
+      "chips": [
+        "7 orb types",
+        "Support-linked pairs",
+        "Limit Break gauge",
+        "FF-style blue windows"
+      ],
+      "sections": [
+        {
+          "title": "Materia slots 1-4 (each identical)",
+          "rows": [
+            [
+              "Orb",
+              "Empty · Fire · Bolt · Water · Wind · Ice · Earth · Holy",
+              "Equips the slot: Fire = tanh drive, Bolt = feedback delay, Water = chorus, Wind = phaser, Ice = tremolo gate, Earth = bit-crusher, Holy = tilt EQ, Empty = slot bypassed."
+            ],
+            [
+              "Amount",
+              "0-100%",
+              "Per-orb meaning: Fire pre-gain 0..+24 dB (0% exactly linear), Bolt feedback 0..85%, Water depth 0..25 ms, Wind sweep 0..1.5 octaves, Ice gate depth, Earth bits 16..2, Holy tilt -12..+12 dB (50% flat)."
+            ],
+            [
+              "Time",
+              "1-1000 ms",
+              "Bolt: delay time. Water/Wind/Ice: LFO rate mapped from the knob (Water 0.05-8 Hz, Wind 0.05-6 Hz, Ice 0.1-20 Hz). Earth: sample-hold 200-20000 Hz. Unused (greyed) for Fire and Holy. The editor shows the live rate under each orb."
+            ],
+            [
+              "Tone",
+              "200 Hz - 18 kHz",
+              "One-pole lowpass after the orb's effect."
+            ],
+            [
+              "Level",
+              "0-125%",
+              "Slot gain (Fire/Ice/Earth/Holy) or wet level/mix (Bolt/Water/Wind)."
+            ]
+          ]
+        },
+        {
+          "title": "Support links & Limit",
+          "rows": [
+            [
+              "SUPPORT (per pair)",
+              "on/off",
+              "Blue-materia link between slots 1-2 and 3-4. When on and the first slot holds an orb, the linked orb's Amount rises x1.25 (clamped to its physical max; Bolt boosts wet level, never feedback) and its Tone x1.5."
+            ],
+            [
+              "LIMIT gauge",
+              "display only",
+              "Fills from post-HPF input level; leaks slowly in silence. At 100% the bar goes rainbow, like the original game."
+            ],
+            [
+              "LIMIT BREAK",
+              "on/off",
+              "While the gauge holds charge: Fire gains +12 dB, all slot levels x1.2, gauge drains over ~2.5 s from full, then disengages itself."
+            ]
+          ]
+        },
+        {
+          "title": "Master",
+          "rows": [
+            [
+              "HPF",
+              "0-100% · default 0%",
+              "High-pass before the slots: 0% is bypassed exactly, otherwise 10-250 Hz."
+            ],
+            [
+              "Mix",
+              "0-100% · default 100%",
+              "Parallel dry/wet between the post-HPF tap and the slot chain; ends are exact."
+            ],
+            [
+              "Output",
+              "-24 to +24 dB · default 0 dB",
+              "Output trim, before the mandatory +/-2.0 (+6 dBFS) safety clamp."
+            ]
+          ]
+        }
+      ],
+      "sourceUrl": "https://github.com/Aquaslopper/VST_workplace/tree/main/plugins/Materia",
+      "sourceLabel": "Source: plugins/Materia (+ DESIGN.md with the full parameter record and safety case)",
+      "imageFallback": "assets/img/art/materia.svg",
+      "assetMatch": "Materia.Chain.vst3.7z"
     }
   ]
 }
