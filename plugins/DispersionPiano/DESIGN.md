@@ -452,6 +452,41 @@ awake key, and an output stage with the radiation bank, 6 case modes, 4
 microphones × 15 paths, 5 early taps, 8 FDN lines and up to 11 EQ sections —
 all of it running whether or not anything is sounding (only the strings sleep).
 
+### 8.3 What the `Quality` switch actually does
+
+`Quality` is **not** a plugin feature and not a plugin parameter. It is part of
+the vendored AETHERHAMMER core (`Config.h`: `enum class Quality { Eco, Standard,
+High }`) and it is pinned to Standard in one place: `DispersionPianoDSP.h`,
+`core->setParam(aether::ParamId::Quality, 1.0f)`. It appears in no APVTS
+parameter, no preset, no XML tag and no UI element.
+
+Measured with `bench_engine.cpp fidelity <0|1|2>`, reading the design residual
+`KeyCoeffs::dispRmsCents` (how accurately the fitted allpass cascade reproduces
+the stiff-string partials — the audible quantity is inharmonicity error in cents):
+
+| Quality | dispersion sections | fit partials | inharmonicity error (mean / worst, 64 waveguide keys) | design time |
+|---|---|---|---|---|
+| Eco | 2 | 12 | 0.269 / **2.353** cents | 933 ms |
+| **Standard (pinned)** | 4 | 20 | **0.145 / 0.785** cents | 3 877 ms |
+| High | 8 | 40 | 0.206 / 1.424 cents | **32 734 ms** |
+
+Two findings worth keeping:
+
+1. **`High` is worse than `Standard`, and 8.5× slower.** Sixteen fit parameters
+   land in worse local minima than eight do. If the switch were ever exposed,
+   "High" would be the wrong default and the wrong label.
+2. **The soundboard-mode dimension of the switch is inert for this instrument:**
+   the plate model yields only 17 modes below 700 Hz, so the 32/64/100 limit
+   never binds. Only the dispersion cascade and, at `High`, the FDN line count
+   and radiation-bank density change anything.
+
+Switching the pin to Eco would cost fidelity: 2.35 cents worst-case error on the
+highest partials is audible as beating between unison strings, and the calibrated
+grand was fitted at Standard — Eco would no longer be the instrument that was
+calibrated. It would buy ~5 percentage points of CPU at 25 notes and ~3 s of load
+time. That is a sound decision, so the pin stays where the calibration put it
+until the owner says otherwise.
+
 Not done, because it is a sound/behaviour decision rather than a fix:
 - `Quality` (Eco 2 sections/32 board modes, High 8/100) exists in the engine but
   is hard-coded to Standard and is **not** a parameter, so users cannot trade

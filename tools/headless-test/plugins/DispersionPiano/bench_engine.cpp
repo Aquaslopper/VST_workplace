@@ -38,15 +38,16 @@ int main(int argc, char** argv) {
     if (argc < 2) { std::printf("usage: load <q> | cpu <bus> <horiz> <q> <notes>\n"); return 2; }
     const bool loadOnly = (std::string(argv[1]) == "load");
     const bool hashOnly = (std::string(argv[1]) == "hash");
-    const int quality = loadOnly ? std::atoi(argv[2]) : (hashOnly ? 1 : std::atoi(argv[4]));
+    const bool fidOnly  = (std::string(argv[1]) == "fidelity");
+    const int quality = loadOnly ? std::atoi(argv[2]) : (hashOnly ? 1 : (fidOnly ? std::atoi(argv[2]) : std::atoi(argv[4])));
 
     aether::EngineOptions opt;
     opt.workers = 0;
     opt.subBlock = 8;
     opt.modalFromKey = 64;
     opt.deferDesign = false;
-    opt.busMode = loadOnly ? 2 : (hashOnly ? 2 : std::atoi(argv[2]));
-    opt.horizontal = loadOnly ? true : (hashOnly ? true : (std::atoi(argv[3]) != 0));
+    opt.busMode = loadOnly ? 2 : (hashOnly || fidOnly ? 2 : std::atoi(argv[2]));
+    opt.horizontal = loadOnly ? true : (hashOnly || fidOnly ? true : (std::atoi(argv[3]) != 0));
     opt.sleepEnabled = true;
     opt.designThreads = loadOnly ? ((argc > 3) ? std::atoi(argv[3]) : 1)
                                  : ((argc > 8) ? std::atoi(argv[8]) : 1);
@@ -86,6 +87,27 @@ int main(int argc, char** argv) {
             }
         }
         std::printf("hash threads=%d : %016llx\n", opt.designThreads, h);
+        return 0;
+    }
+    if (std::string(argv[1]) == "fidelity") {   // argv[2] = quality
+        const int ql = std::atoi(argv[2]);
+        e.setParam(aether::ParamId::Quality, float(ql));
+        opt.modalFromKey = 64;
+        e.prepare(sr, 8, opt);
+        e.updateCoefficients();
+        auto* cs = e.activeCoeffSetMutable();
+        if (!cs) { std::printf("no coeff set\n"); return 1; }
+        double worst = 0, sum = 0; int n = 0, sections = 0, partials = 0, board = cs->board.numModes;
+        for (int k = 0; k < aether::kNumKeys; ++k) {
+            const auto& kc = cs->keys[std::size_t(k)];
+            if (kc.dispM <= 0) continue;
+            worst = std::max(worst, double(kc.dispRmsCents));
+            sum += double(kc.dispRmsCents); ++n;
+            sections = kc.dispM; partials = kc.dispFitPartials;
+        }
+        std::printf("quality %d : dispersion sections %d, fit partials %2d, board modes %3d | "
+                    "inharmonicity error: mean %.3f cents, worst %.3f cents (over %d waveguide keys)\n",
+                    ql, sections, partials, board, n ? sum / n : 0.0, worst, n);
         return 0;
     }
     const int notes = std::atoi(argv[5]);
