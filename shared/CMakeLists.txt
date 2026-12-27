@@ -11,6 +11,8 @@ juce_add_binary_data(PluginUIAssets
 add_library(PluginUI STATIC
     source/HardwareLookAndFeel.cpp
     source/HardwareLookAndFeel.h
+    source/PianoLookAndFeel.cpp
+    source/PianoLookAndFeel.h
     source/BasePluginEditor.cpp
     source/BasePluginEditor.h
 )

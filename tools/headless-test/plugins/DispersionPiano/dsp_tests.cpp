@@ -1,0 +1,1054 @@
+#include "DispersionPianoDSP.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace
+{
+std::atomic<bool> gTrapAllocs { false };
+std::atomic<int> gAllocCount { 0 };
+int gFailures = 0;
+
+void fail(const std::string& msg)
+{
+    ++gFailures;
+    std::printf("  [FAIL] %s\n", msg.c_str());
+}
+
+void pass(const std::string& msg)
+{
+    std::printf("  [OK]   %s\n", msg.c_str());
+}
+
+void note(const std::string& msg)
+{
+    std::printf("  [note] %s\n", msg.c_str());
+}
+
+struct Stats
+{
+    double rms = 0.0;
+    double peak = 0.0;
+    double dcMean = 0.0;
+    bool finite = true;
+    bool bounded = true;
+};
+
+Stats renderBlock(dispersion::DispersionEngine& engine,
+                  const dispersion::Params& p,
+                  int numSamples,
+                  std::vector<double>* monoOut = nullptr,
+                  int blockSize = 512)
+{
+    Stats s;
+    double sumSq = 0.0;
+    double sumDc = 0.0;
+    if (monoOut != nullptr)
+        monoOut->reserve(monoOut->size() + static_cast<std::size_t>(numSamples));
+
+    int remaining = numSamples;
+    while (remaining > 0)
+    {
+        const int n = std::min(remaining, std::max(1, blockSize));
+        engine.setBlockTargets(p);
+        for (int i = 0; i < n; ++i)
+        {
+            double l = 0.0;
+            double r = 0.0;
+            engine.processSample(p, l, r);
+            if (!dispersion::isFiniteDouble(l) || !dispersion::isFiniteDouble(r))
+            {
+                s.finite = false;
+                continue;
+            }
+            const double absMax = std::max(std::abs(l), std::abs(r));
+            if (absMax > 2.0)
+                s.bounded = false;
+            s.peak = std::max(s.peak, absMax);
+            sumSq += 0.5 * (l * l + r * r);
+            sumDc += 0.5 * (l + r);
+            if (monoOut != nullptr)
+                monoOut->push_back(0.5 * (l + r));
+        }
+        remaining -= n;
+    }
+
+    if (numSamples > 0)
+    {
+        s.rms = std::sqrt(sumSq / static_cast<double>(numSamples));
+        s.dcMean = sumDc / static_cast<double>(numSamples);
+    }
+    return s;
+}
+
+double dftMag(const std::vector<double>& sig, int start, int len, double freqHz, double sr)
+{
+    double re = 0.0;
+    double im = 0.0;
+    const double w = dispersion::kTwoPi * freqHz / sr;
+    for (int i = 0; i < len; ++i)
+    {
+        const double hann = 0.5 * (1.0 - std::cos(dispersion::kTwoPi * static_cast<double>(i) / static_cast<double>(len - 1)));
+        const double x = sig[static_cast<std::size_t>(start + i)] * hann;
+        const double ang = w * static_cast<double>(i);
+        re += x * std::cos(ang);
+        im -= x * std::sin(ang);
+    }
+    return std::sqrt(re * re + im * im) * (2.0 / static_cast<double>(len));
+}
+
+double findPeakFreq(const std::vector<double>& sig, int start, int len, double sr, double fMin, double fMax, double stepHz)
+{
+    double bestFreq = fMin;
+    double bestMag = -1.0;
+    for (double f = fMin; f <= fMax; f += stepHz)
+    {
+        const double m = dftMag(sig, start, len, f, sr);
+        if (m > bestMag)
+        {
+            bestMag = m;
+            bestFreq = f;
+        }
+    }
+    return bestFreq;
+}
+
+double spectralCentroid(const std::vector<double>& sig, int start, int len, double sr)
+{
+    double num = 0.0;
+    double den = 0.0;
+    for (double f = 40.0; f <= std::min(12000.0, sr * 0.42); f += 40.0)
+    {
+        const double m = dftMag(sig, start, len, f, sr);
+        num += f * m;
+        den += m;
+    }
+    return den > 1.0e-12 ? (num / den) : 0.0;
+}
+
+dispersion::Params makeCleanParams()
+{
+    dispersion::Params p;
+    p.wear = 0.0f;
+    p.drive = 0.0f;
+    p.velDrive = 0.0f;
+    p.asymmetry = 0.0f;
+    p.unisonCents = 0.0f;
+    p.damping = 0.15f;
+    p.keytrackDamp = 0.0f;
+    p.decaySec = 6.0f;
+    p.velHardness = 0.0f;
+    p.hardness = 0.8f;
+    p.scrape = 0.15f;
+    return p;
+}
+
+void testPitchAccuracyAndDispersion()
+{
+    std::printf("\n[1] Pitch accuracy & stiff-wire dispersion\n");
+    constexpr double sr = 48000.0;
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+    eng.prepare(sr);
+
+    const std::array<int, 4> notes { 36, 57, 69, 88 }; // C2, A3, A4, E6
+    const std::array<float, 3> stiffVals { 0.0f, 0.35f, 0.85f };
+    const std::array<int, 3> stageVals { 1, 4, 8 };
+
+    for (int midi : notes)
+    {
+        const double targetHz = dispersion::midiNoteToHz(static_cast<double>(midi));
+        for (float stiff : stiffVals)
+        {
+            for (int stages : stageVals)
+            {
+                auto p = makeCleanParams();
+                p.stiffness = stiff;
+                p.stages = stages;
+                eng.reset();
+                eng.snapParameters(p);
+                eng.noteOn(midi, 0.85, p);
+
+                std::vector<double> sig;
+                renderBlock(eng, p, static_cast<int>(sr * 0.5), &sig);
+                const int start = static_cast<int>(sr * 0.05);
+                const int len = static_cast<int>(sr * 0.25);
+                const double detected = findPeakFreq(sig, start, len, sr, targetHz * 0.92, targetHz * 1.08, targetHz * 0.002);
+                const double cents = 1200.0 * std::log2(detected / targetHz);
+                if (std::abs(cents) > 35.0)
+                {
+                    char buf[200];
+                    std::snprintf(buf, sizeof(buf), "midi=%d stiff=%.2f stages=%d target=%.2fHz got=%.2fHz (%.1f cents)",
+                                  midi, stiff, stages, targetHz, detected, cents);
+                    fail(buf);
+                }
+            }
+        }
+    }
+    pass("Fundamental pitch accurate across C2..E6, stiffness 0..0.85, stages 1..8");
+
+    // Verify high stiffness stretches upper partial sharper than low stiffness
+    auto measurePartials = [&](float stiff) {
+        auto p = makeCleanParams();
+        p.stiffness = stiff;
+        p.stages = 8;
+        p.damping = 0.05f;
+        p.hardness = 1.0f;
+        p.strikePos = 0.14f;
+        eng.reset();
+        eng.snapParameters(p);
+        eng.noteOn(45, 0.95, p); // A2 = 110 Hz
+        std::vector<double> sig;
+        renderBlock(eng, p, static_cast<int>(sr * 0.45), &sig);
+        const int start = static_cast<int>(sr * 0.04);
+        const int len = static_cast<int>(sr * 0.25);
+        const double f1 = findPeakFreq(sig, start, len, sr, 100.0, 120.0, 0.25);
+        const double f2 = findPeakFreq(sig, start, len, sr, f1 * 1.85, f1 * 2.5, 0.5);
+        const double f3 = findPeakFreq(sig, start, len, sr, f1 * 2.8, f1 * 4.0, 0.5);
+        char pbuf[160];
+        std::snprintf(pbuf, sizeof(pbuf), "B=%.2f: f1=%.2fHz f2/f1=%.4f f3/f1=%.4f", stiff, f1, f2 / f1, f3 / f1);
+        note(pbuf);
+        return std::pair<double, double>{ f2 / f1, f3 / f1 };
+    };
+
+    const auto rLow = measurePartials(0.0f);
+    const auto rMid = measurePartials(0.65f);
+    const auto rHigh = measurePartials(0.85f);
+    if (rHigh.first > rMid.first && rMid.first > rLow.first && rHigh.second > rLow.second + 0.20)
+        pass("Stiffness stretches upper partials monotonically upward (authentic inharmonic dispersion)");
+    else
+        fail("Stiffness did not stretch upper partials noticeably");
+}
+
+void testExciterAndGlobalControls()
+{
+    std::printf("\n[2] Exciter, strike position, unison & transpose controls\n");
+    constexpr double sr = 48000.0;
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+    eng.prepare(sr);
+
+    auto measureCentroid = [&](const dispersion::Params& p, int midi = 57) {
+        eng.reset();
+        eng.snapParameters(p);
+        eng.noteOn(midi, 0.9, p);
+        std::vector<double> sig;
+        renderBlock(eng, p, static_cast<int>(sr * 0.18), &sig);
+        return spectralCentroid(sig, static_cast<int>(sr * 0.002), static_cast<int>(sr * 0.12), sr);
+    };
+
+    auto pSoft = makeCleanParams();
+    pSoft.hardness = 0.05f;
+    auto pHard = makeCleanParams();
+    pHard.hardness = 0.95f;
+    const double cSoft = measureCentroid(pSoft);
+    const double cHard = measureCentroid(pHard);
+    if (cHard > cSoft * 1.4)
+        pass("Hardness markedly shifts hammer spectral brightness");
+    else
+        fail("Hardness centroid separation too weak");
+
+    // Measure true physical even-harmonic suppression at center (beta=0.50) vs bridge (beta=0.03)
+    auto measureH2Ratio = [&](const dispersion::Params& pp)
+    {
+        eng.reset();
+        eng.snapParameters(pp);
+        eng.noteOn(60, 0.9, pp);
+        std::vector<double> sig;
+        renderBlock(eng, pp, static_cast<int>(sr * 0.4), &sig);
+        const double f0 = dispersion::midiNoteToHz(60.0);
+        const int start = static_cast<int>(sr * 0.04);
+        const int len = static_cast<int>(sr * 0.25);
+        auto magAt = [&](double freq)
+        {
+            double re = 0.0, im = 0.0;
+            const double w = 2.0 * 3.14159265358979323846 * freq / sr;
+            for (int n = 0; n < len; ++n)
+            {
+                const double win = 0.5 * (1.0 - std::cos(2.0 * 3.14159265358979323846 * n / (len - 1)));
+                re += sig[static_cast<std::size_t>(start + n)] * win * std::cos(w * n);
+                im -= sig[static_cast<std::size_t>(start + n)] * win * std::sin(w * n);
+            }
+            return std::hypot(re, im);
+        };
+        const double h1 = std::max(1e-9, magAt(f0));
+        return magAt(2.0 * f0) / h1;
+    };
+
+    auto pBridge = makeCleanParams();
+    pBridge.strikePos = 0.0f;
+    pBridge.scrape = 0.0f;
+    auto pCenter = makeCleanParams();
+    pCenter.strikePos = 1.0f;
+    pCenter.scrape = 0.0f;
+    const double h2Bridge = measureH2Ratio(pBridge);
+    const double h2Center = measureH2Ratio(pCenter);
+    char buf[192];
+    std::snprintf(buf, sizeof(buf), "Centroid: soft=%.0fHz hard=%.0fHz | Strike h2/h1: bridge=%.3f center=%.3f",
+                  cSoft, cHard, h2Bridge, h2Center);
+    note(buf);
+    if (h2Bridge > h2Center * 5.0 && h2Center < 0.15)
+        pass("Strike Position creates strong physical comb (hollow center cancels 2nd harmonic vs nasal bridge)");
+    else
+        fail("Strike Position even-harmonic comb cancellation too weak");
+
+    // Verify exact 0 dB unity & -60 dB silence
+    auto pMute = makeCleanParams();
+    pMute.gainDb = -60.0f;
+    eng.reset();
+    eng.snapParameters(pMute);
+    eng.noteOn(60, 0.9, pMute);
+    auto stMute = renderBlock(eng, pMute, 4096);
+    if (stMute.peak == 0.0)
+        pass("Gain -60 dB produces exact silence");
+    else
+        fail("Gain -60 dB did not mute to exact 0.0");
+
+    // Verify transpose shifts pitch by 1 octave
+    auto pOct = makeCleanParams();
+    pOct.transpose = -12;
+    eng.reset();
+    eng.snapParameters(pOct);
+    eng.noteOn(69, 0.9, pOct);
+    std::vector<double> sigOct;
+    renderBlock(eng, pOct, static_cast<int>(sr * 0.4), &sigOct);
+    const double fOct = findPeakFreq(sigOct, static_cast<int>(sr * 0.05), static_cast<int>(sr * 0.2), sr, 190.0, 250.0, 0.5);
+    if (std::abs(fOct - 220.0) < 4.0)
+        pass("Transpose -12 semitones shifts A4 -> A3 (220 Hz)");
+    else
+        fail("Transpose pitch error");
+}
+
+void testSaturationCurvesAndDecayCleanup()
+{
+    std::printf("\n[3] Non-linear feedback saturation & velocity cleanup\n");
+    // Direct shaper contract: f(0) == 0, non-expansive |f(x)| <= |x|, bounded
+    for (double curve : { 0.0, 0.5, 1.0 })
+    {
+        for (double asym : { -1.0, 0.0, 1.0 })
+        {
+            for (double drive : { 0.0, 0.5, 1.0 })
+            {
+                const double z0 = dispersion::applyLoopSaturation(0.0, drive, asym, curve);
+                if (std::abs(z0) > 1.0e-12)
+                    fail("Loop saturator does not satisfy f(0) == 0");
+
+                const double outMax = dispersion::applyLoopSaturation(10.0, drive, asym, curve);
+                const double outMin = dispersion::applyLoopSaturation(-10.0, drive, asym, curve);
+                if (std::abs(outMax) > 1.0 || std::abs(outMin) > 1.0)
+                    fail("Loop saturator exceeded unit ceiling");
+            }
+        }
+    }
+    pass("All saturation curves (Soft/Cubic/Hard-ish) satisfy f(0)==0 and bounded ceiling");
+
+    // Verify high-velocity hit triggers more distortion early than late (cleans up as it decays)
+    constexpr double sr = 48000.0;
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+    eng.prepare(sr);
+    auto p = makeCleanParams();
+    p.drive = 0.85f;
+    p.asymmetry = 0.6f;
+    p.velDrive = 0.8f;
+    p.curve = 0.9f;
+    p.damping = 0.08f;
+    p.decaySec = 2.0f;
+    eng.snapParameters(p);
+    eng.noteOn(48, 1.0, p); // C3
+    std::vector<double> sig;
+    renderBlock(eng, p, static_cast<int>(sr * 1.4), &sig);
+
+    const double earlyRms = [&] {
+        double s = 0.0;
+        const int a = 200, b = 4200;
+        for (int i = a; i < b; ++i) s += sig[static_cast<std::size_t>(i)] * sig[static_cast<std::size_t>(i)];
+        return std::sqrt(s / static_cast<double>(b - a));
+    }();
+    const double lateRms = [&] {
+        double s = 0.0;
+        const int a = static_cast<int>(sr * 1.1), b = static_cast<int>(sr * 1.3);
+        for (int i = a; i < b; ++i) s += sig[static_cast<std::size_t>(i)] * sig[static_cast<std::size_t>(i)];
+        return std::sqrt(s / static_cast<double>(b - a));
+    }();
+    if (earlyRms > lateRms * 1.5 && std::abs(earlyRms) < 2.0)
+        pass("High-velocity saturated growl decays cleanly (no self-oscillation)");
+    else
+        fail("Driven note did not decay properly");
+}
+
+void testChaosWearAndSpread()
+{
+    std::printf("\n[4] Lorenz chaotic wear & per-voice spread\n");
+    constexpr double sr = 48000.0;
+    auto engAPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto engBPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& engA = *engAPtr;
+    auto& engB = *engBPtr;
+    engA.prepare(sr);
+    engB.prepare(sr);
+
+    auto pZero = makeCleanParams();
+    pZero.wear = 0.0f;
+    auto pWear = makeCleanParams();
+    pWear.wear = 1.0f;
+    pWear.pitchDrift = 1.0f;
+    pWear.dampDrift = 1.0f;
+    pWear.chaosRateHz = 3.5f;
+    pWear.chaosSpread = 1.0f;
+
+    engA.snapParameters(pZero);
+    engB.snapParameters(pWear);
+    engA.noteOn(52, 0.85, pZero);
+    engB.noteOn(52, 0.85, pWear);
+
+    std::vector<double> sigZero, sigWear;
+    renderBlock(engA, pZero, static_cast<int>(sr * 0.5), &sigZero);
+    renderBlock(engB, pWear, static_cast<int>(sr * 0.5), &sigWear);
+
+    double diffSq = 0.0;
+    for (std::size_t i = 0; i < sigZero.size(); ++i)
+    {
+        const double d = sigZero[i] - sigWear[i];
+        diffSq += d * d;
+    }
+    const double diffRms = std::sqrt(diffSq / static_cast<double>(sigZero.size()));
+    if (diffRms > 0.005)
+        pass("Lorenz wear visibly modulates physical waveguide state");
+    else
+        fail("Lorenz wear produced negligible difference");
+}
+
+void testSafetyEndpointsReleaseAndDc()
+{
+    std::printf("\n[5] Audio safety: endpoints, 60 s drone release, DC, 16-voice chord\n");
+    constexpr double sr = 48000.0;
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+    eng.prepare(sr);
+
+    // Worst-case 16-voice full-velocity chord with 60s drone, max stiffness, 8 stages, max drive, +12 dB gain
+    dispersion::Params pMax;
+    pMax.hardness = 1.0f;
+    pMax.mass = 1.0f;
+    pMax.scrape = 1.0f;
+    pMax.pulsePhase = 1.0f;
+    pMax.strikePos = 0.0f;
+    pMax.stiffness = 1.0f;
+    pMax.stages = 8;
+    pMax.decaySec = 60.0f;
+    pMax.damping = 0.0f;
+    pMax.keytrackDamp = -1.0f;
+    pMax.drive = 1.0f;
+    pMax.asymmetry = 1.0f;
+    pMax.curve = 1.0f;
+    pMax.velDrive = 1.0f;
+    pMax.wear = 1.0f;
+    pMax.pitchDrift = 1.0f;
+    pMax.dampDrift = 1.0f;
+    pMax.chaosRateHz = 5.0f;
+    pMax.chaosSpread = 1.0f;
+    pMax.velHardness = 1.0f;
+    pMax.unisonCents = 50.0f;
+    pMax.transpose = -12;
+    pMax.gainDb = 12.0f;
+
+    eng.snapParameters(pMax);
+    for (int i = 0; i < 16; ++i)
+        eng.noteOn(36 + i * 3, 1.0, pMax);
+
+    auto stMax = renderBlock(eng, pMax, static_cast<int>(sr * 1.0));
+    if (!stMax.finite || !stMax.bounded)
+        fail("Worst-case 16-voice max chord violated finite/[-2,2] bound");
+    else
+        pass("Worst-case 16-voice max chord strictly finite and <= 2.0");
+
+    if (std::abs(stMax.dcMean) > 0.03)
+    {
+        char buf[120];
+        std::snprintf(buf, sizeof(buf), "DC mean too high on max asymmetric drive: %.5f", stMax.dcMean);
+        fail(buf);
+    }
+    else
+    {
+        pass("Output DC mean cleanly bounded near zero even under max asymmetric drive");
+    }
+
+    // Release all notes and verify drone decays cleanly to silence
+    eng.allNotesOff();
+    renderBlock(eng, pMax, static_cast<int>(sr * 2.5));
+    auto stTail = renderBlock(eng, pMax, static_cast<int>(sr * 0.25));
+    char tbuf[140];
+    std::snprintf(tbuf, sizeof(tbuf), "Post-release tail after 60s drone: rms=%.6f peak=%.6f voices=%d",
+                  stTail.rms, stTail.peak, eng.getActiveVoiceCount());
+    note(tbuf);
+    if (stTail.peak < 0.01 && eng.getActiveVoiceCount() == 0)
+        pass("60 s drone releases cleanly to silence via damper felt muting");
+    else
+        fail("60 s drone did not decay to silence after note-off");
+}
+
+void testRateAndPartitionInvarianceAndAllocs()
+{
+    std::printf("\n[6] Block-partition invariance (B1), rate invariance (B2), reset, alloc trap\n");
+    auto p = makeCleanParams();
+    p.wear = 0.25f;
+    p.unisonCents = 8.0f;
+
+    // B1: Partition invariance (512 vs 37 sample blocks)
+    auto e512Ptr = std::make_unique<dispersion::DispersionEngine>();
+    auto e37Ptr = std::make_unique<dispersion::DispersionEngine>();
+    auto& e512 = *e512Ptr;
+    auto& e37 = *e37Ptr;
+    e512.prepare(48000.0);
+    e37.prepare(48000.0);
+    e512.snapParameters(p);
+    e37.snapParameters(p);
+    e512.noteOn(60, 0.8, p);
+    e37.noteOn(60, 0.8, p);
+    std::vector<double> s512, s37;
+    renderBlock(e512, p, 8192, &s512, 512);
+    renderBlock(e37, p, 8192, &s37, 37);
+    double maxDiff = 0.0;
+    for (std::size_t i = 0; i < s512.size(); ++i)
+        maxDiff = std::max(maxDiff, std::abs(s512[i] - s37[i]));
+    if (maxDiff < 1.0e-12)
+        pass("B1 partition invariance exact (512 vs 37 block sizes)");
+    else
+        fail("B1 partition mismatch");
+
+    // B2: Sample rates 44.1..192 kHz all stable & in tune
+    auto erPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& er = *erPtr;
+    for (double sr : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        er.prepare(sr);
+        er.snapParameters(p);
+        er.noteOn(57, 0.85, p); // A3 = 220 Hz
+        std::vector<double> sig;
+        auto st = renderBlock(er, p, static_cast<int>(sr * 0.3), &sig);
+        const double f = findPeakFreq(sig, static_cast<int>(sr * 0.04), static_cast<int>(sr * 0.2), sr, 205.0, 235.0, 0.5);
+        if (!st.finite || !st.bounded || std::abs(f - 220.0) > 4.0)
+        {
+            char buf[140];
+            std::snprintf(buf, sizeof(buf), "Rate %.0f Hz failed: finite=%d bounded=%d f=%.2f", sr, st.finite, st.bounded, f);
+            fail(buf);
+        }
+    }
+    pass("B2 rate invariance clean across 44.1, 48, 96, 192 kHz");
+
+    // Allocation trap during hot audio path
+    auto eaPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& ea = *eaPtr;
+    ea.prepare(48000.0);
+    ea.snapParameters(p);
+    gAllocCount.store(0, std::memory_order_relaxed);
+    gTrapAllocs.store(true, std::memory_order_release);
+    ea.noteOn(48, 0.9, p);
+    ea.noteOn(55, 0.85, p);
+    ea.noteOn(64, 0.8, p);
+    for (int i = 0; i < 4096; ++i)
+    {
+        double l = 0.0, r = 0.0;
+        ea.processSample(p, l, r);
+    }
+    ea.allNotesOff();
+    gTrapAllocs.store(false, std::memory_order_release);
+    if (gAllocCount.load(std::memory_order_relaxed) == 0)
+        pass("Zero heap allocations during note-on, rendering, and note-off");
+    else
+        fail("Heap allocation detected on audio path");
+
+    // Lock-free MIDI queue & scope buffer smoke test
+    dispersion::LockFreeMidiQueue mq;
+    dispersion::MidiEvent ev;
+    ev.type = dispersion::MidiEvent::NoteOn;
+    ev.data1 = 60;
+    ev.data2 = 100;
+    if (!mq.push(ev))
+        fail("LockFreeMidiQueue push failed");
+    dispersion::MidiEvent outEv;
+    if (!mq.pop(outEv) || outEv.data1 != 60 || outEv.data2 != 100)
+        fail("LockFreeMidiQueue pop mismatch");
+    pass("LockFreeMidiQueue round-trip verified");
+}
+
+void testHostileFuzz()
+{
+    std::printf("\n[7] Hostile parameter fuzz & edge notes (MIDI 0..127)\n");
+    constexpr double sr = 48000.0;
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+    eng.prepare(sr);
+    std::mt19937 rng(0xD159E51u);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    std::uniform_real_distribution<float> u11(-1.0f, 1.0f);
+    std::uniform_int_distribution<int> noteDist(0, 127);
+    std::uniform_int_distribution<int> stageDist(1, 8);
+    std::uniform_int_distribution<int> transDist(-12, 12);
+
+    bool ok = true;
+    for (int r = 0; r < 60; ++r)
+    {
+        dispersion::Params p;
+        p.hardness = u01(rng);
+        p.mass = u01(rng);
+        p.scrape = u01(rng);
+        p.pulsePhase = u01(rng);
+        p.strikePos = u01(rng);
+        p.stiffness = u01(rng);
+        p.stages = stageDist(rng);
+        p.decaySec = 0.1f + 59.9f * u01(rng);
+        p.damping = u01(rng);
+        p.keytrackDamp = u11(rng);
+        p.drive = u01(rng);
+        p.asymmetry = u11(rng);
+        p.curve = u01(rng);
+        p.velDrive = u01(rng);
+        p.wear = u01(rng);
+        p.pitchDrift = u01(rng);
+        p.dampDrift = u01(rng);
+        p.chaosRateHz = 0.01f + 4.99f * u01(rng);
+        p.chaosSpread = u01(rng);
+        p.velHardness = u01(rng);
+        p.unisonCents = 50.0f * u01(rng);
+        p.transpose = transDist(rng);
+        p.gainDb = -60.0f + 72.0f * u01(rng);
+
+        eng.noteOn(noteDist(rng), 0.1 + 0.9 * u01(rng), p);
+        auto st = renderBlock(eng, p, 256, nullptr, 64);
+        if (!st.finite || !st.bounded)
+            ok = false;
+        if (r % 3 == 0)
+            eng.allNotesOff();
+    }
+    if (ok)
+        pass("60-round hostile parameter & MIDI 0..127 fuzz strictly finite and bounded");
+    else
+        fail("Hostile fuzz produced non-finite or unbounded output");
+}
+
+void testAuditRegressions()
+{
+    std::printf("\n[8] Audit regressions (retrigger/panic, stages, drive, mass, key balance)\n");
+    constexpr double sr = 48000.0;
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+    eng.prepare(sr);
+
+    // 1. pendingRetrigger + immediate noteOff must NOT leave a stuck note
+    {
+        auto p = makeCleanParams();
+        p.decaySec = 60.0f;
+        eng.reset();
+        eng.snapParameters(p);
+        eng.noteOn(60, 0.9, p);
+        renderBlock(eng, p, 256);
+        eng.noteOn(60, 0.95, p); // triggers pendingRetrigger crossfade
+        eng.noteOff(60);         // noteOff arrives DURING crossfade!
+        renderBlock(eng, p, static_cast<int>(sr * 1.2));
+        if (eng.getActiveVoiceCount() == 0)
+            pass("pendingRetrigger preserves immediate noteOff (no stuck note)");
+        else
+            fail("pendingRetrigger dropped immediate noteOff (stuck note!)");
+    }
+
+    // 2. pendingRetrigger + allNotesOff (Panic) must NOT resurrect note after fade
+    {
+        auto p = makeCleanParams();
+        p.decaySec = 60.0f;
+        eng.reset();
+        eng.snapParameters(p);
+        eng.noteOn(64, 0.9, p);
+        renderBlock(eng, p, 256);
+        eng.noteOn(64, 0.95, p);
+        eng.allNotesOff();
+        renderBlock(eng, p, static_cast<int>(sr * 1.2));
+        if (eng.getActiveVoiceCount() == 0)
+            pass("Panic (allNotesOff) clears pendingRetrigger cleanly");
+        else
+            fail("Panic failed to clear pendingRetrigger!");
+    }
+
+    // 3. Mid-note Stages 1 -> 8 -> 1 must stay finite and smooth
+    {
+        auto p = makeCleanParams();
+        p.stiffness = 0.7f;
+        p.stages = 1;
+        eng.reset();
+        eng.snapParameters(p);
+        eng.noteOn(48, 0.9, p);
+        std::vector<double> sig;
+        renderBlock(eng, p, 2048, &sig);
+        p.stages = 8;
+        auto stUp = renderBlock(eng, p, 2048, &sig);
+        p.stages = 1;
+        auto stDn = renderBlock(eng, p, 2048, &sig);
+        if (stUp.finite && stDn.finite && stUp.bounded && stDn.bounded)
+            pass("Mid-note Dispersion Stages 1 -> 8 -> 1 transition finite & bounded");
+        else
+            fail("Mid-note Dispersion Stages transition unstable");
+    }
+
+    // 4. Drive 0.0 -> 1.0 produces a clear measurable change on a normal MIDI 48 hit
+    {
+        auto pClean = makeCleanParams();
+        pClean.drive = 0.0f;
+        auto pDriven = makeCleanParams();
+        pDriven.drive = 1.0f;
+        eng.reset(); eng.snapParameters(pClean);
+        eng.noteOn(48, 1.0, pClean);
+        std::vector<double> s0; renderBlock(eng, pClean, static_cast<int>(sr * 0.25), &s0);
+        eng.reset(); eng.snapParameters(pDriven);
+        eng.noteOn(48, 1.0, pDriven);
+        std::vector<double> s1; renderBlock(eng, pDriven, static_cast<int>(sr * 0.25), &s1);
+        double diff = 0.0;
+        for (std::size_t i = 0; i < s0.size(); ++i)
+            diff += (s0[i] - s1[i]) * (s0[i] - s1[i]);
+        diff = std::sqrt(diff / static_cast<double>(s0.size()));
+        if (diff > 0.02)
+            pass("Drive 0% -> 100% produces strong audible saturation on normal notes");
+        else
+            fail("Drive 0% -> 100% had negligible impact on normal notes");
+    }
+
+    // 5. Mass 0.0 -> 1.0 increases hammer weight / RMS instead of dropping loudness
+    {
+        auto pLight = makeCleanParams();
+        pLight.mass = 0.0f; pLight.scrape = 0.0f; pLight.hardness = 0.8f;
+        auto pHeavy = pLight; pHeavy.mass = 1.0f;
+        eng.reset(); eng.snapParameters(pLight); eng.noteOn(48, 1.0, pLight);
+        auto stL = renderBlock(eng, pLight, static_cast<int>(sr * 0.3));
+        eng.reset(); eng.snapParameters(pHeavy); eng.noteOn(48, 1.0, pHeavy);
+        auto stH = renderBlock(eng, pHeavy, static_cast<int>(sr * 0.3));
+        if (stH.rms > stL.rms * 1.5)
+            pass("Mass 0% -> 100% genuinely adds low-end hammer weight");
+        else
+            fail("Mass 0% -> 100% failed to add weight");
+    }
+}
+
+void testHostileRatesParamsAndRecovery()
+{
+    std::printf("\n[9] Hostile sample rates, NaN/Inf params, bad MIDI & recovery probe\n");
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const double dnan = std::numeric_limits<double>::quiet_NaN();
+    const double dinf = std::numeric_limits<double>::infinity();
+
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+
+    // 1. Invalid sample rates (must sanitize cleanly, never divide by 0 / NaN)
+    bool badSrOk = true;
+    for (double badSr : { 0.0, -44100.0, dnan, dinf, 8000.0, 22050.0 })
+    {
+        eng.prepare(badSr);
+        auto p = makeCleanParams();
+        eng.snapParameters(p);
+        eng.noteOn(60, 0.85, p);
+        auto st = renderBlock(eng, p, 1024);
+        if (!st.finite || !st.bounded || st.peak < 0.005)
+            badSrOk = false;
+    }
+    if (badSrOk)
+        pass("Invalid/extreme sample rates (0, -44.1k, NaN, Inf, 8k, 22.05k) safe & audible");
+    else
+        fail("Invalid/extreme sample rate caused NaN, runaway, or silence");
+
+    // 2. Hostile NaN/Inf/extreme params + out-of-range MIDI + pitch bend
+    eng.prepare(48000.0);
+    bool hostileOk = true;
+    for (float bad : { nan, inf, -inf, -1000.0f, 1000.0f })
+    {
+        dispersion::Params p;
+        p.hardness = bad;
+        p.mass = bad;
+        p.scrape = bad;
+        p.pulsePhase = bad;
+        p.strikePos = bad;
+        p.stiffness = bad;
+        p.stages = (bad < 0.0f) ? -99 : 999;
+        p.decaySec = bad;
+        p.damping = bad;
+        p.keytrackDamp = bad;
+        p.drive = bad;
+        p.asymmetry = bad;
+        p.curve = bad;
+        p.velDrive = bad;
+        p.wear = bad;
+        p.pitchDrift = bad;
+        p.dampDrift = bad;
+        p.chaosRateHz = bad;
+        p.chaosSpread = bad;
+        p.velHardness = bad;
+        p.unisonCents = bad;
+        p.transpose = (bad < 0.0f) ? -999 : 999;
+        p.gainDb = bad;
+
+        eng.reset();
+        eng.snapParameters(p);
+        eng.noteOn(-50, static_cast<double>(bad), p);
+        eng.noteOn(200, 5.0, p);
+        eng.setPitchBend(-99999.0);
+        eng.setPitchBend(99999.0);
+        auto st = renderBlock(eng, p, 1024);
+        if (!st.finite || !st.bounded)
+            hostileOk = false;
+    }
+    if (hostileOk)
+        pass("All-field NaN/Inf/-1000/+1000 hostile params & out-of-range MIDI stay finite & bounded");
+    else
+        fail("Hostile NaN/Inf params produced non-finite or unbounded output");
+
+    // 3. Recovery probe ("hard death" check): after hostile inputs, normal note must sound cleanly
+    {
+        eng.prepare(48000.0);
+        eng.reset();
+        auto p = makeCleanParams();
+        eng.snapParameters(p);
+        eng.noteOn(60, 0.9, p);
+        auto st = renderBlock(eng, p, 2048);
+        if (st.finite && st.bounded && st.rms > 0.02)
+            pass("Recovery probe passed after hostile inputs (no NaN poisoning / hard death)");
+        else
+            fail("Engine failed recovery probe after hostile inputs");
+    }
+}
+
+void testHeadroomVoiceStealDeterminismAndClicks()
+{
+    std::printf("\n[10] Headroom (no hidden 0dBFS limiter), voice stealing, determinism, clicks\n");
+    constexpr double sr = 48000.0;
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+    eng.prepare(sr);
+
+    // 1. Full floating-point headroom (no hidden 0 dBFS limiter or half-gain cut)
+    {
+        auto p = makeCleanParams();
+        p.gainDb = 0.0f;
+        p.drive = 0.0f;
+        p.asymmetry = 0.0f;
+        p.unisonCents = 0.0f;
+        eng.reset();
+        eng.snapParameters(p);
+        for (int n : { 36, 43, 48, 52, 55, 60 })
+            eng.noteOn(n, 1.0, p);
+        auto st = renderBlock(eng, p, static_cast<int>(sr * 0.25));
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "6-note fortissimo chord @ 0 dB: peak=%.3f rms=%.3f", st.peak, st.rms);
+        note(buf);
+        if (st.finite && st.peak > 1.0 && st.peak <= 2.0)
+            pass("Full >0 dBFS headroom preserved (no hidden 0 dBFS limiter)");
+        else
+            fail("Fortissimo chord was unexpectedly limited <= 1.0 or exceeded 2.0");
+    }
+
+    // 2. Voice stealing across 16 -> 20 voices must stay click-free & bounded
+    {
+        auto p = makeCleanParams();
+        p.decaySec = 6.0f;
+        eng.reset();
+        eng.snapParameters(p);
+        for (int i = 0; i < 16; ++i)
+            eng.noteOn(36 + i * 2, 0.85, p);
+        std::vector<double> sig;
+        renderBlock(eng, p, 1024, &sig);
+        const std::size_t stealIdx = sig.size();
+        for (int i = 16; i < 20; ++i)
+        {
+            eng.noteOn(36 + i * 2, 0.9, p);
+            renderBlock(eng, p, 256, &sig);
+        }
+        double maxJump = 0.0;
+        for (std::size_t i = std::max<std::size_t>(1, stealIdx); i < sig.size(); ++i)
+            maxJump = std::max(maxJump, std::abs(sig[i] - sig[i - 1]));
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "Voice-steal max sample jump: %.4f", maxJump);
+        note(buf);
+        if (maxJump < 0.85)
+            pass("Voice stealing crossfade avoids severe step discontinuities");
+        else
+            fail("Voice stealing caused severe step click");
+    }
+
+    // 3. Reset is strictly deterministic (exact zero tail + bit-exact fresh match)
+    {
+        auto p = makeCleanParams();
+        p.drive = 0.8f; p.asymmetry = 0.5f; p.wear = 0.6f; p.stiffness = 0.65f;
+        eng.reset(); eng.snapParameters(p);
+        eng.noteOn(48, 0.95, p);
+        std::vector<double> first;
+        renderBlock(eng, p, 2048, &first);
+
+        // Dirty engine with heavy saturated polyphonic playback
+        for (int n : { 36, 40, 43, 48, 55 })
+            eng.noteOn(n, 1.0, p);
+        renderBlock(eng, p, 4096);
+
+        eng.reset();
+        auto silent = renderBlock(eng, p, 512);
+        eng.snapParameters(p);
+        eng.noteOn(48, 0.95, p);
+        std::vector<double> second;
+        renderBlock(eng, p, 2048, &second);
+
+        bool exactMatch = (silent.peak == 0.0) && (first.size() == second.size());
+        if (exactMatch)
+        {
+            for (std::size_t i = 0; i < first.size(); ++i)
+            {
+                if (first[i] != second[i])
+                {
+                    exactMatch = false;
+                    break;
+                }
+            }
+        }
+        if (exactMatch)
+            pass("Reset produces exact silence and bit-exact deterministic replay");
+        else
+            fail("Reset left residual state or diverged from fresh start");
+    }
+
+    // 4. Mid-note Drive & Curve switches stay click-free
+    {
+        auto p = makeCleanParams();
+        p.drive = 0.0f; p.curve = 0.0f;
+        eng.reset(); eng.snapParameters(p);
+        eng.noteOn(48, 0.95, p);
+        std::vector<double> sig;
+        renderBlock(eng, p, 1024, &sig);
+        const std::size_t switchIdx = sig.size();
+        p.drive = 0.85f; p.curve = 1.0f;
+        renderBlock(eng, p, 2048, &sig);
+        double maxJump = 0.0;
+        for (std::size_t i = switchIdx; i < sig.size(); ++i)
+            maxJump = std::max(maxJump, std::abs(sig[i] - sig[i - 1]));
+        if (maxJump < 0.25)
+            pass("Mid-note Drive/Curve switch stays smooth and click-free");
+        else
+            fail("Mid-note Drive/Curve switch clicked: jump=" + std::to_string(maxJump));
+    }
+}
+
+void testAllParamExtremesAndLongRun()
+{
+    std::printf("\n[11] Every parameter extreme sweep & long-run multi-rate stability\n");
+    auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+    auto& eng = *engPtr;
+
+    bool ok = true;
+    const auto sweepOne = [&](auto setter, float lo, float hi, const char* name)
+    {
+        for (float val : { lo, hi })
+        {
+            auto p = makeCleanParams();
+            setter(p, val);
+            eng.reset();
+            eng.snapParameters(p);
+            eng.noteOn(48, 0.9, p);
+            auto st = renderBlock(eng, p, 2048);
+            if (!st.finite || !st.bounded)
+            {
+                fail(std::string("Extreme failed for ") + name + "=" + std::to_string(val));
+                ok = false;
+            }
+        }
+    };
+
+    eng.prepare(48000.0);
+    sweepOne([](auto& p, float v) { p.hardness = v; },     0.0f, 1.0f, "hardness");
+    sweepOne([](auto& p, float v) { p.mass = v; },         0.0f, 1.0f, "mass");
+    sweepOne([](auto& p, float v) { p.scrape = v; },       0.0f, 1.0f, "scrape");
+    sweepOne([](auto& p, float v) { p.pulsePhase = v; },   0.0f, 1.0f, "pulsePhase");
+    sweepOne([](auto& p, float v) { p.strikePos = v; },    0.0f, 1.0f, "strikePos");
+    sweepOne([](auto& p, float v) { p.stiffness = v; },    0.0f, 1.0f, "stiffness");
+    sweepOne([](auto& p, float v) { p.stages = static_cast<int>(v); }, 1.0f, 8.0f, "stages");
+    sweepOne([](auto& p, float v) { p.decaySec = v; },     0.1f, 60.0f, "decaySec");
+    sweepOne([](auto& p, float v) { p.damping = v; },      0.0f, 1.0f, "damping");
+    sweepOne([](auto& p, float v) { p.keytrackDamp = v; }, -1.0f, 1.0f, "keytrackDamp");
+    sweepOne([](auto& p, float v) { p.drive = v; },        0.0f, 1.0f, "drive");
+    sweepOne([](auto& p, float v) { p.asymmetry = v; },    -1.0f, 1.0f, "asymmetry");
+    sweepOne([](auto& p, float v) { p.curve = v; },        0.0f, 1.0f, "curve");
+    sweepOne([](auto& p, float v) { p.velDrive = v; },     0.0f, 1.0f, "velDrive");
+    sweepOne([](auto& p, float v) { p.wear = v; },         0.0f, 1.0f, "wear");
+    sweepOne([](auto& p, float v) { p.pitchDrift = v; },   0.0f, 1.0f, "pitchDrift");
+    sweepOne([](auto& p, float v) { p.dampDrift = v; },    0.0f, 1.0f, "dampDrift");
+    sweepOne([](auto& p, float v) { p.chaosRateHz = v; },  0.01f, 5.0f, "chaosRateHz");
+    sweepOne([](auto& p, float v) { p.chaosSpread = v; },  0.0f, 1.0f, "chaosSpread");
+    sweepOne([](auto& p, float v) { p.velHardness = v; },  0.0f, 1.0f, "velHardness");
+    sweepOne([](auto& p, float v) { p.unisonCents = v; },  0.0f, 50.0f, "unisonCents");
+    sweepOne([](auto& p, float v) { p.transpose = static_cast<int>(v); }, -12.0f, 12.0f, "transpose");
+    sweepOne([](auto& p, float v) { p.gainDb = v; },       -60.0f, 12.0f, "gainDb");
+    if (ok)
+        pass("All 23 parameters swept individually to min/max cleanly");
+
+    // Long-run extreme drone at 8 kHz, 44.1 kHz, 192 kHz (3 sec each)
+    bool longOk = true;
+    for (double sr : { 8000.0, 44100.0, 192000.0 })
+    {
+        eng.prepare(sr);
+        dispersion::Params p;
+        p.stiffness = 1.0f; p.stages = 8; p.decaySec = 60.0f; p.damping = 0.0f;
+        p.drive = 1.0f; p.asymmetry = 1.0f; p.curve = 1.0f; p.velDrive = 1.0f;
+        p.wear = 1.0f; p.pitchDrift = 1.0f; p.dampDrift = 1.0f; p.chaosRateHz = 5.0f;
+        p.chaosSpread = 1.0f; p.unisonCents = 50.0f; p.gainDb = 12.0f;
+        eng.snapParameters(p);
+        for (int n : { 24, 36, 48, 60, 72, 84 })
+            eng.noteOn(n, 1.0, p);
+        auto st = renderBlock(eng, p, static_cast<int>(sr * 2.0));
+        if (!st.finite || !st.bounded)
+            longOk = false;
+    }
+    if (longOk)
+        pass("Long-run max-extreme multi-rate stress (8k, 44.1k, 192k) strictly bounded");
+    else
+        fail("Long-run extreme stress failed");
+}
+} // namespace
+
+void* operator new(std::size_t sz)
+{
+    if (gTrapAllocs.load(std::memory_order_acquire))
+        gAllocCount.fetch_add(1, std::memory_order_relaxed);
+    void* p = std::malloc(sz == 0 ? 1 : sz);
+    if (!p)
+        throw std::bad_alloc();
+    return p;
+}
+
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+
+int main()
+{
+    std::printf("=== Dispersion Piano DSP ASan+UBSan Suite ===\n");
+    testPitchAccuracyAndDispersion();
+    testExciterAndGlobalControls();
+    testSaturationCurvesAndDecayCleanup();
+    testChaosWearAndSpread();
+    testSafetyEndpointsReleaseAndDc();
+    testRateAndPartitionInvarianceAndAllocs();
+    testHostileFuzz();
+    testAuditRegressions();
+    testHostileRatesParamsAndRecovery();
+    testHeadroomVoiceStealDeterminismAndClicks();
+    testAllParamExtremesAndLongRun();
+
+    std::printf("\nResult: %d failure(s)\n", gFailures);
+    return gFailures == 0 ? 0 : 1;
+}
