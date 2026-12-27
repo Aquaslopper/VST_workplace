@@ -23,13 +23,11 @@ this workspace (Linux, g++ 12, ASan + UBSan, pinned JUCE `8.0.18-security`).
 ## 1. Signal flow
 
 ```
-                  ┌──────────────────── feedback loop ────────────────────┐
-                  │                                                       │
- Input ──(+)──────┴──> quadrature shift ──> wet HP 20 Hz ──> Mix ──> Output ──> ±2 guard ──> Out
-           ↑                  │
-           │                  └──> delay line ──> HP 20 Hz ──> LP 0.45·fs ──> ×Feedback
-           │                                                                     │
-           └──────────────────────────── soft clip (ceiling 0.5) ────────────────┘
+                 ┌─ soft clip (ceiling 0.5) ← ×Feedback ← LP 0.45·fs ← HP 20 Hz ← delay line ─┐
+                 │                                                                           │
+ Input ──(+)─────┴─> quadrature shift ──> wet HP 20 Hz ──> Mix ──> Output ──> ±2 guard ──> Out
+           ↑                   │
+           └───────────────────┘  the shifted signal is also what enters the delay line
 ```
 
 - The dry signal is never filtered or delayed; `Mix = 0 %` is an exact dry path
@@ -98,7 +96,7 @@ shift there, the image rejection is just lower below that edge.
 |---|---|
 | `Shift` | Base frequency offset in Hz. Positive raises, negative lowers. Internally clamped to ±2000 Hz (the parameter range), so the range endpoint and the DSP limit agree. `Shift = ±2000 Hz` together with high `Spread` therefore runs into the clamp; that is documented, tested at the endpoints, and audible only at the very edge of the range. |
 | `Motion` | Free-running LFO rate, Hz. The LFO clock is an absolute sample clock, so the modulation does not restart at host block boundaries. |
-| `Depth` | LFO sweep in Hz: `sweep = Depth · 700 Hz` (`0…±700 Hz`). At `0 %` the sweep term is exactly zero (multiplied by zero by branch), so the shifter is static. |
+| `Depth` | LFO sweep in Hz: `sweep = Depth · 700 Hz` (`0…±700 Hz`). At `0 %` the sweep term is exactly zero (the product with zero is a branch, so no smoothing residual is added), which makes the shifter static. |
 | `Spread` | Stereo law: `shift_L = Shift·(1 + 0.5·Spread)`, `shift_R = Shift·(1 − 0.5·Spread)`, and the right channel's LFO runs `0.25·Spread` cycles (max 90°) behind the left. At `0 %` both channels are identical; at `100 %` the left shifts 1.5× and the right 0.5× the setting and the modulation rotates. |
 | `Delay` | Feedback delay time, 10–2000 ms. Linear interpolation (convex, non-boosting), first-order 20 Hz glide on the delay time so automation and tempo changes do not click. |
 | `Feedback` | Physical loop gain, 0–95 %. The product `delayed · feedback` is soft-clipped before it re-enters the loop. |
