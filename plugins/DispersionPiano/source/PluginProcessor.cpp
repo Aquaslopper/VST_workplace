@@ -353,8 +353,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
                                      dispersion::kMinSampleRate, dispersion::kMaxSampleRate);
     engine->prepare(safeSr);
     engine->snapParameters(readParamsSnapshot());
-    uiMidiQueue.clear();
-    scopeBuffer.clear();
+    uiMidiQueue.requestClear();
+    scopeBuffer.requestClear();
     scopeDecimCounter = 0;
     scopeDecimFactor = std::max(1, static_cast<int>(std::round(safeSr / 6000.0)));
     outputPeakAtomic.store(0.0f, std::memory_order_relaxed);
@@ -364,16 +364,16 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 void PluginProcessor::releaseResources()
 {
     engine->allSoundOff();
-    uiMidiQueue.clear();
-    scopeBuffer.clear();
+    uiMidiQueue.requestClear();
+    scopeBuffer.requestClear();
     outputPeakAtomic.store(0.0f, std::memory_order_relaxed);
 }
 
 void PluginProcessor::reset()
 {
     engine->reset();
-    uiMidiQueue.clear();
-    scopeBuffer.clear();
+    uiMidiQueue.requestClear();
+    scopeBuffer.requestClear();
     outputPeakAtomic.store(0.0f, std::memory_order_relaxed);
     snapNextBlock.store(true, std::memory_order_relaxed);
 }
