@@ -96,7 +96,7 @@ shift there, the image rejection is just lower below that edge.
 
 | control | meaning in the DSP |
 |---|---|
-| `Shift` | Base frequency offset in Hz. Positive raises, negative lowers. Internally clamped to ±2000 Hz (the parameter range), so the range endpoint and the DSP limit agree. |
+| `Shift` | Base frequency offset in Hz. Positive raises, negative lowers. Internally clamped to ±2000 Hz (the parameter range), so the range endpoint and the DSP limit agree. `Shift = ±2000 Hz` together with high `Spread` therefore runs into the clamp; that is documented, tested at the endpoints, and audible only at the very edge of the range. |
 | `Motion` | Free-running LFO rate, Hz. The LFO clock is an absolute sample clock, so the modulation does not restart at host block boundaries. |
 | `Depth` | LFO sweep in Hz: `sweep = Depth · 700 Hz` (`0…±700 Hz`). At `0 %` the sweep term is exactly zero (multiplied by zero by branch), so the shifter is static. |
 | `Spread` | Stereo law: `shift_L = Shift·(1 + 0.5·Spread)`, `shift_R = Shift·(1 − 0.5·Spread)`, and the right channel's LFO runs `0.25·Spread` cycles (max 90°) behind the left. At `0 %` both channels are identical; at `100 %` the left shifts 1.5× and the right 0.5× the setting and the modulation rotates. |
@@ -247,7 +247,7 @@ is a recorded design decision.
 | `shift` | Shift · Hz | Float | −2000…2000, step 1 | +120 Hz [DESIGN] | linear (Hz offset is definitionally linear; 1 Hz resolution at any knob position) | base offset added to the oscillator increment; clamped to the same ±2000 Hz | 20 ms linear | v1 |
 | `motion` | Motion · Hz | Float | 0.02…5, step 0.001 | 0.18 Hz [DESIGN] | `setSkewForCentre(0.5 Hz)` — knob centre = 0.5 Hz; fine travel below 0.5 Hz | LFO rate on an absolute sample clock | 20 ms linear | v1 |
 | `depth` | Depth · % | Float | 0…100, step 0.1 | 35 % [DESIGN] | linear | sweep = `Depth·700 Hz`; 0 % is exactly static (product with 0) | 20 ms linear | v1 |
-| `spread` | Spread · % | Float | 0…100, step 0.1 | 40 % [DESIGN] | linear | L/R static factor `1 ± 0.5·Spread` and LFO phase offset `0.25·Spread` cycles; 0 % is exactly mono-identical | 20 ms linear | v1 |
+| `spread` | Spread · % | Float | 0…100, step 0.1 | 40 % [DESIGN] | linear | L/R static factor `1 ± 0.5·Spread` and LFO phase offset `0.25·Spread` cycles; 0 % is exactly mono-identical; the per-channel result is clamped to the ±2000 Hz shift limit | 20 ms linear | v1 |
 | `delay` | Delay · ms | Float | 10…2000, step 1 | 320 ms [DESIGN] | `setSkewForCentre(400 ms)` — knob centre = 400 ms | delay-line length; first-order 20 Hz glide, linear interpolation, clamped to [1 sample, max−2] | glide (delay-time), not `SmoothedValue` | v1 |
 | `feedback` | Feedback · % | Float | 0…95, step 0.1 | 45 % [DESIGN] | linear | loop gain, applied to the filtered delayed signal and soft-clipped after; max 95 % so the loop always decays (see §6) | 20 ms linear | v1 |
 | `mix` | Mix · % | Float | 0…100, step 0.1 | 40 % [DESIGN] | linear | dry/wet crossfade, exact at both ends by branch | 20 ms linear | v1 |
