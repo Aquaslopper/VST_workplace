@@ -493,3 +493,80 @@ Not done, because it is a sound/behaviour decision rather than a fix:
   quality for CPU. Adding it breaks the frozen 23-parameter contract.
 - Trimming the bus prediction, dropping to one plane, or skipping the board while
   silent all change what the instrument sounds like.
+
+## 9. The sound burst in "Iron Cathedral" (open)
+
+The owner reported a nasty burst when playing the factory preset "Iron
+Cathedral". It reproduces offline and it is not a click, a reset, or a NaN.
+
+Reproduce: `tools/headless-test/plugins/DispersionPiano/bench_burst.cpp`
+(`stiffness=0.90 note=60`), single note, 4 s, 48 kHz.
+
+| measurement | stiffness 0.90 (preset) | stiffness 0.14 |
+|---|---|---|
+| peak | 0.319 | 0.171 |
+| samples with a step > 0.20 | **94 576** | **0** |
+| sign changes per sample | 38.6 % | 2.9 % |
+| energy above 16 kHz | **76.4 %** | 0 % |
+| strongest bin | **16 049 Hz** | 521 Hz |
+| RMS per 0.5 s, 0-4 s | 0.19 0.19 0.19 0.19 | 0.06 0.05 0.04 0.02 |
+
+The level does not decay (8 s: flat), it does not scale with velocity (a
+velocity-0.05 strike is *louder* than 0.95), and the tone is at 16 049 Hz for
+every note from MIDI 36 to 84 even though the loop length differs by 4x. It is
+therefore neither an excitation nor a string resonance.
+
+**The string model is passive.** Measured on the set the plugin actually renders
+(`tools/.../poles.cpp`, `dump.cpp`): loss filter `|H| <= 0.999995` at every
+frequency, dispersion pole radius < 0.98, single-string junction reflection
+<= 0.9976, damper factor `exp(c.damper * lnDamperPerLoop) <= 1`. Killing the
+loss, the dispersion sections, the hammer taps, the hammer force itself, or the
+horizontal plane one at a time does not stop the growth.
+
+**Where the energy comes from.** Rendering the core directly with the plugin's
+coefficients (`isolate.cpp`), the signal *grows*: RMS 0.88 -> 2.35 and peak 7.92
+within 6 s. The plugin's `[-2, 2]` output clamps turn that growth into the steady
+16 kHz hash the owner hears, which is why the processed signal never exceeds 1.0.
+Bisecting that path (`bisect.cpp`):
+
+| what is switched off | peak |
+|---|---|
+| nothing | 7.92 |
+| loss × 0.97, dispersion, taps, hammer, horizontal | 7.9 (all) |
+| soundboard level, FDN room | 7.9 |
+| duplex | 3.90 |
+| **sympathetic board bus (`SympResonance = 0`)** | **0.46, decays** |
+
+The loop is string -> bridge force -> soundboard -> board velocity -> every
+string, and its gain at this stiffness is large, not marginal: scaling the bus
+to 0.5 / 0.2 / 0.1 / 0.05 still runs away. The junction explains why:
+`denom = 1/(1 + yR*sumZ)` is 0.985 for the played key (yR*sumZ = 0.0154), so the
+board velocity is added to the bridge node at nearly full strength, while the
+strings drive the board with the full sum of their forces. `applyStiffnessToDesc`
+raises the core diameter by 2.88x at this preset, which raises the string
+impedance `sumZ` by the same factor and leaves `yR` untouched: the termination
+becomes rigid exactly while the driving force grows. Hypothesis (not yet proven
+analytically): the junction denominator omits the board's own give, so the
+board<->string bus is not passive by construction. Supporting observations: at
+96 kHz the artefact is absent and at 44.1 kHz it is much weaker (different fitted
+cascades), and with `decay = 0.3 s` it disappears because the loop is no longer
+nearly lossless (the plugin's `decay = 28 s` retune leaves `b0 = 0.99562`,
+`a1 = -0.00431`, i.e. 7e-5 loss per round trip, `T60` at 16 kHz about 2.3 s for
+the played key).
+
+**Not fixed, and why.** The only effective lever is the board<->string coupling,
+i.e. the termination of *every* preset, not a defect in this preset. Options:
+
+- *(A, recommended)* make the junction passive by construction: include the
+  board's admittance in the denominator, so a soft board also softens the string
+  termination. Physically right; changes the bridge coupling and therefore the
+  sound of all six presets.
+- *(B)* bound the sympathetic return by the coupling factor `yR*sumZ/(1+yR*sumZ)`
+  so the loop gain cannot exceed one. Cheaper, but changes how loud sympathetic
+  resonance is.
+- *(C)* cap the return at the string's incident wave. Stops the growth but leaves
+  a bounded 16 kHz hash: a limiter, not a fix, and the project bans those.
+
+Preset values are owner-authored and are not the problem here, so they stay
+untouched. This needs a decision on the sound, therefore §9 stays open with the
+measurements above.
