@@ -590,6 +590,25 @@ an assertion.
 clamp), and the reference render is bit-identical (`d00ca5bd2be111c2`). That
 closes the rule-compliance gap. It does not and cannot fix the artefact.
 
+**Why it does not decay - the number.** `bench_budget.cpp` derives the net
+loop gain from the measured growth (RMS 0.885 -> 2.638 over 2.5 s = 3.79 dB/s;
+104-sample loop at 48 kHz = 461 round trips per second):
+
+| quantity | value |
+|---|---|
+| growth rate of the artefact | 3.79 dB/s |
+| per round trip | +0.0082 dB |
+| **net loop gain per round trip** | **1.000947** (must be < 1) |
+| loss filter alone (`b0 = 0.99562`, `a1 = -0.00431`) | 0.99993 |
+| single-string junction reflection | 0.9976 |
+
+The loop misses unity by 9.5e-4, i.e. 0.09 %. That is why it neither decays nor
+explodes: every round trip adds 0.0082 dB, so the amplitude can only rise, and
+the loop clamps (which never amplify, `|f(x)| <= |x|`) stop it at their
+equilibrium level - a plateau, exactly the failure `docs/audio-safety.md` §3
+names. It is not the decay knob alone and not a runaway to infinity: the working
+point simply sits outside the passivity condition, by a tenth of a percent.
+
 **What actually has to change.** The offending path needs a *loop-energy
 argument* (audio-safety.md §2.2) and then damping or band-limiting inside it
 (audio-safety.md §1: "in-loop DC blocking, band-limiting/damping, a static
