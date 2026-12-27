@@ -1950,6 +1950,123 @@
       "assetMatch": "StepGate.vst3.7z"
     },
     {
+      "id": "pulsar",
+      "name": "Pulsar",
+      "tagline": "Tempo-synced 16-step rhythm sequencer",
+      "kind": "Effect",
+      "kindBadge": "Effect · Rhythm",
+      "blurb": "A tempo-synced 16-step sequencer for amplitude and stereo position. Each step has its own gate and level; the pattern ducks, pulses or auto-pans the signal in time with the host tempo — and because it only ever attenuates, it can never make anything louder.",
+      "highlights": [
+        "16 steps, each with an on/off gate and an independent level fader (0–100 %)",
+        "Rate ladder 1/4 → 1/64 including dotted and triplet divisions; follows the host tempo (40–240 BPM fallback)",
+        "Six envelope shapes between steps: Hold, Tri, Sine, Saw, Square and seeded Noise flicker",
+        "Swing 0–100 % warps even/odd step pairs without ever drifting the loop length",
+        "Depth morphs tremolo gate → rhythmic duck; Pan mode turns the same pattern into an equal-power auto-pan",
+        "Stereo, +4-step and Ping-Pong (+8-step) modes offset the right channel's pattern",
+        "Smooth de-click ramp (0–40 ms) keeps every transition click-free; output gain is provably within [0, 1] — no makeup, no feedback, nothing to blow up"
+      ],
+      "chips": [
+        "16 steps",
+        "Per-step levels",
+        "Tempo-synced",
+        "Auto-pan",
+        "Swing",
+        "Click-free"
+      ],
+      "sections": [
+        {
+          "title": "Sequence — steps 1–16",
+          "rows": [
+            [
+              "Step 01–16 (gate)",
+              "off · on · default on",
+              "Latching on/off per step. A step that is off contributes a level of 0 to the envelope."
+            ],
+            [
+              "Level 01–16",
+              "0–100 % · default 100 %",
+              "Independent vertical fader per step — the duck depth of that step. Shown in the editor as a fader row under the step latches."
+            ]
+          ]
+        },
+        {
+          "title": "Controls",
+          "rows": [
+            [
+              "Rate",
+              "1/4 · 1/4. · 1/4T · 1/8 · 1/8. · 1/8T · 1/16 · 1/16. · 1/16T · 1/32 · 1/32. · 1/32T · 1/64 · 1/64. · 1/64T · default 1/8",
+              "Sequencer division: how many steps fall in one beat. The pattern's physical tempo is independent of sample rate."
+            ],
+            [
+              "Tempo",
+              "40–240 BPM · default 120",
+              "Fallback tempo, used when the host play-head reports no BPM. A live host tempo always wins."
+            ],
+            [
+              "Swing",
+              "0–100 % · default 0 %",
+              "Stretches even steps and compresses odd ones (up to ±60 %). Pairs still span exactly two steps, so the loop never drifts."
+            ],
+            [
+              "Shape",
+              "Hold · Tri · Sine · Saw · Square · Noise · default Sine",
+              "How the envelope blends from one step's level to the next. Noise gives each step a deterministic pseudo-random level."
+            ],
+            [
+              "Smooth",
+              "0–100 % · default 20 % (≈8 ms)",
+              "De-click ramp time (0–40 ms, 0.5 ms floor) applied per sample to the gain, so transitions never click."
+            ],
+            [
+              "Stereo",
+              "Mono · Stereo · Ping-Pong · default Mono",
+              "Right-channel pattern offset: same pattern, shifted by 4 steps, or opposite half (8 steps)."
+            ],
+            [
+              "Depth",
+              "0–100 % · default 50 %",
+              "Effect strength. 0 % is a bit-exact passthrough; 100 % ducks fully to each step's level."
+            ],
+            [
+              "Pan",
+              "off · on · default off",
+              "Off: rhythmic tremolo/ducking. On: the same envelope becomes an equal-power auto-pan position."
+            ]
+          ]
+        },
+        {
+          "title": "Safety & behaviour",
+          "note": "Pulsar is a pure multiplicative gain modulator: every per-channel gain is derived to stay inside [0, 1], so the output can only attenuate the input. There is no feedback, resonance, saturation or makeup gain.",
+          "rows": [
+            [
+              "Output ceiling",
+              "gain ≤ 1, final ±2.0 (±6 dBFS) clamp",
+              "The clamp is a backstop, not an operating limiter — gain never exceeds unity by construction."
+            ],
+            [
+              "Hostile input",
+              "NaN/Inf samples treated as silence",
+              "No feedback path exists for bad samples to poison."
+            ],
+            [
+              "Determinism",
+              "Block-size and sample-rate invariant",
+              "The phase accumulator advances per sample from the wall-clock rate: identical renders at any host block size, identical tempo from 8 kHz to 192 kHz."
+            ],
+            [
+              "Running step",
+              "Step lamps in the editor",
+              "The active step is published to the editor once per block."
+            ]
+          ]
+        }
+      ],
+      "sourceUrl": "https://github.com/Aquaslopper/VST_workplace/tree/main/plugins/Pulsar",
+      "sourceLabel": "Source: plugins/Pulsar",
+      "imageFallback": "assets/img/art/pulsar.svg",
+      "assetMatch": "Pulsar.vst3.7z"
+    },
+    {
       "id": "stringensemble",
       "name": "StringEnsemble",
       "tagline": "String machine synthesizer",

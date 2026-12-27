@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" role="img" aria-label="PULSAR panel artwork">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#26241f"/><stop offset="0.5" stop-color="#1b1a16"/><stop offset="1" stop-color="#141311"/></linearGradient></defs>
+<rect width="1200" height="800" fill="url(#bg)"/>
+<rect y="0" width="1200" height="10" fill="#C9A86A"/>
+<rect x="0" y="150" width="1200" height="2" fill="#3a382f"/><rect x="0" y="153" width="1200" height="2" fill="#0c0b09"/>
+<text x="70" y="112" font-family="Satoshi, Arial, sans-serif" font-size="74" font-weight="700" fill="#EDE6D6" letter-spacing="2">PULSAR</text>
+<text x="72" y="248" font-family="Satoshi, Arial, sans-serif" font-size="34" font-weight="500" fill="#A79F8D" letter-spacing="6">16-STEP RHYTHM SEQUENCER</text>
+<rect x="70" y="272" width="180" height="8" fill="#C9A86A"/>
+<rect x="110" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="96" y="345.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="104" y="354.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="115" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="172" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="158" y="345.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="166" y="354.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="177" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="234" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="220" y="444.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="228" y="453.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="239" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="296" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="282" y="345.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="290" y="354.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="301" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="358" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="344" y="389.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="352" y="398.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="363" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="420" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="406" y="565.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="414" y="574.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="425" cy="780" r="10" fill="#55534a" stroke="#55534a" stroke-width="2"/>
+<rect x="482" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="468" y="422.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="476" y="431.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="487" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="544" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="530" y="345.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="538" y="354.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="549" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="606" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="592" y="466.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="600" y="475.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="611" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="668" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="654" y="367.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="662" y="376.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="673" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="730" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="716" y="345.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="724" y="354.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="735" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="792" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="778" y="499.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="786" y="508.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="797" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="854" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="840" y="411.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="848" y="420.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="859" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="916" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="902" y="345.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="910" y="354.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="921" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="978" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="964" y="444.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="972" y="453.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="983" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<rect x="1040" y="310" width="10" height="300" rx="5" fill="#0f0e0c"/>
+<rect x="1026" y="378.0" width="38" height="22" rx="5" fill="#d8d2bf"/>
+<rect x="1034" y="387.0" width="22" height="4" fill="#C9A86A"/>
+<circle cx="1045" cy="660" r="10" fill="#E44C35" stroke="#55534a" stroke-width="2"/>
+<polyline points="115,356.0 177,356.0 239,455.0 301,356.0 363,400.0 425,576.0 487,433.0 549,356.0 611,477.0 673,378.0 735,356.0 797,510.0 859,422.0 921,356.0 983,455.0 1045,389.0" fill="none" stroke="#E44C35" stroke-width="3" stroke-dasharray="2 10" stroke-linecap="round" opacity="0.85"/>
+<circle cx="36" cy="36" r="13" fill="#2b2a26" stroke="#4a4840" stroke-width="2"/><line x1="28" y1="36" x2="44" y2="36" stroke="#6b675c" stroke-width="3"/>
+<circle cx="1164" cy="36" r="13" fill="#2b2a26" stroke="#4a4840" stroke-width="2"/><line x1="1156" y1="36" x2="1172" y2="36" stroke="#6b675c" stroke-width="3"/>
+<circle cx="36" cy="764" r="13" fill="#2b2a26" stroke="#4a4840" stroke-width="2"/><line x1="28" y1="764" x2="44" y2="764" stroke="#6b675c" stroke-width="3"/>
+<circle cx="1164" cy="764" r="13" fill="#2b2a26" stroke="#4a4840" stroke-width="2"/><line x1="1156" y1="764" x2="1172" y2="764" stroke="#6b675c" stroke-width="3"/>
+<text x="1130" y="748" text-anchor="end" font-family="Satoshi, Arial, sans-serif" font-size="26" font-weight="700" fill="#6f6a5c" letter-spacing="3">AQUASLOPPER</text>
+</svg>
