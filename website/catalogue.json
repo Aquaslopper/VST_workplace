@@ -2563,6 +2563,91 @@
       "image": "assets/img/shots/deepverb.png",
       "imageLabel": "Editor screenshot",
       "assetMatch": "DeepVerb.vst3.7z"
+    },
+    {
+      "id": "maw",
+      "name": "Maw",
+      "tagline": "Formant vowel filter — any sound in, speaking vowels out",
+      "kind": "Effect",
+      "kindBadge": "Effect",
+      "blurb": "Maw is a talking filter. Two parallel formant resonators (the vocal tract's F1 and F2 resonances) re-voice any input — synth pad, guitar, drums, voice — through continuously morphing vowel shapes, from a dark /u/ to a bright /i/. An auto-vowel LFO makes the mouth move on cue, Size rescales the whole vocal tract from giant to childlike, and a unity-slope drive stage enriches harmonics so the formants can really bite.",
+      "highlights": [
+        "Parallel F1 + F2 formant resonators anchored to Peterson & Barney (1952) vowel measurements; one Vowel knob morphs /u/ → /a/ → /æ/ → /e/ → /i/ in log-frequency space",
+        "Auto-vowel LFO (0.05–4 Hz) sweeps the mouth shape around the Vowel knob; Depth at 0% is exactly off",
+        "Size scales every formant 85–130% — adult-male tract down to female/child proportions (female formants sit ~15–20% above male)",
+        "Drive saturates with a unity small-signal slope (0% is exactly linear) at a fixed +12 dB internal pre-gain, fully compensated",
+        "Engineered safe: feedforward topology with bounded, decaying resonance, sanitised state, and a final ±2.0 output guard — no hidden limiter"
+      ],
+      "chips": [
+        "Formant filter",
+        "Vowel morph /u/–/i/",
+        "Auto-vowel LFO",
+        "Vocal-tract size",
+        "Drive"
+      ],
+      "sections": [
+        {
+          "title": "Voice",
+          "rows": [
+            [
+              "Vowel",
+              "0–100% · default 50%",
+              "Morph position across vowel space: /u/ (F1 300 Hz, F2 870 Hz) → /a/ (730/1090) → /æ/ (660/1720) → /e/ (530/1840) → /i/ (270/2290). Peterson & Barney adult-male averages, log-interpolated."
+            ],
+            [
+              "Size",
+              "85–130% · default 100%",
+              "Vocal-tract length multiplier applied to both formants. 100% is the measured adult-male tract; higher ages toward smaller tracts."
+            ],
+            [
+              "Resonance",
+              "0.71–12 Q · default 3.5 Q",
+              "Formant Q (bandwidth) of both resonators, skewed for fine low-Q control. Band-pass peaks stay at 0 dB."
+            ],
+            [
+              "Drive",
+              "0–100% · default 35%",
+              "Saturation blend into the formants (+12 dB internal pre-gain). Small-signal slope is unity at every setting; 0% is exactly linear."
+            ]
+          ]
+        },
+        {
+          "title": "Motion",
+          "rows": [
+            [
+              "Rate",
+              "0.05–4 Hz · default 0.4 Hz",
+              "Auto-vowel LFO rate, skewed for fine slow sweeps."
+            ],
+            [
+              "Depth",
+              "0–100% · default 0%",
+              "How far the LFO sweeps the vowel either side of the Vowel knob (up to ±50% of vowel space). 0% is exactly off."
+            ]
+          ]
+        },
+        {
+          "title": "Output",
+          "rows": [
+            [
+              "Mix",
+              "0–100% · default 65%",
+              "Parallel blend of dry signal and vowel layer. 0% is bit-exact dry; 100% is wet only."
+            ],
+            [
+              "Level",
+              "−18 to +18 dB · default 0 dB",
+              "Output trim. 0 dB is exact unity."
+            ]
+          ]
+        }
+      ],
+      "sourceUrl": "https://github.com/Aquaslopper/VST_workplace/tree/main/plugins/Maw",
+      "sourceLabel": "Source: plugins/Maw",
+      "imageFallback": "assets/img/art/maw.svg",
+      "image": "assets/img/art/maw.svg",
+      "imageLabel": "Panel artwork",
+      "assetMatch": "Maw.vst3.7z"
     }
   ]
 }
