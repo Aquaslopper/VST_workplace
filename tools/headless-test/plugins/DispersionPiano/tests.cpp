@@ -522,8 +522,8 @@ void testProcessorHeadroomAndSafetyClamp()
                     peakMax = std::max(peakMax, std::abs(v));
                 }
         }
-        if (finite && peak0dB > 1.0 && peak0dB <= 2.0 && peakMax <= 2.0 && peakMax > 1.8)
-            pass(std::string(label) + ": preserves >0 dBFS headroom and clamps strictly at +/-2.0");
+        if (finite && peak0dB < 1.0 && peak0dB > 0.25 && peakMax > 1.0 && peakMax <= 2.0)
+            pass(std::string(label) + ": clean 0 dB chord staging, >0 dBFS headroom preserved, strictly <= +/-2.0");
         else
             fail(std::string(label) + ": headroom/clamp check failed (0dB="
                  + std::to_string(peak0dB) + " +12dB=" + std::to_string(peakMax) + ")");

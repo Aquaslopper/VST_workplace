@@ -888,6 +888,9 @@ DispersionPianoEditor::DispersionPianoEditor(PluginProcessor& processor)
 
     // Sustain PillToggle & Panic Circle latch (UI_atlas.png bottom row)
     sustainToggle = std::make_unique<LatchControl>(*pianoLnf, PianoLookAndFeel::LatchStyle::PillToggle, "");
+    lastSeenAudioPedal = proc.isSustainPedalDown();
+    sustainDown = lastSeenAudioPedal;
+    sustainToggle->setToggleState(sustainDown);
     sustainToggle->onClick = [this] { sendSustainState(!sustainDown); };
     sustainToggle->onContextMenu = [this](juce::Component& target) { showEditorContextMenu(target); };
     sustainToggle->onHover = [this](bool over)
@@ -1118,12 +1121,34 @@ void DispersionPianoEditor::timerCallback()
         refreshPresetLabel();
     }
 
+    // Race-free HOLD sync: never snap a user's UI click back off while waiting for the audio
+    // thread to consume the queued Sustain event, yet still follow external MIDI CC 64 edges.
     const bool pedalDown = proc.isSustainPedalDown();
-    if (pedalDown != sustainDown)
+    if (sustainPendingUi)
     {
-        sustainDown = pedalDown;
-        if (sustainToggle != nullptr)
-            sustainToggle->setToggleState(pedalDown);
+        if (pedalDown == sustainPendingTarget)
+        {
+            sustainPendingUi = false;
+            lastSeenAudioPedal = pedalDown;
+        }
+        else if (pedalDown != lastSeenAudioPedal)
+        {
+            sustainPendingUi = false;
+            lastSeenAudioPedal = pedalDown;
+            sustainDown = pedalDown;
+            if (sustainToggle != nullptr)
+                sustainToggle->setToggleState(pedalDown);
+        }
+    }
+    else if (pedalDown != lastSeenAudioPedal)
+    {
+        lastSeenAudioPedal = pedalDown;
+        if (pedalDown != sustainDown)
+        {
+            sustainDown = pedalDown;
+            if (sustainToggle != nullptr)
+                sustainToggle->setToggleState(pedalDown);
+        }
     }
 
     std::array<float, 256> scopeTemp {};
@@ -1157,6 +1182,9 @@ void DispersionPianoEditor::refreshPresetLabel()
 
 void DispersionPianoEditor::sendSustainState(bool down)
 {
+    lastSeenAudioPedal = proc.isSustainPedalDown();
+    sustainPendingUi = true;
+    sustainPendingTarget = down;
     sustainDown = down;
     if (sustainToggle != nullptr)
         sustainToggle->setToggleState(down);
@@ -1168,6 +1196,9 @@ void DispersionPianoEditor::sendSustainState(bool down)
 
 void DispersionPianoEditor::sendPanic()
 {
+    lastSeenAudioPedal = proc.isSustainPedalDown();
+    sustainPendingUi = true;
+    sustainPendingTarget = false;
     sustainDown = false;
     if (sustainToggle != nullptr)
         sustainToggle->setToggleState(false);

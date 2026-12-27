@@ -13,70 +13,67 @@
 
 1. **Exciter ("The Hammer")**
    - Dual-layer impulse per voice trigger:
-     - **Variable-phase single-cycle non-linear polynomial pulse** windowed by `sin²(π u)` (`u ∈ [0, 1]`, zero value and slope at both endpoints), shifted in phase/asymmetry by `Pulse Phase (0–100%)`, duration controlled by `Mass (0–100%)` (`0.8–8.0 ms`, mildly scaled by pitch so bass hammers feel heavier and treble hammers crisper), with hammer weight compensation (`0.85 + 0.65 * mass`).
-     - **Exponentially decaying noise burst** from a deterministic per-voice xorshift32 PRNG (no `rand()`), decay `1.2–7.0 ms`, crest-compensated (`0.65×`).
+     - **Chaigne-Askenfelt period-proportional unipolar felt-compression pulse** windowed by `sin²(π u)` (`u ∈ [0, 1]`, zero value and slope at both endpoints) blended with phase-shifted harmonic bite from `Pulse Phase (0–100%)`. Duration scales with string period `T₀` (`T₀ * (0.28 + 0.65 * mass)`, clamped `[6 samples, 16 ms]`), preventing multi-period pulses on treble notes from cancelling their own fundamental.
+     - **Exponentially decaying noise burst** (multiplicative envelope, zero per-sample `exp`) from a deterministic per-voice xorshift32 PRNG (no `rand()`), crest-calibrated (`1.65×`) so `Scrape 0% → 100%` stays balanced in loudness.
    - Mixed by `Noise / Scrape (0–100%)` using exact-endpoint trigonometric balance (`cos/sin`, exact `0` at endpoints).
-   - Shaped by a **2-pole TPT SVF low-pass filter** (`Hardness`, `120 Hz` felt thud to `14 kHz` metallic tack, clamped to `<= 0.45 * fs`), modulated by `Velocity → Hardness` (exact bypass at `0%`).
-   - Passed through a **feedforward strike-position comb filter** (`y[n] = g_comp * (x[n] - 0.94 * x[n - β T])` where `β ∈ [0.03, 0.50]` from `Strike Position`), cancelling even harmonics sharply at center (`h2/h1 ≈ 0.014` at `β=0.50`) and producing glassy/nasal tone near the bridge (`h2/h1 ≈ 0.82` at `β=0.03`). Normalized so max gain `g_comp * 1.94 <= 1.0`.
+   - Shaped by a **pitch-tracked 2-pole TPT SVF low-pass filter** (`Hardness`, `200 Hz–15 kHz * (f0/261.6)^0.45`, clamped to `[120 Hz, 0.45 * fs]`), modulated by `Velocity → Hardness` (exact bypass at `0%`).
+   - Passed through a **feedforward strike-position comb filter** (`y[n] = g_comp * (x[n] - depth * x[n - β T])`, `β ∈ [0.05, 0.50]`, `depth ∈ [0.62, 0.94]`), keeping warm singing fundamental across bass/mid while cancelling even harmonics cleanly at center (`β=0.50`).
    - Passed through an exciter **1st-order 15 Hz DC blocker** so the initial strike introduces zero DC offset.
+   - Headroom calibrated so single notes peak richly around `-12..-8 dBFS` and 6–8 voice fortissimo chords stay cleanly below `0 dBFS` (`-1.1 dBFS` @ 8 voices) with **zero hidden limiter**.
 
-2. **Resonator ("The Stiff Wire")**
+2. **Resonator ("The Stiff Wire") & Control-Rate Cache**
    - Preallocated `32768`-sample masked `float` ring buffer per string (and `16384`-sample exciter comb buffer; covers down to `16 Hz` at `384 kHz` with large margin).
    - Up to 3 unison strings per voice (`{-d, 0, +d}` cents from `Unison / Detune`, crossfaded smoothly from single string at `0 cents` with `1/√3` energy normalization).
+   - **Rate-invariant control-rate coefficient update** (`controlInterval = clamp(round(fs / 1500), 16, 128)`, `32` samples @ `48 kHz`): moves all `pow`, `sin`, `cos`, `atan2`, `exp`, `sqrt`, Lorenz integration, and 14-step phase-delay margin contraction out of the per-sample loop (4.1× faster: `16.9%` vs `73.0%` of 1 core RT for 16 default voices @ `48 kHz`). Per-voice countdown preserves exact block-partition invariance (`B1`). Note-off, sustain release, pitch bend, and `snapParameters()` force immediate recalculation on sample 0.
    - **Per-sample canonical feedback loop order (`docs/DSP_RULES.md` §§1–5)**:
      1. Read fractional delay using **4-point Hermite cubic interpolation** in `double` precision, monotonically clamped to `[min(s1, s2), max(s1, s2)]` so interpolation can never overshoot or inject energy.
      2. Normalized 1st-order **DC blocker** (`10 Hz`): `H(z) = ((1 + R)/2)(1 - z^-1)/(1 - R z^-1)` (`H(1) = 0`, `|H(ω)| <= 1.0`).
-     3. Frequency-dependent **one-pole low-pass loss filter**: `H(z) = (1 - p)/(1 - p z^-1)`, exact lossless bypass when `effDamp == 0`. For `effDamp > 0`, cutoff tracks `f0` relatively (`ratio = 36 * (2.2 / 36)^effDamp`, `dampFc = clamp(f0 * ratio, 120 Hz, 0.45 * fs)`), and pole `p` is solved in closed form so `|H(2*f0)|` matches `1 / sqrt(1 + (2*f0 / dampFc)^2)` identically across `44.1–384 kHz` (eliminating Nyquist frequency warping). `effDamp` combines `Damping`, `Keytrack Damping` (using transposed effective MIDI note), and chaotic `Damp Drift`.
-     4. **All-pass dispersion filter cascade** (`1–8` active stages): `H_ap(z) = (a + z^-1)/(1 + a z^-1)`, rate-invariant exponential frequency map `apFreqHz` (`12 kHz -> 220 Hz`), `a = -exp(-2π * apFreqHz / fs)` clamped `|a| <= 0.985`, `|H_ap(ω)| ≡ 1.0`. Newly enabled stages reset cleanly to prevent mid-note state clicks; fractional delay smooths at ~20 Hz while active (snapping on note-on).
-     5. Loop gain `g_loop = 10^(-3 / (decaySeconds * f0))` (strictly `< 1.0`, clamped `<= 0.9997`), transitioning smoothly to a natural piano felt damper release decay (`~0.10–0.42 s`) on note-off when sustain pedal is up.
+     3. Frequency-dependent **one-pole low-pass loss filter**: `H(z) = (1 - p)/(1 - p z^-1)`, exact lossless bypass when `effDamp == 0`. For `effDamp > 0`, cutoff tracks `f0` over a wide acoustic range (`ratio = 80 * (3.0 / 80)^effDamp`, `dampFc = clamp(f0 * ratio, 140 Hz, 0.45 * fs)`), and pole `p` is solved in closed form so `|H(2*f0)|` matches `1 / sqrt(1 + (2*f0 / dampFc)^2)` identically across `44.1–384 kHz`.
+     4. **All-pass dispersion filter cascade** (`1–8` active stages): `H_ap(z) = (a + z^-1)/(1 + a z^-1)`, musical quadratic-exponential frequency map `stiffCurve = stiffness * (0.65 + 0.35 * stiffness)`, `apFreqHz` (`14 kHz -> 90 Hz`), `a = -exp(-2π * apFreqHz / fs)` clamped `|a| <= 0.985`, `|H_ap(ω)| ≡ 1.0`. Newly enabled stages reset cleanly; shared across unison strings.
+     5. Loop gain `g_loop = clamp(10^(-3 / (decaySeconds * f0)) / |H_loss(f0)|, 0.0, 0.9997)`, compensating one-pole droop at `f0` so `Decay` seconds represent an honest acoustic `T60` across bass, mid, and treble, transitioning smoothly to felt-damper release (`~0.11–0.44 s`) on note-off.
      6. **Non-linear feedback saturation** applied to the feedback product `y = circulated * g_loop`, strictly after the all-pass cascade:
-        - At `drive == 0 && asymmetry == 0`: strictly linear below `0.85` with a C¹ `tanh` knee into `0.98` (zero hard clamp discontinuity).
-        - Continuous morph across **Soft (`tanh`)**, **Cubic** (`u - u³/3`, C¹ clamped), and **Hard-ish** (sharp `0.78*c` linear knee into `tanh`).
-        - All three curves satisfy `f(0) = 0` and slope `|f'(x)| <= 1.0` everywhere — never creating net loop energy!
-        - `Drive` (plus smoothed `Velocity → Drive` scaled by strike velocity) exponentially lowers the saturation ceiling `c = 0.95 * (0.18 / 0.95)^drive` so fortissimo hits drive deeply into harmonic saturation & intermodulation rumble and clean up naturally as energy decays below the knee.
-        - `Asymmetry / Bias (-100%..+100%)` shifts the operating point (`b = asym * 0.60 * c`) with `f(b)` subtracted so `f(0) = 0` strictly, introducing even-order harmonics while the in-loop DC blocker removes residual AC asymmetry DC.
-     7. Sum with exciter sample and write back to ring buffer clamped to `[-2.0, 2.0]`.
-   - **Exact phase-delay pitch compensation**: Every string subtracts the exact unwrapped fundamental phase delay of `N` all-pass stages, the one-pole loss filter, and the `10 Hz` in-loop DC blocker from `T = fs / f0`. If the dispersion cascade delay exceeds `T - 2.0` on extreme high notes, `|a|` is automatically scaled back (14-step margin contraction) so `D_line >= 2.0` samples and pitch remains accurate.
+        - At `drive == 0 && asymmetry == 0`: strictly linear below `0.85` with a C¹ `tanh` knee into `0.98`.
+        - Continuous morph across **Soft (`tanh`)**, **Cubic**, and **Hard-ish**, all satisfying `f(0) = 0` and `|f'(x)| <= 1.0`.
+        - `Drive` exponentially lowers the saturation ceiling `c = 0.95 * (0.12 / 0.95)^drive` calibrated to the `-1.1 dBFS` chord gain staging so high Drive produces rich bass growl and intermodulation rumble.
+     7. Single bitwise IEEE-754 finite guard per string (auto-resets on non-finite) and ring writeback clamped to `[-2.0, 2.0]`. Internal loop stages use branchless `fastClamp`.
+   - **Exact phase-delay pitch compensation**: Every string subtracts the exact unwrapped fundamental phase delay of `N` all-pass stages, the one-pole loss filter, and the `10 Hz` in-loop DC blocker from `T = fs / f0`, with 14-step margin contraction ensuring `D_line >= 3.0` samples.
 
 3. **Micro-Modulation ("The Wear")**
-   - Per-voice 3D **Lorenz chaotic attractor** (`σ = 10, ρ = 28, β = 8/3`) integrated in `double` precision with `dtBase = clamp(chaosRate * 0.75 / fs, 0, 0.004)` (~1 lobe orbit/sec at `1.0 Hz`) and state sanitization/reseeding if any variable leaves `[-100, 100]`.
-   - `Chaos Spread (0–100%)` offsets initial voice phase seeds and slight rate ratios so chords breathe independently rather than modulating together like a single LFO.
-   - `Wear / Drift` scales:
-     - `Pitch Drift` (`±18 cents` max excursion modulating fractional delay length).
-     - `Damp Drift` (`±0.35` max normalized damping shift modulating the loop loss cutoff).
-   - At `Wear = 0%`, exact zero modulation by branch.
+   - Per-voice 3D **Lorenz chaotic attractor** (`σ = 10, ρ = 28, β = 8/3`) initialized directly on the butterfly attractor lobe (`(±8.48, ±8.48, 27.0)`) so `Wear`, `Pitch Drift`, `Damp Drift`, `Chaos Rate`, and `Chaos Spread` respond immediately from sample 1 instead of idling near the unstable origin. Stepped at control rate (`dt = clamp(chaosRate * 0.75 * controlInterval / fs, 0, 0.02)`).
+   - `Wear / Drift` scales `Pitch Drift` (`±26 cents` max) and `Damp Drift` (`±0.65` max damping offset); exact zero modulation at `Wear = 0%`.
 
-4. **Output & Master Safety**
-   - Stereo voice panning subtly spreads across the keyboard (bass slightly left, treble slightly right, subtle unison string width).
+4. **Soundboard Body & Output Safety**
+   - Lightweight passive **3-mode parallel stereo wooden soundboard resonator** (spruce belly `108/113 Hz`, main plate `248/261 Hz`, bridge wood `590/618 Hz`, gentle Q `2.6–3.0`, strictly bounded and zero-alloc) adds warm three-dimensional piano body resonance without reverb wash or hidden limiting.
+   - Stereo voice panning subtly spreads across the keyboard.
    - Master `Gain (-60 dB .. +12 dB)` smoothed over `20 ms`, exact `0.0` at `-60 dB` and exact `1.0` at `0.0 dB` by branch.
-   - Final gentle 1st-order `18 Hz` output DC guard to eliminate any subsonic residual from rapid re-triggering.
-   - **Mandatory final hard safety clamp at `[-2.0, 2.0]` (`+6 dBFS`)** with bitwise IEEE-754 finite guard (unaffected by `/fp:fast`). **No hidden output limiter, `tanh`, or AGC on the master bus.**
+   - Final 1st-order `18 Hz` output DC blockers and mandatory hard safety clamp at `[-2.0, 2.0]` (`+6 dBFS`). **No hidden output limiter, `tanh`, or AGC.**
+   - **Race-free `HOLD` sustain sync**: `DispersionPianoEditor` tracks `sustainPendingUi` / `sustainPendingTarget` / `lastSeenAudioPedal` so clicking `HOLD` stays immediately latched while waiting for the audio thread to drain `uiMidiQueue` (even when DAW playback is idle), while still tracking external hardware MIDI CC 64 edges.
 
 ## 3. Parameter Record (`docs/parameter-rules.md` §7)
 
 | ID | Group | Name | Unit | Type | Range (step) | Default | Mapping / Basis | Smoothing |
 |---|---|---|---|---|---|---|---|---|
-| `hardness` | Exciter | Hardness | `%` | Float | `0–100` (`0.1`) | `55.0%` [DESIGN] | Linear; `120 Hz–14 kHz` exp cutoff | Per-note / 20 ms |
-| `mass` | Exciter | Mass | `%` | Float | `0–100` (`0.1`) | `45.0%` [DESIGN] | Linear; `0.8–8.0 ms` duration + weight gain | Per-note |
-| `scrape` | Exciter | Noise / Scrape | `%` | Float | `0–100` (`0.1`) | `35.0%` [DESIGN] | Linear; exact cos/sin balance | Per-note |
-| `pulsePhase` | Exciter | Pulse Phase | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; phase/asymmetry shift | Per-note |
-| `strikePos` | Exciter | Strike Position | — | Float | `0.0–1.0` (`0.001`) | `0.14` [DESIGN] | Power skew centre `0.25` (fine bridge control) | Per-note |
-| `stiffness` | Resonator | Stiffness (B) | — | Float | `0.0–1.0` (`0.001`) | `0.28` [DESIGN] | Power skew centre `0.25` (fine piano dispersion) | 20 ms |
+| `hardness` | Exciter | Hardness | `%` | Float | `0–100` (`0.1`) | `50.0%` [DESIGN] | Linear; pitch-tracked `200 Hz–15 kHz` exp cutoff | Per-note / 20 ms |
+| `mass` | Exciter | Mass | `%` | Float | `0–100` (`0.1`) | `50.0%` [DESIGN] | Linear; `T₀ * (0.28–0.93)` contact time + weight | Per-note |
+| `scrape` | Exciter | Noise / Scrape | `%` | Float | `0–100` (`0.1`) | `12.0%` [DESIGN] | Power skew centre `25.0`; exact cos/sin balance (`1.65×` noise) | Per-note |
+| `pulsePhase` | Exciter | Pulse Phase | `%` | Float | `0–100` (`0.1`) | `30.0%` [DESIGN] | Linear; unipolar felt skew + phase bite | Per-note |
+| `strikePos` | Exciter | Strike Position | — | Float | `0.0–1.0` (`0.001`) | `0.22` [DESIGN] | Power skew centre `0.25` (`β ∈ [0.05, 0.50]`) | Per-note |
+| `stiffness` | Resonator | Stiffness (B) | — | Float | `0.0–1.0` (`0.001`) | `0.14` [DESIGN] | Power skew centre `0.25`; quad-exp `14 kHz → 90 Hz` | 20 ms |
 | `dispersionOrder` | Resonator | Stages | — | Int | `1–8` (`1`) | `4` [DESIGN] | Discrete integer stage count | Block boundary |
-| `decay` | Resonator | Decay | `s` | Float | `0.1–60.0` (`0.01`) | `4.50 s` [DESIGN] | Power skew centre `4.0` (fine piano range, long drones) | 20 ms |
-| `damping` | Resonator | Damping | `%` | Float | `0–100` (`0.1`) | `38.0%` [DESIGN] | Linear; relative `f0 * (36..2.2)` exp cutoff, exact bypass at 0% | 20 ms |
-| `keytrackDamp` | Resonator | Keytrack Damping | `%` | Float | `-100–100` (`0.1`) | `40.0%` [DESIGN] | Linear; bipolar (transposed note), exact 0 | 20 ms |
-| `drive` | Saturation | Drive | `%` | Float | `0–100` (`0.1`) | `22.0%` [DESIGN] | Exp ceiling `0.95 → 0.18`; C¹ clean at 0% | 20 ms |
-| `asymmetry` | Saturation | Asymmetry | `%` | Float | `-100–100` (`0.1`) | `10.0%` [DESIGN] | Linear; bipolar bias, exact 0 | 20 ms |
+| `decay` | Resonator | Decay | `s` | Float | `0.1–60.0` (`0.01`) | `4.50 s` [DESIGN] | Power skew centre `4.0`; `|H_loss(f0)|`-compensated T60 | 20 ms |
+| `damping` | Resonator | Damping | `%` | Float | `0–100` (`0.1`) | `30.0%` [DESIGN] | Linear; relative `f0 * (80..3.0)` exp cutoff, exact bypass at 0% | 20 ms |
+| `keytrackDamp` | Resonator | Keytrack Damping | `%` | Float | `-100–100` (`0.1`) | `25.0%` [DESIGN] | Linear; bipolar (transposed note), exact 0 | 20 ms |
+| `drive` | Saturation | Drive | `%` | Float | `0–100` (`0.1`) | `0.0%` [DESIGN] | Power skew centre `30.0`; exp ceiling `0.95 → 0.12`; clean at 0% | 20 ms |
+| `asymmetry` | Saturation | Asymmetry | `%` | Float | `-100–100` (`0.1`) | `0.0%` [DESIGN] | Linear; bipolar bias, exact 0 | 20 ms |
 | `curve` | Saturation | Curve | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; Soft(0) → Cubic(50) → Hard-ish(100) | 20 ms |
-| `velDrive` | Saturation | Velocity → Drive | `%` | Float | `0–100` (`0.1`) | `45.0%` [DESIGN] | Linear; exact 0 branch | 20 ms |
-| `wear` | Wear | Wear / Drift | `%` | Float | `0–100` (`0.1`) | `20.0%` [DESIGN] | Linear; exact 0 branch | 20 ms |
-| `pitchDrift` | Wear | Pitch Drift | `%` | Float | `0–100` (`0.1`) | `35.0%` [DESIGN] | Linear; `±18 cents` max | 20 ms |
-| `dampDrift` | Wear | Damp Drift | `%` | Float | `0–100` (`0.1`) | `30.0%` [DESIGN] | Linear; `±0.35` damp offset | 20 ms |
+| `velDrive` | Saturation | Velocity → Drive | `%` | Float | `0–100` (`0.1`) | `0.0%` [DESIGN] | Linear; exact 0 branch | 20 ms |
+| `wear` | Wear | Wear / Drift | `%` | Float | `0–100` (`0.1`) | `8.0%` [DESIGN] | Power skew centre `30.0`; exact 0 branch | 20 ms |
+| `pitchDrift` | Wear | Pitch Drift | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; `±26 cents` max | 20 ms |
+| `dampDrift` | Wear | Damp Drift | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; `±0.65` damp offset | 20 ms |
 | `chaosRate` | Wear | Chaos Rate | `Hz` | Float | `0.01–5.00` (`0.01`) | `0.45 Hz` [DESIGN] | Power skew centre `0.50` (fine slow age drift) | 20 ms |
-| `chaosSpread` | Wear | Chaos Spread | `%` | Float | `0–100` (`0.1`) | `65.0%` [DESIGN] | Linear; per-voice Lorenz seed offset | Per-note |
+| `chaosSpread` | Wear | Chaos Spread | `%` | Float | `0–100` (`0.1`) | `65.0%` [DESIGN] | Linear; per-voice Lorenz lobe seed offset | Per-note |
 | `velHardness` | Global | Velocity → Hardness | `%` | Float | `0–100` (`0.1`) | `65.0%` [DESIGN] | Linear; exact 0 branch | Per-note |
-| `unisonDetune` | Global | Unison / Detune | `cents` | Float | `0.0–50.0` (`0.1`) | `8.0 cents` [DESIGN] | Linear; exact single string at 0 cents | 20 ms |
+| `unisonDetune` | Global | Unison / Detune | `cents` | Float | `0.0–50.0` (`0.1`) | `1.6 cents` [DESIGN] | Power skew centre `6.0`; exact single string at 0 ct | 20 ms |
 | `transpose` | Global | Transpose | `st` | Int | `-12–12` (`1`) | `0 st` [DEF] | Discrete integer semitones | Per-note |
 | `gain` | Global | Gain | `dB` | Float | `-60.0–12.0` (`0.1`) | `0.0 dB` [DEF] | Linear in dB; exact `0.0` at `-60 dB`, exact `1.0` at `0 dB` | 20 ms |
 

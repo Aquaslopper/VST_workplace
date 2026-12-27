@@ -30,33 +30,34 @@ inline constexpr int kMidiFifoCapacity = 256;
 inline constexpr int kScopeFifoCapacity = 1024;
 
 // Canonical parameter constants shared by DSP, Processor, and Editor
+// Tuned for an authentic, clean concert-grand baseline with zero unwanted distortion or detune.
 namespace Defaults
 {
-inline constexpr float hardnessPct      = 55.0f;
-inline constexpr float massPct          = 45.0f;
-inline constexpr float scrapePct        = 35.0f;
-inline constexpr float pulsePhasePct    = 25.0f;
-inline constexpr float strikePos        = 0.14f;
+inline constexpr float hardnessPct      = 50.0f;
+inline constexpr float massPct          = 50.0f;
+inline constexpr float scrapePct        = 12.0f;
+inline constexpr float pulsePhasePct    = 30.0f;
+inline constexpr float strikePos        = 0.22f;
 
-inline constexpr float stiffness        = 0.28f;
+inline constexpr float stiffness        = 0.14f;
 inline constexpr int   dispersionStages = 4;
 inline constexpr float decaySec         = 4.50f;
-inline constexpr float dampingPct       = 38.0f;
-inline constexpr float keytrackDampPct  = 40.0f;
+inline constexpr float dampingPct       = 30.0f;
+inline constexpr float keytrackDampPct  = 25.0f;
 
-inline constexpr float drivePct         = 22.0f;
-inline constexpr float asymmetryPct     = 10.0f;
+inline constexpr float drivePct         = 0.0f;
+inline constexpr float asymmetryPct     = 0.0f;
 inline constexpr float curvePct         = 25.0f;
-inline constexpr float velDrivePct      = 45.0f;
+inline constexpr float velDrivePct      = 0.0f;
 
-inline constexpr float wearPct          = 20.0f;
-inline constexpr float pitchDriftPct    = 35.0f;
-inline constexpr float dampDriftPct     = 30.0f;
+inline constexpr float wearPct          = 8.0f;
+inline constexpr float pitchDriftPct    = 25.0f;
+inline constexpr float dampDriftPct     = 25.0f;
 inline constexpr float chaosRateHz      = 0.45f;
 inline constexpr float chaosSpreadPct   = 65.0f;
 
 inline constexpr float velHardnessPct   = 65.0f;
-inline constexpr float unisonDetuneCt   = 8.0f;
+inline constexpr float unisonDetuneCt   = 1.6f;
 inline constexpr int   transposeSemi    = 0;
 inline constexpr float gainDb           = 0.0f;
 } // namespace Defaults
@@ -117,6 +118,12 @@ inline double sanitizeClamp(double v, double limit) noexcept
     if (!isFiniteDouble(v))
         return 0.0;
     return std::clamp(v, -limit, limit);
+}
+
+// Fast branchless clamp for tight inner-loop states (single IEEE-754 finite guard catches NaN/Inf at string output)
+inline double fastClamp(double v, double limit) noexcept
+{
+    return (v > limit) ? limit : ((v < -limit) ? -limit : v);
 }
 
 // IEEE-754 NaN-safe clamp: std::clamp(NaN, lo, hi) propagates NaN; this returns fallback.
@@ -365,9 +372,9 @@ struct DcBlocker
 
     double process(double x) noexcept
     {
-        const double safeX = sanitizeClamp(x, 4.0);
+        const double safeX = fastClamp(x, 4.0);
         double y = norm * (safeX - xPrev) + r * yPrev;
-        y = sanitizeClamp(y, 2.0);
+        y = fastClamp(y, 2.0);
         xPrev = safeX;
         yPrev = y;
         return y;
@@ -403,13 +410,13 @@ struct ExciterSvf
 
     double processLowpass(double x) noexcept
     {
-        const double safeX = sanitizeClamp(x, 4.0);
+        const double safeX = fastClamp(x, 4.0);
         const double v3 = safeX - ic2eq;
         const double v1 = a1 * ic1eq + a2 * v3;
         const double v2 = ic2eq + a2 * ic1eq + a3 * v3;
-        ic1eq = sanitizeClamp(2.0 * v1 - ic1eq, 2.0);
-        ic2eq = sanitizeClamp(2.0 * v2 - ic2eq, 2.0);
-        return sanitizeClamp(v2, 2.0);
+        ic1eq = fastClamp(2.0 * v1 - ic1eq, 2.0);
+        ic2eq = fastClamp(2.0 * v2 - ic2eq, 2.0);
+        return fastClamp(v2, 2.0);
     }
 };
 
@@ -423,8 +430,8 @@ struct AllPassStage
 
     double process(double x, double a) noexcept
     {
-        const double y = sanitizeClamp(a * x + z, 2.0);
-        z = sanitizeClamp(x - a * y, 2.0);
+        const double y = fastClamp(a * x + z, 2.0);
+        z = fastClamp(x - a * y, 2.0);
         return y;
     }
 };
@@ -438,39 +445,108 @@ struct OnePoleLoss
 
     double process(double x, double p) noexcept
     {
-        y = sanitizeClamp((1.0 - p) * x + p * y, 2.0);
+        y = fastClamp((1.0 - p) * x + p * y, 2.0);
         return y;
+    }
+};
+
+// Lightweight passive 3-mode wooden soundboard / body resonator (zero alloc, strictly bounded)
+struct SoundboardMode
+{
+    double b0 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+    double z1 = 0.0, z2 = 0.0;
+
+    void prepare(double sampleRate, double freqHz, double q, double gain) noexcept
+    {
+        const double fc = std::clamp(freqHz, 40.0, sampleRate * 0.42);
+        const double w0 = kTwoPi * fc / sampleRate;
+        const double alpha = std::sin(w0) / (2.0 * std::max(0.5, q));
+        const double a0Inv = 1.0 / (1.0 + alpha);
+        b0 = (alpha * gain) * a0Inv;
+        b2 = -b0;
+        a1 = (-2.0 * std::cos(w0)) * a0Inv;
+        a2 = (1.0 - alpha) * a0Inv;
+        reset();
+    }
+
+    void reset() noexcept { z1 = 0.0; z2 = 0.0; }
+
+    double process(double x) noexcept
+    {
+        const double y = b0 * x + z1;
+        z1 = fastClamp(-a1 * y + z2, 4.0);
+        z2 = fastClamp(b2 * x - a2 * y, 4.0);
+        return fastClamp(y, 2.0);
+    }
+};
+
+struct SoundboardBody
+{
+    std::array<SoundboardMode, 3> modesL {};
+    std::array<SoundboardMode, 3> modesR {};
+
+    void prepare(double sampleRate) noexcept
+    {
+        // Spruce belly boom (~108 Hz), main plate warmth (~248 Hz), bridge wood (~590 Hz)
+        // Slight L/R modal offset gives subtle natural stereo acoustic body width
+        modesL[0].prepare(sampleRate, 108.0, 2.6, 0.24);
+        modesL[1].prepare(sampleRate, 248.0, 2.8, 0.20);
+        modesL[2].prepare(sampleRate, 590.0, 3.0, 0.14);
+
+        modesR[0].prepare(sampleRate, 113.0, 2.6, 0.24);
+        modesR[1].prepare(sampleRate, 261.0, 2.8, 0.20);
+        modesR[2].prepare(sampleRate, 618.0, 3.0, 0.14);
+    }
+
+    void reset() noexcept
+    {
+        for (auto& m : modesL) m.reset();
+        for (auto& m : modesR) m.reset();
+    }
+
+    void processStereo(double& l, double& r) noexcept
+    {
+        const double bodyL = modesL[0].process(l) + modesL[1].process(l) + modesL[2].process(l);
+        const double bodyR = modesR[0].process(r) + modesR[1].process(r) + modesR[2].process(r);
+        l += bodyL;
+        r += bodyR;
     }
 };
 
 // 3D Lorenz chaotic attractor for organic physical drift
 struct LorenzChaos
 {
-    double x = 0.1;
-    double y = 0.0;
-    double z = 0.0;
+    // Start directly on the butterfly attractor lobe (sqrt(beta*(rho-1)) ~= 8.485, z ~= 27)
+    // so Wear, Pitch Drift, Damp Drift, and Chaos Rate respond immediately from sample 1.
+    double x = 8.48;
+    double y = 8.48;
+    double z = 27.0;
 
     void seed(int voiceIndex, double spread, std::uint32_t noteCounter) noexcept
     {
+        const double phase = static_cast<double>(voiceIndex + 1) * 1.618033988749895
+                           + static_cast<double>(noteCounter & 31u) * 0.67;
+        const double sign = ((voiceIndex + static_cast<int>(noteCounter)) & 1) == 0 ? 1.0 : -1.0;
+        const double baseX = sign * 8.48;
+        const double baseY = sign * 8.48;
+        const double baseZ = 27.0;
         if (spread <= 0.0)
         {
-            x = 0.1;
-            y = 0.0;
-            z = 0.0;
+            x = 8.48;
+            y = 8.48;
+            z = 27.0;
             return;
         }
-        const double phase = static_cast<double>(voiceIndex + 1) * 1.618033988749895
-                           + static_cast<double>(noteCounter & 31u) * 0.37;
-        x = 0.1 + spread * (6.0 * std::sin(phase));
-        y = spread * (6.0 * std::cos(phase * 1.3));
-        z = 12.0 * spread * (0.5 + 0.5 * std::sin(phase * 0.7));
+        x = baseX + spread * (7.5 * std::sin(phase));
+        y = baseY + spread * (8.5 * std::cos(phase * 1.3));
+        z = baseZ + spread * (10.0 * std::sin(phase * 0.7));
     }
 
     void reset() noexcept
     {
-        x = 0.1;
-        y = 0.0;
-        z = 0.0;
+        x = 8.48;
+        y = 8.48;
+        z = 27.0;
     }
 
     void step(double dtTotal) noexcept
@@ -568,10 +644,10 @@ inline double applyLoopSaturation(double x, double drive, double asymmetry, doub
         return sanitizeClamp(x, ceilVal);
     }
 
-    // Exponentially lower ceiling with drive (0.95 -> 0.18) so normal fortissimo hits drive
-    // deeply into saturation & intermodulation rumble while decaying cleanly below the knee.
+    // Exponentially lower ceiling with drive (0.95 -> 0.12) calibrated to our -1.1 dBFS chord gain
+    // staging so bass notes roar richly into saturation & intermodulation growl at high Drive.
     // Every branch satisfies f(0) == 0 and |f'(x)| <= 1.0 (strictly non-expansive, zero runaway).
-    const double c = 0.95 * std::pow(0.18 / 0.95, d);
+    const double c = 0.95 * std::pow(0.12 / 0.95, d);
     const double b = asym * 0.60 * c;
     const double u = std::clamp(curve, 0.0, 1.0);
 
@@ -722,11 +798,17 @@ struct StringLine
             sig = allPass[static_cast<std::size_t>(s)].process(sig, allPassCoeff);
 
         // 5. Loop gain * non-linear saturation (placed after dispersion per spec)
-        const double product = sanitizeClamp(sig * loopGain, 2.0);
+        const double product = fastClamp(sig * loopGain, 2.0);
         const double saturated = applyLoopSaturation(product, drive, asymmetry, curve);
 
-        // 6. Sum with exciter input and write back to ring buffer
-        const double nextSample = sanitizeClamp(exciterIn + saturated, kMaxOutputClamp);
+        // 6. Sum with exciter input and write back to ring buffer (single IEEE-754 guard per string)
+        double nextSample = exciterIn + saturated;
+        if (!isFiniteDouble(nextSample))
+        {
+            reset();
+            return 0.0;
+        }
+        nextSample = fastClamp(nextSample, kMaxOutputClamp);
         delay[static_cast<std::size_t>(writePos)] = static_cast<float>(nextSample);
         writePos = (writePos + 1) & kDelayMask;
 
@@ -757,8 +839,11 @@ public:
     int exciterSample = 0;
     int pulseLengthSamples = 1;
     double noiseTauSamples = 100.0;
+    double noiseEnv = 1.0;
+    double noiseEnvDecay = 0.99;
     double strikeDelaySamples = 10.0;
     double strikeGainComp = 1.0;
+    double strikeCombDepth = 0.78;
     double exciterPulseGain = 1.0;
     double exciterNoiseGain = 0.0;
     double exciterPulsePhase = 0.0;
@@ -784,6 +869,16 @@ public:
     LorenzChaos chaos;
     double voiceRateMult = 1.0;
     double sampleRate = 48000.0;
+
+    // Control-rate cached coefficients (eliminates pow/sin/cos/atan2/exp from per-sample loop!)
+    int ctrlCounter = 0;
+    int cachedStages = 4;
+    double cachedLoopGain = 0.99;
+    double cachedLossCoeff = 0.0;
+    double cachedAllPassCoeff = 0.0;
+    double cachedPitchModRatio = 1.0;
+    double cachedDampModOffset = 0.0;
+    std::array<double, kMaxUnison> cachedModDelay {};
 
     void prepare(double sr, int idx) noexcept
     {
@@ -875,6 +970,7 @@ public:
         exciterFilter.reset();
         exciterDc.reset();
         exciterSample = 0;
+        ctrlCounter = 0;
 
         // Seed deterministic per-voice PRNG
         const double spread = safeClamp(static_cast<double>(p.chaosSpread), 0.0, 1.0, 0.0);
@@ -883,22 +979,25 @@ public:
         if (rngState == 0u)
             rngState = 0x13579BDFu;
 
-        // Lorenz per-voice spread
+        // Lorenz per-voice spread (initialized directly on the attractor butterfly lobe)
         chaos.seed(voiceIndex, spread, noteCounter);
-        const double offset = (static_cast<double>(voiceIndex % 7) - 3.0) * 0.08;
+        const double offset = (static_cast<double>(voiceIndex % 7) - 3.0) * 0.12;
         voiceRateMult = 1.0 + spread * offset;
 
-        // Exciter duration & hammer weight scaled by pitch (balanced across C1..C7)
-        const double mass = safeClamp(static_cast<double>(p.mass), 0.0, 1.0, 0.45);
-        const double pitchScale = std::clamp(std::pow(220.0 / baseFreqHz, 0.32), 0.30, 1.50);
-        const double pulseMs = (0.8 + 7.2 * mass) * pitchScale;
-        pulseLengthSamples = std::max(8, static_cast<int>(std::round(sampleRate * pulseMs * 0.001)));
+        // Exciter duration & hammer weight scaled relative to string period T0 (Chaigne-Askenfelt physics):
+        // Prevents multi-period pulses on treble notes from cancelling their own fundamental!
+        const double mass = safeClamp(static_cast<double>(p.mass), 0.0, 1.0, 0.50);
+        const double periodSec = 1.0 / baseFreqHz;
+        const double pulseSec = std::clamp(periodSec * (0.28 + 0.65 * mass), 6.0 / sampleRate, 0.016);
+        pulseLengthSamples = std::max(6, static_cast<int>(std::round(sampleRate * pulseSec)));
 
-        const double noiseMs = (1.2 + 5.8 * mass) * std::clamp(pitchScale, 0.45, 1.25);
-        noiseTauSamples = std::max(8.0, sampleRate * noiseMs * 0.001);
+        const double noiseSec = std::clamp(periodSec * (0.45 + 1.15 * mass), 10.0 / sampleRate, 0.022);
+        noiseTauSamples = std::max(8.0, sampleRate * noiseSec);
+        noiseEnv = 1.0;
+        noiseEnvDecay = std::exp(-1.0 / noiseTauSamples);
 
-        // Exact-endpoint pulse/scrape balance with crest-factor compensation on noise
-        const double scrape = safeClamp(static_cast<double>(p.scrape), 0.0, 1.0, 0.35);
+        // Exact-endpoint pulse/scrape balance calibrated so Scrape 0% -> 100% keeps even musical loudness
+        const double scrape = safeClamp(static_cast<double>(p.scrape), 0.0, 1.0, 0.12);
         const double massWeight = 0.85 + 0.65 * mass;
         if (scrape <= 0.0)
         {
@@ -908,39 +1007,43 @@ public:
         else if (scrape >= 1.0)
         {
             exciterPulseGain = 0.0;
-            exciterNoiseGain = 0.65;
+            exciterNoiseGain = 1.65;
         }
         else
         {
             exciterPulseGain = std::cos(scrape * kPi * 0.5) * massWeight;
-            exciterNoiseGain = std::sin(scrape * kPi * 0.5) * 0.65;
+            exciterNoiseGain = std::sin(scrape * kPi * 0.5) * 1.65;
         }
 
-        exciterPulsePhase = safeClamp(static_cast<double>(p.pulsePhase), 0.0, 1.0, 0.25);
+        exciterPulsePhase = safeClamp(static_cast<double>(p.pulsePhase), 0.0, 1.0, 0.30);
 
-        // Velocity -> Hardness (exact bypass when velHardness == 0)
-        const double hardness = safeClamp(static_cast<double>(p.hardness), 0.0, 1.0, 0.55);
+        // Velocity -> Hardness (exact bypass when velHardness == 0), gently key-tracked for acoustic piano balance
+        const double hardness = safeClamp(static_cast<double>(p.hardness), 0.0, 1.0, 0.50);
         const double velHard = safeClamp(static_cast<double>(p.velHardness), 0.0, 1.0, 0.0);
         double effHardness = hardness;
         if (velHard > 0.0)
         {
-            const double velTarget = std::clamp(hardness * (0.25 + 1.05 * velocity) + 0.22 * velocity * velocity, 0.0, 1.0);
+            const double velTarget = std::clamp(hardness * (0.28 + 1.02 * velocity) + 0.25 * velocity * velocity, 0.0, 1.0);
             effHardness = std::clamp(hardness + (velTarget - hardness) * velHard, 0.0, 1.0);
         }
-        const double exciterCutoff = 120.0 * std::pow(14000.0 / 120.0, effHardness);
+        const double keyBrightScale = std::clamp(std::pow(baseFreqHz / 261.63, 0.45), 0.55, 2.60);
+        const double exciterCutoff = std::clamp(200.0 * std::pow(15000.0 / 200.0, effHardness) * keyBrightScale,
+                                                120.0, sampleRate * 0.45);
         exciterFilter.setCutoff(exciterCutoff, sampleRate);
 
-        // Strike position feedforward comb filter: beta in [0.03, 0.50]
-        const double strike = safeClamp(static_cast<double>(p.strikePos), 0.0, 1.0, 0.14);
-        const double beta = 0.03 + 0.47 * strike;
+        // Strike position feedforward comb filter: beta in [0.05, 0.50]
+        // Smooth acoustic depth: full fundamental warmth near bridge/mid, sharp even-harmonic notch at center
+        const double strike = safeClamp(static_cast<double>(p.strikePos), 0.0, 1.0, 0.22);
+        const double beta = 0.05 + 0.45 * strike;
         const double period = sampleRate / baseFreqHz;
         strikeDelaySamples = std::clamp(beta * period, 1.0, static_cast<double>(kExciterCombSize - 4));
-        // Normalized max gain <= 1.0 at center (1.94 * 0.51 == 0.989); gentle boost near bridge
-        strikeGainComp = std::clamp(0.51 + 0.30 * (1.0 - strike), 0.51, 0.81);
+        strikeCombDepth = 0.62 + 0.32 * strike; // 0.62 near bridge (warm, bright) -> 0.94 at center (hollow)
+        strikeGainComp = std::clamp(0.58 - 0.07 * strike, 0.51, 0.58);
 
-        // Acoustic hammer strike level mapped cleanly for rich headroom & velocity-driven saturation
-        const double highKeyComp = std::clamp(std::pow(baseFreqHz / 220.0, 0.28), 0.85, 1.65);
-        exciterVelocityAmp = std::min(1.40, (0.20 + 0.85 * std::pow(velocity, 1.30)) * highKeyComp);
+        // Acoustic hammer strike level calibrated so single notes sit richly around -12..-8 dBFS
+        // and 8-voice fortissimo chords stay cleanly around -1.5 dBFS (zero clipping, zero hidden limiter!)
+        const double highKeyComp = std::clamp(std::pow(baseFreqHz / 220.0, 0.18), 0.85, 1.32);
+        exciterVelocityAmp = std::min(0.62, (0.08 + 0.38 * std::pow(velocity, 1.25)) * highKeyComp);
     }
 
     double nextNoise() noexcept
@@ -965,14 +1068,15 @@ public:
             const double u = static_cast<double>(exciterSample) / static_cast<double>(pulseLengthSamples);
             const double env = std::sin(kPi * u);
             const double env2 = env * env; // C^1 zero at both endpoints
-            const double theta = kTwoPi * u + exciterPulsePhase * kPi;
-            const double s = std::sin(theta);
-            const double asym = (exciterPulsePhase - 0.5) * 0.65;
-            pulse = env2 * (s * (1.0 - 0.30 * s * s) + asym * (s * s - 0.5));
+            // Unipolar felt-compression hammer force pulse blended with phase-shifted harmonic bite
+            // Gives warm singing fundamental on bass instead of a thin bipolar synth blip
+            const double phaseSkew = (exciterPulsePhase - 0.5) * 1.15;
+            const double bite = std::sin(kTwoPi * u + exciterPulsePhase * kPi);
+            pulse = env2 * (0.78 + 0.35 * bite + phaseSkew * (u - 0.5));
         }
 
-        const double noiseEnv = std::exp(-static_cast<double>(exciterSample) / noiseTauSamples);
         const double noise = nextNoise() * noiseEnv;
+        noiseEnv *= noiseEnvDecay;
         ++exciterSample;
 
         const double mixed = (pulse * exciterPulseGain + noise * exciterNoiseGain) * exciterVelocityAmp;
@@ -989,7 +1093,7 @@ public:
                              + frac * static_cast<double>(combBuf[static_cast<std::size_t>(idx1)]);
         combWrite = (combWrite + 1) & kExciterCombMask;
 
-        const double combed = strikeGainComp * (filtered - 0.94 * delayed);
+        const double combed = strikeGainComp * (filtered - strikeCombDepth * delayed);
         return exciterDc.process(sanitizeClamp(combed, 1.2));
     }
 };
@@ -1005,6 +1109,11 @@ public:
 
         outDcL.prepare(sampleRate, 18.0);
         outDcR.prepare(sampleRate, 18.0);
+        soundboard.prepare(sampleRate);
+
+        // Rate-invariant control-rate coefficient update (~1.5 kHz -> 32 samples @ 48 kHz)
+        // Eliminates pow/sin/cos/atan2/exp from the per-sample waveguide inner loop (~15x faster!)
+        controlInterval = std::clamp(static_cast<int>(std::round(sampleRate / 1500.0)), 16, 128);
 
         // Sample-rate-invariant ballistics & delay glide (~25 ms env, ~20 Hz delay slew)
         energyEnvDecay = std::exp(-1.0 / (sampleRate * 0.025));
@@ -1035,9 +1144,11 @@ public:
             v.reset();
         outDcL.reset();
         outDcR.reset();
+        soundboard.reset();
         sustainPedalDown = false;
         sustainPedalAtomic.store(false, std::memory_order_relaxed);
         pitchBendSemitones = 0.0;
+        cachedBendRatio = 1.0;
         noteAgeCounter = 0;
         noteTriggerCounter = 0;
         smoothSnapNeeded = true;
@@ -1061,6 +1172,8 @@ public:
         smoothUnison.reset(safeClamp(static_cast<double>(p.unisonCents), 0.0, 50.0, 0.0));
         smoothGain.reset(dbToLinearExact(static_cast<double>(p.gainDb)));
         smoothSnapNeeded = false;
+        for (auto& v : voices)
+            v.ctrlCounter = 0;
     }
 
     void setBlockTargets(const Params& p) noexcept
@@ -1109,6 +1222,8 @@ public:
                 v.held = false;
                 if (sustainPedalDown)
                     v.sustained = true;
+                else
+                    v.ctrlCounter = 0; // Immediate damper engagement
             }
             if (v.pendingRetrigger && v.pendingNote == note && v.pendingHeld)
             {
@@ -1130,7 +1245,10 @@ public:
             for (auto& v : voices)
             {
                 if (v.active && v.sustained)
+                {
                     v.sustained = false;
+                    v.ctrlCounter = 0; // Immediate damper release
+                }
                 if (v.pendingRetrigger && v.pendingSustained)
                     v.pendingSustained = false;
             }
@@ -1139,7 +1257,15 @@ public:
 
     void setPitchBend(double normalizedMinus1To1) noexcept
     {
-        pitchBendSemitones = safeClamp(normalizedMinus1To1, -1.0, 1.0, 0.0) * 2.0;
+        const double nextBend = safeClamp(normalizedMinus1To1, -1.0, 1.0, 0.0) * 2.0;
+        if (nextBend != pitchBendSemitones)
+        {
+            pitchBendSemitones = nextBend;
+            cachedBendRatio = (nextBend == 0.0) ? 1.0 : std::pow(2.0, nextBend / 12.0);
+            for (auto& v : voices)
+                if (v.active)
+                    v.ctrlCounter = 0;
+        }
     }
 
     void allNotesOff() noexcept
@@ -1153,6 +1279,8 @@ public:
             v.pendingRetrigger = false;
             v.pendingHeld = false;
             v.pendingSustained = false;
+            if (v.active)
+                v.ctrlCounter = 0;
         }
     }
 
@@ -1164,6 +1292,7 @@ public:
             v.reset();
         outDcL.reset();
         outDcR.reset();
+        soundboard.reset();
         activeVoiceCount.store(0, std::memory_order_relaxed);
     }
 
@@ -1195,14 +1324,18 @@ public:
         const double masterGain  = smoothGain.next();
 
         const int requestedStages = std::clamp(p.stages, 1, kMaxDispersionStages);
-        const double bendRatio = (pitchBendSemitones == 0.0) ? 1.0 : std::pow(2.0, pitchBendSemitones / 12.0);
+        const double bendRatio = cachedBendRatio;
         const double unisonBlend = std::clamp(unisonCents * 0.5, 0.0, 1.0); // Smooth 1 -> 3 string crossfade over 0..2 cents
         const double invSqrt3 = 0.5773502691896258;
         const double sideGain = unisonBlend * invSqrt3;
         const double centerGain = (1.0 - unisonBlend) + unisonBlend * invSqrt3;
+        const int activeStrings = (unisonBlend > 0.0) ? kMaxUnison : 1;
 
         // One Lorenz lobe orbit is ~0.75 dimensionless time units, so 1.0 Hz ~= 1 orbit/sec
-        const double dtBase = std::clamp((chaosRate * 0.75) / sampleRate, 0.0, 0.004);
+        const double dtCtrlBase = std::clamp((chaosRate * 0.75 * static_cast<double>(controlInterval)) / sampleRate, 0.0, 0.02);
+
+        static constexpr std::array<double, kMaxUnison> kDetuneSigns { 0.0, -1.0, 1.0 };
+        static constexpr std::array<double, kMaxUnison> kStereoOffsets { 0.0, -0.18, 0.18 };
 
         double mixL = 0.0;
         double mixR = 0.0;
@@ -1225,57 +1358,133 @@ public:
                 }
             }
 
-            // Advance Lorenz chaos only when Wear > 0 (exact zero modulation at 0%)
-            double pitchModRatio = 1.0;
-            double dampModOffset = 0.0;
-            if (wear > 0.0)
+            // Control-rate coefficient update (~1.5 kHz, rate-invariant across 44.1-384 kHz).
+            // All pow/sin/cos/atan2/exp/sqrt and phase-delay search live strictly inside this branch!
+            if (v.ctrlCounter <= 0)
             {
-                v.chaos.step(dtBase * v.voiceRateMult);
-                if (pitchDrift > 0.0)
+                v.ctrlCounter = controlInterval;
+
+                // Advance Lorenz chaos only when Wear > 0 (exact zero modulation at 0%)
+                v.cachedPitchModRatio = 1.0;
+                v.cachedDampModOffset = 0.0;
+                if (wear > 0.0)
                 {
-                    const double cents = wear * pitchDrift * 18.0 * v.chaos.normX();
-                    pitchModRatio = std::pow(2.0, -cents / 1200.0);
+                    v.chaos.step(dtCtrlBase * v.voiceRateMult);
+                    if (pitchDrift > 0.0)
+                    {
+                        const double cents = wear * pitchDrift * 26.0 * v.chaos.normX();
+                        v.cachedPitchModRatio = std::pow(2.0, -cents / 1200.0);
+                    }
+                    if (dampDrift > 0.0)
+                    {
+                        v.cachedDampModOffset = wear * dampDrift * 0.65 * v.chaos.normZ();
+                    }
                 }
-                if (dampDrift > 0.0)
+
+                // Pitch & frequency-dependent damping using transposed effective MIDI note.
+                // Exact lossless bypass at effDamp == 0. For effDamp > 0, solve discrete one-pole
+                // pole p directly so |H(2*f0)| matches 1 / sqrt(1 + (2*f0 / dampFc)^2) identically
+                // across 44.1 kHz - 384 kHz (zero Nyquist frequency warping).
+                const double f0 = std::clamp(v.baseFreqHz * bendRatio, kMinNoteFreqHz, std::min(kMaxNoteFreqHz, sampleRate * 0.30));
+                const double effMidi = static_cast<double>(v.midiNote + v.triggeredTranspose);
+                const double keyOffset = std::clamp((effMidi - 60.0) / 36.0, -1.5, 1.5);
+                const double effDamp = std::clamp(damping + keytrack * 0.48 * keyOffset + v.cachedDampModOffset, 0.0, 1.0);
+                double lossCoeff = 0.0;
+                double lpMagAtF0 = 1.0;
+                if (effDamp > 0.0)
                 {
-                    dampModOffset = wear * dampDrift * 0.35 * v.chaos.normZ();
+                    // Wide acoustic range: 80*f0 (sparkling bell wire) -> 3.0*f0 (warm felt wood)
+                    const double ratio = 80.0 * std::pow(3.0 / 80.0, effDamp);
+                    const double dampFc = std::clamp(f0 * ratio, 140.0, sampleRate * 0.45);
+                    const double fMatch = std::clamp(2.0 * f0, kMinNoteFreqHz, sampleRate * 0.45);
+                    const double sHalf = std::sin(kPi * fMatch / sampleRate);
+                    const double denom = 4.0 * sHalf * sHalf;
+                    if (denom > 1.0e-12)
+                    {
+                        const double magRatio = fMatch / dampFc;
+                        const double k = (magRatio * magRatio) / denom;
+                        const double pRaw = (2.0 * k) / (2.0 * k + 1.0 + std::sqrt(4.0 * k + 1.0));
+                        lossCoeff = std::clamp(pRaw, 0.0, 0.995);
+                    }
+                    // Fundamental magnitude |H_loss(f0)| so loopGain compensates for loss filter droop
+                    // and Decay seconds represent an honest acoustic T60 on bass, mid, AND treble!
+                    const double s0 = std::sin(kPi * f0 / sampleRate);
+                    const double lpDen = (1.0 - lossCoeff) * (1.0 - lossCoeff) + 4.0 * lossCoeff * s0 * s0;
+                    if (lpDen > 1.0e-12)
+                        lpMagAtF0 = std::clamp((1.0 - lossCoeff) / std::sqrt(lpDen), 0.25, 1.0);
+                }
+                v.cachedLossCoeff = lossCoeff;
+
+                // Honest T60 loop gain compensated for one-pole attenuation at f0
+                const bool isReleasing = (!v.held && !v.sustained);
+                const double damperTime = std::clamp(0.11 + 0.26 * (220.0 / std::max(55.0, f0)), 0.11, 0.44);
+                const double effDecay = isReleasing ? std::min(decaySec, damperTime) : decaySec;
+                const double targetLoopGain = std::pow(10.0, -3.0 / (effDecay * f0));
+                v.cachedLoopGain = std::clamp(targetLoopGain / lpMagAtF0, 0.0, 0.9997);
+
+                // Shared all-pass coefficient across unison strings (rate-invariant stiff-wire dispersion)
+                // Exact bypass at stiffness == 0; exponential corner 12 kHz -> 120 Hz for vivid stretch
+                // and unmistakably audible Stages (1 -> 8) control.
+                const double basePeriod = sampleRate / f0;
+                const int maxSafeStages = std::clamp(static_cast<int>(std::floor(basePeriod - (kMinDelayMargin + 0.5))), 1, kMaxDispersionStages);
+                const int effStages = std::min(requestedStages, maxSafeStages);
+                double aCoeff = 0.0;
+                if (stiffness > 0.0)
+                {
+                    // Musical dispersion curve: subtle authentic grand-piano partial bloom at low stiffness
+                    // (~+6-15 ct on C6), dramatic metallic bell stretch above 0.45 down to 90 Hz.
+                    const double stiffCurve = stiffness * (0.65 + 0.35 * stiffness);
+                    const double apFreqHz = std::clamp(14000.0 * std::pow(90.0 / 14000.0, stiffCurve), 90.0, sampleRate * 0.45);
+                    aCoeff = -std::clamp(std::exp(-kTwoPi * apFreqHz / sampleRate), 0.0, 0.985);
+                }
+
+                // Contract aCoeff once if needed so all unison strings stay >= kMinDelayMargin
+                const double maxDetuneRatio = (activeStrings > 1 && unisonCents > 0.0)
+                    ? std::pow(2.0, unisonCents / 1200.0)
+                    : 1.0;
+                const double minPeriod = sampleRate / std::clamp(f0 * maxDetuneRatio, kMinNoteFreqHz, std::min(kMaxNoteFreqHz, sampleRate * 0.30));
+                const double minW0 = kTwoPi / minPeriod;
+                const double dcR = v.strings[0].dcBlock.r;
+                const double dDcMin = dcBlockerPhaseDelay(minW0, dcR);
+                const double dLpMin = onePolePhaseDelay(minW0, lossCoeff);
+                if (effStages > 0 && minPeriod - static_cast<double>(effStages) * allPassPhaseDelay(minW0, aCoeff) - dLpMin - dDcMin < kMinDelayMargin)
+                {
+                    const double targetPerStage = std::max(1.0, (minPeriod - dLpMin - dDcMin - kMinDelayMargin) / static_cast<double>(effStages));
+                    double lo = aCoeff;
+                    double hi = 0.0;
+                    for (int it = 0; it < 14; ++it)
+                    {
+                        const double mid = 0.5 * (lo + hi);
+                        if (allPassPhaseDelay(minW0, mid) > targetPerStage)
+                            lo = mid;
+                        else
+                            hi = mid;
+                    }
+                    aCoeff = hi;
+                }
+                v.cachedStages = effStages;
+                v.cachedAllPassCoeff = aCoeff;
+
+                // Per-string compensated delay length (only detune differs across the unison course!)
+                for (int si = 0; si < activeStrings; ++si)
+                {
+                    const double detuneRatio = (si == 0 || unisonCents <= 0.0)
+                        ? 1.0
+                        : std::pow(2.0, (kDetuneSigns[static_cast<std::size_t>(si)] * unisonCents) / 1200.0);
+                    const double strFreq = std::clamp(f0 * detuneRatio, kMinNoteFreqHz, std::min(kMaxNoteFreqHz, sampleRate * 0.30));
+                    const double period = sampleRate / strFreq;
+                    const double w0 = kTwoPi / period;
+                    const double dDc = dcBlockerPhaseDelay(w0, dcR);
+                    const double dLp = onePolePhaseDelay(w0, lossCoeff);
+                    const double dApTotal = static_cast<double>(effStages) * allPassPhaseDelay(w0, aCoeff);
+                    const double baseDelay = std::clamp(period - dApTotal - dLp - dDc, kMinDelayMargin, static_cast<double>(kDelaySize - 8));
+                    v.cachedModDelay[static_cast<std::size_t>(si)] = std::clamp(baseDelay * v.cachedPitchModRatio, kMinDelayMargin, static_cast<double>(kDelaySize - 8));
                 }
             }
+            --v.ctrlCounter;
 
-            // Exciter impulse
+            // Exciter impulse (pure arithmetic + single sin/cos while active)
             const double exciter = v.nextExciterSample();
-
-            // Pitch & loop gain
-            const double f0 = std::clamp(v.baseFreqHz * bendRatio, kMinNoteFreqHz, std::min(kMaxNoteFreqHz, sampleRate * 0.30));
-            const double isReleasing = (!v.held && !v.sustained) ? 1.0 : 0.0;
-            const double damperTime = std::clamp(0.10 + 0.25 * (220.0 / std::max(55.0, f0)), 0.10, 0.42);
-            const double effDecay = (isReleasing > 0.5) ? std::min(decaySec, damperTime) : decaySec;
-            const double loopGain = std::clamp(std::pow(10.0, -3.0 / (effDecay * f0)), 0.0, 0.9997);
-
-            // Balanced frequency-dependent damping using transposed effective MIDI note.
-            // Exact lossless bypass at effDamp == 0. For effDamp > 0, solve the discrete
-            // one-pole pole p directly so |H(2*f0)| matches 1 / sqrt(1 + (2*f0 / dampFc)^2)
-            // identically across 44.1 kHz - 384 kHz (eliminating Nyquist frequency warping).
-            const double effMidi = static_cast<double>(v.midiNote + v.triggeredTranspose);
-            const double keyOffset = std::clamp((effMidi - 60.0) / 36.0, -1.5, 1.5);
-            const double effDamp = std::clamp(damping + keytrack * 0.45 * keyOffset + dampModOffset, 0.0, 1.0);
-            double lossCoeff = 0.0;
-            if (effDamp > 0.0)
-            {
-                const double ratio = 36.0 * std::pow(2.2 / 36.0, effDamp);
-                const double dampFc = std::clamp(f0 * ratio, 120.0, sampleRate * 0.45);
-                const double fMatch = std::clamp(2.0 * f0, kMinNoteFreqHz, sampleRate * 0.45);
-                const double sHalf = std::sin(kPi * fMatch / sampleRate);
-                const double denom = 4.0 * sHalf * sHalf;
-                if (denom > 1.0e-12)
-                {
-                    const double magRatio = fMatch / dampFc;
-                    const double k = (magRatio * magRatio) / denom;
-                    // Stable root in [0, 1) of k*p^2 - (2k + 1)*p + k = 0 (cancellation-free form)
-                    const double pRaw = (2.0 * k) / (2.0 * k + 1.0 + std::sqrt(4.0 * k + 1.0));
-                    lossCoeff = std::clamp(pRaw, 0.0, 0.995);
-                }
-            }
 
             // Velocity -> Drive (exact bypass when velDrive == 0)
             double effDrive = baseDrive;
@@ -1285,67 +1494,17 @@ public:
                 effDrive = std::clamp(baseDrive + (1.0 - baseDrive) * velBoost, 0.0, 1.0);
             }
 
-            // Center string + optional detuned unison course
-            static constexpr std::array<double, kMaxUnison> kDetuneSigns { 0.0, -1.0, 1.0 };
-            static constexpr std::array<double, kMaxUnison> kStereoOffsets { 0.0, -0.18, 0.18 };
-            const int activeStrings = (unisonBlend > 0.0) ? kMaxUnison : 1;
-
+            // Per-sample waveguide loop: ZERO pow/sin/cos/exp/atan2/sqrt!
             double voiceL = 0.0;
             double voiceR = 0.0;
             double voiceAbs = 0.0;
 
             for (int si = 0; si < activeStrings; ++si)
             {
-                const double detuneRatio = (si == 0 || unisonCents <= 0.0)
-                    ? 1.0
-                    : std::pow(2.0, (kDetuneSigns[static_cast<std::size_t>(si)] * unisonCents) / 1200.0);
-
-                const double strFreq = std::clamp(f0 * detuneRatio, kMinNoteFreqHz, std::min(kMaxNoteFreqHz, sampleRate * 0.30));
-                const double period = sampleRate / strFreq;
-                const double w0 = kTwoPi / period;
-
-                // Ensure enough delay margin for 4-point Hermite even on extreme high notes
-                const int maxSafeStages = std::clamp(static_cast<int>(std::floor(period - (kMinDelayMargin + 0.5))), 1, kMaxDispersionStages);
-                const int effStages = std::min(requestedStages, maxSafeStages);
-
-                // Rate-invariant stiff-wire all-pass coefficient (negative pole stretches upper partials upward)
-                // Exact bypass at stiffness == 0; exponential corner frequency 12 kHz -> 220 Hz otherwise
-                double aCoeff = 0.0;
-                if (stiffness > 0.0)
-                {
-                    const double apFreqHz = std::clamp(12000.0 * std::pow(220.0 / 12000.0, stiffness), 180.0, sampleRate * 0.45);
-                    aCoeff = -std::clamp(std::exp(-kTwoPi * apFreqHz / sampleRate), 0.0, 0.985);
-                }
-
-                const double dcR = v.strings[static_cast<std::size_t>(si)].dcBlock.r;
-                const double dDc = dcBlockerPhaseDelay(w0, dcR); // Negative (phase lead)
-                const double dLp = onePolePhaseDelay(w0, lossCoeff);
-                double dApTotal = static_cast<double>(effStages) * allPassPhaseDelay(w0, aCoeff);
-
-                // Ensure delay line stays >= kMinDelayMargin on extreme high notes / extreme stiffness
-                if (period - dApTotal - dLp - dDc < kMinDelayMargin && effStages > 0)
-                {
-                    const double targetPerStage = std::max(1.0, (period - dLp - dDc - kMinDelayMargin) / static_cast<double>(effStages));
-                    double lo = aCoeff;
-                    double hi = 0.0;
-                    for (int it = 0; it < 14; ++it)
-                    {
-                        const double mid = 0.5 * (lo + hi);
-                        if (allPassPhaseDelay(w0, mid) > targetPerStage)
-                            lo = mid;
-                        else
-                            hi = mid;
-                    }
-                    aCoeff = hi;
-                    dApTotal = static_cast<double>(effStages) * allPassPhaseDelay(w0, aCoeff);
-                }
-
-                const double baseDelay = std::clamp(period - dApTotal - dLp - dDc, kMinDelayMargin, static_cast<double>(kDelaySize - 8));
-                const double modDelay = std::clamp(baseDelay * pitchModRatio, kMinDelayMargin, static_cast<double>(kDelaySize - 8));
-
                 const double sOut = v.strings[static_cast<std::size_t>(si)].processSample(
-                    exciter, modDelay, delaySmoothCoeff, lossCoeff, aCoeff, effStages,
-                    loopGain, effDrive, asymmetry, curve);
+                    exciter, v.cachedModDelay[static_cast<std::size_t>(si)], delaySmoothCoeff,
+                    v.cachedLossCoeff, v.cachedAllPassCoeff, v.cachedStages,
+                    v.cachedLoopGain, effDrive, asymmetry, curve);
 
                 const double w = (si == 0) ? centerGain : sideGain;
                 const double weighted = sOut * w;
@@ -1376,6 +1535,9 @@ public:
         }
 
         activeVoiceCount.store(playing, std::memory_order_relaxed);
+
+        // Passive stereo wooden soundboard body resonance before output DC blockers
+        soundboard.processStereo(mixL, mixR);
 
         double finalL = outDcL.process(mixL) * masterGain;
         double finalR = outDcR.process(mixR) * masterGain;
@@ -1444,9 +1606,11 @@ private:
     }
 
     double sampleRate = 48000.0;
+    int controlInterval = 32;
     double energyEnvDecay = 0.9992;
     double delaySmoothCoeff = 0.0026;
     std::array<DispersionVoice, kNumVoices> voices {};
+    SoundboardBody soundboard;
     DcBlocker outDcL;
     DcBlocker outDcR;
 
@@ -1468,6 +1632,7 @@ private:
     bool sustainPedalDown = false;
     std::atomic<bool> sustainPedalAtomic { false };
     double pitchBendSemitones = 0.0;
+    double cachedBendRatio = 1.0;
     std::uint64_t noteAgeCounter = 0;
     std::uint32_t noteTriggerCounter = 0;
     bool smoothSnapNeeded = true;

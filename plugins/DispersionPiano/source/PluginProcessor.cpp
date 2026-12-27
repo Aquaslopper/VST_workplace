@@ -24,12 +24,16 @@ juce::NormalisableRange<float> makeSkewedRange(float start, float end, float int
 }
 
 juce::AudioParameterFloat* makePercentParam(const char* id, const char* name, float defaultPct,
-                                            float minPct = 0.0f, float maxPct = 100.0f)
+                                            float minPct = 0.0f, float maxPct = 100.0f,
+                                            float skewCentre = -1.0f)
 {
+    juce::NormalisableRange<float> range(minPct, maxPct, 0.1f);
+    if (skewCentre > minPct && skewCentre < maxPct)
+        range.setSkewForCentre(skewCentre);
     return new juce::AudioParameterFloat(
         juce::ParameterID(id, 1),
         name,
-        juce::NormalisableRange<float>(minPct, maxPct, 0.1f),
+        range,
         defaultPct,
         juce::AudioParameterFloatAttributes()
             .withLabel("%")
@@ -57,51 +61,51 @@ struct PresetData
 constexpr std::array<PresetData, PluginProcessor::kNumPresets> kPresets {{
     {
         "Default Piano",
-        55.0f, 45.0f, 35.0f, 25.0f, 0.14f,
-        0.28f, 4, 4.50f, 38.0f, 40.0f,
-        22.0f, 10.0f, 25.0f, 45.0f,
-        20.0f, 35.0f, 30.0f, 0.45f, 65.0f,
-        65.0f, 8.0f, 0, 0.0f
+        50.0f, 50.0f, 12.0f, 30.0f, 0.22f,
+        0.14f, 4, 4.50f, 30.0f, 25.0f,
+        0.0f, 0.0f, 25.0f, 0.0f,
+        8.0f, 25.0f, 25.0f, 0.45f, 65.0f,
+        65.0f, 1.6f, 0, 0.0f
     },
     {
         "Concert Felt",
-        24.0f, 68.0f, 42.0f, 15.0f, 0.22f,
-        0.16f, 2, 5.20f, 52.0f, 50.0f,
-        8.0f, 0.0f, 0.0f, 18.0f,
-        14.0f, 22.0f, 28.0f, 0.28f, 75.0f,
-        55.0f, 6.0f, 0, 1.5f
+        24.0f, 68.0f, 10.0f, 18.0f, 0.24f,
+        0.08f, 2, 5.20f, 52.0f, 35.0f,
+        0.0f, 0.0f, 20.0f, 0.0f,
+        12.0f, 22.0f, 28.0f, 0.28f, 75.0f,
+        55.0f, 1.4f, 0, 1.5f
     },
     {
         "Stiff Bass Growl",
-        72.0f, 82.0f, 28.0f, 58.0f, 0.10f,
-        0.82f, 8, 9.50f, 24.0f, 30.0f,
+        72.0f, 82.0f, 22.0f, 58.0f, 0.12f,
+        0.80f, 8, 9.50f, 24.0f, 25.0f,
         74.0f, 45.0f, 78.0f, 85.0f,
         28.0f, 42.0f, 48.0f, 0.65f, 80.0f,
-        75.0f, 14.0f, -12, -2.0f
+        75.0f, 6.5f, -12, -2.0f
     },
     {
         "Weathered Drone",
-        38.0f, 76.0f, 54.0f, 40.0f, 0.31f,
-        0.58f, 6, 42.00f, 32.0f, 20.0f,
+        38.0f, 76.0f, 32.0f, 40.0f, 0.31f,
+        0.54f, 6, 42.00f, 32.0f, 20.0f,
         42.0f, -24.0f, 35.0f, 50.0f,
         72.0f, 58.0f, 65.0f, 0.22f, 95.0f,
-        45.0f, 19.0f, -12, -1.5f
+        45.0f, 9.5f, -12, -1.5f
     },
     {
         "Glass Bridge",
-        92.0f, 18.0f, 48.0f, 72.0f, 0.04f,
-        0.64f, 6, 6.80f, 14.0f, 15.0f,
-        16.0f, 12.0f, 55.0f, 35.0f,
-        18.0f, 25.0f, 20.0f, 0.85f, 50.0f,
-        80.0f, 11.0f, 0, -1.0f
+        92.0f, 18.0f, 26.0f, 72.0f, 0.05f,
+        0.60f, 6, 6.80f, 14.0f, 15.0f,
+        12.0f, 10.0f, 55.0f, 30.0f,
+        14.0f, 25.0f, 20.0f, 0.85f, 50.0f,
+        80.0f, 3.2f, 0, -1.0f
     },
     {
         "Iron Cathedral",
-        68.0f, 64.0f, 30.0f, 50.0f, 0.16f,
-        0.91f, 8, 28.00f, 18.0f, 10.0f,
+        68.0f, 64.0f, 24.0f, 50.0f, 0.16f,
+        0.90f, 8, 28.00f, 18.0f, 10.0f,
         58.0f, -35.0f, 62.0f, 70.0f,
         48.0f, 36.0f, 52.0f, 0.34f, 100.0f,
-        70.0f, 24.0f, -12, -3.0f
+        70.0f, 12.0f, -12, -3.0f
     }
 }};
 
@@ -125,7 +129,7 @@ PluginProcessor::PluginProcessor()
     auto exciterGroup = std::make_unique<juce::AudioProcessorParameterGroup>("exciter", "I. The Hammer", "|");
     hardnessParam   = makePercentParam(DispersionParamIDs::hardness, "Hardness", dispersion::Defaults::hardnessPct);
     massParam       = makePercentParam(DispersionParamIDs::mass, "Mass", dispersion::Defaults::massPct);
-    scrapeParam     = makePercentParam(DispersionParamIDs::scrape, "Noise / Scrape", dispersion::Defaults::scrapePct);
+    scrapeParam     = makePercentParam(DispersionParamIDs::scrape, "Noise / Scrape", dispersion::Defaults::scrapePct, 0.0f, 100.0f, 25.0f);
     pulsePhaseParam = makePercentParam(DispersionParamIDs::pulsePhase, "Pulse Phase", dispersion::Defaults::pulsePhasePct);
     strikePosParam  = new juce::AudioParameterFloat(
         juce::ParameterID(DispersionParamIDs::strikePos, 1),
@@ -200,7 +204,7 @@ PluginProcessor::PluginProcessor()
 
     // 3. Non-Linear Feedback Saturation
     auto satGroup = std::make_unique<juce::AudioProcessorParameterGroup>("saturation", "III. Saturation", "|");
-    driveParam     = makePercentParam(DispersionParamIDs::drive, "Drive", dispersion::Defaults::drivePct);
+    driveParam     = makePercentParam(DispersionParamIDs::drive, "Drive", dispersion::Defaults::drivePct, 0.0f, 100.0f, 30.0f);
     asymmetryParam = makePercentParam(DispersionParamIDs::asymmetry, "Asymmetry",
                                       dispersion::Defaults::asymmetryPct, -100.0f, 100.0f);
     curveParam = new juce::AudioParameterFloat(
@@ -239,7 +243,7 @@ PluginProcessor::PluginProcessor()
 
     // 4. Micro-Modulation ("The Wear")
     auto wearGroup = std::make_unique<juce::AudioProcessorParameterGroup>("wearGroup", "IV. The Wear", "|");
-    wearParam       = makePercentParam(DispersionParamIDs::wear, "Wear / Drift", dispersion::Defaults::wearPct);
+    wearParam       = makePercentParam(DispersionParamIDs::wear, "Wear / Drift", dispersion::Defaults::wearPct, 0.0f, 100.0f, 30.0f);
     pitchDriftParam = makePercentParam(DispersionParamIDs::pitchDrift, "Pitch Drift", dispersion::Defaults::pitchDriftPct);
     dampDriftParam  = makePercentParam(DispersionParamIDs::dampDrift, "Damp Drift", dispersion::Defaults::dampDriftPct);
     chaosRateParam  = new juce::AudioParameterFloat(
@@ -268,7 +272,7 @@ PluginProcessor::PluginProcessor()
     unisonDetuneParam = new juce::AudioParameterFloat(
         juce::ParameterID(DispersionParamIDs::unisonDetune, 1),
         "Unison / Detune",
-        juce::NormalisableRange<float>(0.0f, 50.0f, 0.1f),
+        makeSkewedRange(0.0f, 50.0f, 0.1f, 6.0f),
         dispersion::Defaults::unisonDetuneCt,
         juce::AudioParameterFloatAttributes()
             .withLabel("cents")

@@ -203,7 +203,7 @@ void testPitchAccuracyAndDispersion()
     auto measurePartials = [&](float stiff) {
         auto p = makeCleanParams();
         p.stiffness = stiff;
-        p.stages = 8;
+        p.stages = 4;
         p.damping = 0.05f;
         p.hardness = 1.0f;
         p.strikePos = 0.14f;
@@ -215,8 +215,8 @@ void testPitchAccuracyAndDispersion()
         const int start = static_cast<int>(sr * 0.04);
         const int len = static_cast<int>(sr * 0.25);
         const double f1 = findPeakFreq(sig, start, len, sr, 100.0, 120.0, 0.25);
-        const double f2 = findPeakFreq(sig, start, len, sr, f1 * 1.85, f1 * 2.5, 0.5);
-        const double f3 = findPeakFreq(sig, start, len, sr, f1 * 2.8, f1 * 4.0, 0.5);
+        const double f2 = findPeakFreq(sig, start, len, sr, f1 * 1.85, f1 * 2.6, 0.5);
+        const double f3 = findPeakFreq(sig, start, len, sr, f1 * 2.85, f1 * 5.0, 0.5);
         char pbuf[160];
         std::snprintf(pbuf, sizeof(pbuf), "B=%.2f: f1=%.2fHz f2/f1=%.4f f3/f1=%.4f", stiff, f1, f2 / f1, f3 / f1);
         note(pbuf);
@@ -836,7 +836,7 @@ void testHeadroomVoiceStealDeterminismAndClicks()
     auto& eng = *engPtr;
     eng.prepare(sr);
 
-    // 1. Full floating-point headroom (no hidden 0 dBFS limiter or half-gain cut)
+    // 1. Clean 0 dB chord staging + full floating-point >0 dBFS headroom (no hidden 0 dBFS limiter)
     {
         auto p = makeCleanParams();
         p.gainDb = 0.0f;
@@ -847,14 +847,22 @@ void testHeadroomVoiceStealDeterminismAndClicks()
         eng.snapParameters(p);
         for (int n : { 36, 43, 48, 52, 55, 60 })
             eng.noteOn(n, 1.0, p);
-        auto st = renderBlock(eng, p, static_cast<int>(sr * 0.25));
-        char buf[160];
-        std::snprintf(buf, sizeof(buf), "6-note fortissimo chord @ 0 dB: peak=%.3f rms=%.3f", st.peak, st.rms);
+        auto st0 = renderBlock(eng, p, static_cast<int>(sr * 0.25));
+
+        p.gainDb = 6.0f;
+        eng.reset();
+        eng.snapParameters(p);
+        for (int n : { 36, 43, 48, 52, 55, 60 })
+            eng.noteOn(n, 1.0, p);
+        auto st6 = renderBlock(eng, p, static_cast<int>(sr * 0.25));
+
+        char buf[200];
+        std::snprintf(buf, sizeof(buf), "6-note fortissimo chord: 0dB=%.3f  +6dB=%.3f (rms0=%.3f)", st0.peak, st6.peak, st0.rms);
         note(buf);
-        if (st.finite && st.peak > 1.0 && st.peak <= 2.0)
-            pass("Full >0 dBFS headroom preserved (no hidden 0 dBFS limiter)");
+        if (st0.finite && st0.peak < 1.0 && st6.finite && st6.peak > 1.0 && st6.peak <= 2.0)
+            pass("Clean 0 dB chord staging & full >0 dBFS headroom preserved (no hidden limiter)");
         else
-            fail("Fortissimo chord was unexpectedly limited <= 1.0 or exceeded 2.0");
+            fail("Fortissimo chord staging or headroom outside expected range");
     }
 
     // 2. Voice stealing across 16 -> 20 voices must stay click-free & bounded

@@ -58,6 +58,9 @@ private:
 
     juce::String hoverText;
     bool sustainDown = false;
+    bool lastSeenAudioPedal = false;
+    bool sustainPendingUi = false;
+    bool sustainPendingTarget = false;
     int displayedOctave = 2; // C2 bottom key for immediate bass growl + mid piano access
     int lastVoiceCount = 0;
     int lastSyncedPreset = -1;
