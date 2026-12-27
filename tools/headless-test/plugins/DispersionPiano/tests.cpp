@@ -197,24 +197,56 @@ void testStatePresetsAndCorruptXml()
     dst.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
     if (std::abs(dst.stiffnessParam->get() - expectedStiff) > 0.002f
         || dst.dispersionOrderParam->get() != expectedStages
-        || dst.transposeParam->get() != expectedTrans)
-        fail("State round-trip mismatch");
+        || dst.transposeParam->get() != expectedTrans
+        || dst.getLastAppliedPreset() != 2)
+        fail("State round-trip mismatch (params or lastPresetIndex)");
     else
-        pass("XML state save/restore round-trip matches preset values");
+        pass("XML state save/restore round-trip matches preset values and lastPresetIndex");
+
+    // Verify O(1) getParamByID lookup for all 23 parameters + nullptr/unknown guards
+    {
+        bool lookupOk = (dst.getParamByID(nullptr) == nullptr)
+                     && (dst.getParamByID("nonexistent_param") == nullptr);
+        for (auto* p : dst.getParameters())
+        {
+            if (auto* r = dynamic_cast<juce::RangedAudioParameter*>(p))
+            {
+                if (dst.getParamByID(r->paramID.toRawUTF8()) != r)
+                    lookupOk = false;
+            }
+        }
+        if (lookupOk)
+            pass("O(1) getParamByID() resolves all 23 params and safely rejects null/unknown");
+        else
+            fail("getParamByID() lookup mismatch");
+    }
 
     // Corrupt / hostile XML values must clamp cleanly without crash or NaN
     auto badXml = std::make_unique<juce::XmlElement>("dispersionpiano");
     badXml->setAttribute("gain", 99999.0);
     badXml->setAttribute("stiffness", -500.0);
     badXml->setAttribute("decay", "not-a-number");
+    badXml->setAttribute("presetIndex", 999);
     juce::MemoryBlock badData;
     juce::AudioProcessor::copyXmlToBinary(*badXml, badData);
     dst.setStateInformation(badData.getData(), static_cast<int>(badData.getSize()));
     if (!(dst.gainParam->get() >= -60.0f && dst.gainParam->get() <= 12.0f)
-        || !(dst.stiffnessParam->get() >= 0.0f && dst.stiffnessParam->get() <= 1.0f))
-        fail("Corrupt XML values were not clamped safely");
+        || !(dst.stiffnessParam->get() >= 0.0f && dst.stiffnessParam->get() <= 1.0f)
+        || dst.getLastAppliedPreset() != PluginProcessor::kNumPresets - 1)
+        fail("Corrupt XML values or presetIndex were not clamped safely");
     else
-        pass("Corrupt XML state safely repaired and clamped");
+        pass("Corrupt XML state and out-of-range presetIndex safely repaired and clamped");
+
+    // Legacy XML without presetIndex defaults cleanly to 0
+    auto legacyXml = std::make_unique<juce::XmlElement>("dispersionpiano");
+    legacyXml->setAttribute("version", 1);
+    juce::MemoryBlock legacyData;
+    juce::AudioProcessor::copyXmlToBinary(*legacyXml, legacyData);
+    dst.setStateInformation(legacyData.getData(), static_cast<int>(legacyData.getSize()));
+    if (dst.getLastAppliedPreset() == 0)
+        pass("Legacy XML without presetIndex defaults lastPresetIndex to 0");
+    else
+        fail("Legacy XML did not default lastPresetIndex to 0");
 
     // Reset all parameters restores defaults
     dst.resetAllParametersToDefault();

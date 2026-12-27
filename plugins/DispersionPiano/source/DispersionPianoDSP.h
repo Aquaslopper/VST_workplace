@@ -20,9 +20,9 @@ inline constexpr double kMaxOutputClamp = 2.0;
 inline constexpr int kNumVoices = 16;
 inline constexpr int kMaxUnison = 3;
 inline constexpr int kMaxDispersionStages = 8;
-inline constexpr int kDelaySize = 16384; // Power of 2; covers 16 Hz at 192 kHz (12000 samples)
+inline constexpr int kDelaySize = 32768; // Power of 2; covers 16 Hz at 384 kHz (24000 samples)
 inline constexpr int kDelayMask = kDelaySize - 1;
-inline constexpr int kExciterCombSize = 8192; // Covers 0.5 * 12000 = 6000 samples
+inline constexpr int kExciterCombSize = 16384; // Power of 2; covers 0.5 * 24000 = 12000 samples at 384 kHz
 inline constexpr int kExciterCombMask = kExciterCombSize - 1;
 inline constexpr double kMinDelayMargin = 3.0; // Guarantees 4-point Hermite never touches write head
 
@@ -203,48 +203,87 @@ struct MidiEvent
     std::uint8_t data1 = 0;
     std::uint8_t data2 = 0;
     std::uint8_t reserved = 0;
+    std::uint32_t epoch = 0;
 };
 
 class LockFreeMidiQueue
 {
 public:
+    // Producer thread ONLY (UI / message thread)
     bool push(const MidiEvent& ev) noexcept
     {
         const std::uint32_t w = writeIndex.load(std::memory_order_relaxed);
         const std::uint32_t next = (w + 1u) & (kMidiFifoCapacity - 1u);
         if (next == readIndex.load(std::memory_order_acquire))
             return false;
-        buffer[w] = ev;
+        MidiEvent stamped = ev;
+        stamped.epoch = clearEpoch.load(std::memory_order_acquire);
+        buffer[w] = stamped;
         writeIndex.store(next, std::memory_order_release);
         return true;
     }
 
+    // Consumer thread ONLY (audio thread): skips stale events from earlier clear epochs
     bool pop(MidiEvent& out) noexcept
     {
-        const std::uint32_t r = readIndex.load(std::memory_order_relaxed);
-        if (r == writeIndex.load(std::memory_order_acquire))
-            return false;
-        out = buffer[r];
-        readIndex.store((r + 1u) & (kMidiFifoCapacity - 1u), std::memory_order_release);
-        return true;
+        const std::uint32_t epoch = clearEpoch.load(std::memory_order_acquire);
+        std::uint32_t r = readIndex.load(std::memory_order_relaxed);
+        const std::uint32_t w = writeIndex.load(std::memory_order_acquire);
+        while (r != w)
+        {
+            const MidiEvent ev = buffer[r];
+            r = (r + 1u) & (kMidiFifoCapacity - 1u);
+            if (ev.epoch == epoch)
+            {
+                readIndex.store(r, std::memory_order_release);
+                out = ev;
+                return true;
+            }
+        }
+        readIndex.store(r, std::memory_order_release);
+        return false;
     }
 
+    // Safe to call from ANY thread: invalidates previously queued events without touching indices
+    // or dropping fresh events pushed after this call.
+    void requestClear() noexcept
+    {
+        clearEpoch.fetch_add(1u, std::memory_order_release);
+    }
+
+    // Consumer thread ONLY: discards stale pre-clear events while preserving post-clear fresh events
+    void drainStale() noexcept
+    {
+        const std::uint32_t epoch = clearEpoch.load(std::memory_order_acquire);
+        std::uint32_t r = readIndex.load(std::memory_order_relaxed);
+        const std::uint32_t w = writeIndex.load(std::memory_order_acquire);
+        while (r != w)
+        {
+            if (buffer[r].epoch == epoch)
+                break;
+            r = (r + 1u) & (kMidiFifoCapacity - 1u);
+        }
+        readIndex.store(r, std::memory_order_release);
+    }
+
+    // Consumer thread ONLY: advances readIndex to writeIndex (never mutates producer writeIndex)
     void clear() noexcept
     {
-        readIndex.store(0, std::memory_order_relaxed);
-        writeIndex.store(0, std::memory_order_relaxed);
+        readIndex.store(writeIndex.load(std::memory_order_acquire), std::memory_order_release);
     }
 
 private:
     std::array<MidiEvent, kMidiFifoCapacity> buffer {};
     std::atomic<std::uint32_t> writeIndex { 0 };
     std::atomic<std::uint32_t> readIndex { 0 };
+    std::atomic<std::uint32_t> clearEpoch { 0 };
 };
 
 // Lock-free SPSC waveform scope buffer: audio thread -> UI thread
 class LockFreeScopeBuffer
 {
 public:
+    // Producer thread ONLY (audio thread)
     void push(float sample) noexcept
     {
         const std::uint32_t w = writeIndex.load(std::memory_order_relaxed);
@@ -255,8 +294,11 @@ public:
         writeIndex.store(next, std::memory_order_release);
     }
 
+    // Consumer thread ONLY (UI / message thread)
     int popBatch(float* dest, int maxCount) noexcept
     {
+        if (consumeClearIfRequested())
+            return 0;
         int count = 0;
         std::uint32_t r = readIndex.load(std::memory_order_relaxed);
         const std::uint32_t w = writeIndex.load(std::memory_order_acquire);
@@ -269,16 +311,34 @@ public:
         return count;
     }
 
+    // Safe to call from ANY thread: schedules consumer-side discard without touching writeIndex
+    void requestClear() noexcept
+    {
+        clearPending.store(true, std::memory_order_release);
+    }
+
+    // Consumer thread ONLY: drops any pending samples if a clear was requested
+    bool consumeClearIfRequested() noexcept
+    {
+        if (clearPending.exchange(false, std::memory_order_acq_rel))
+        {
+            clear();
+            return true;
+        }
+        return false;
+    }
+
+    // Consumer thread ONLY: advances readIndex to writeIndex (never mutates producer writeIndex)
     void clear() noexcept
     {
-        readIndex.store(0, std::memory_order_relaxed);
-        writeIndex.store(0, std::memory_order_relaxed);
+        readIndex.store(writeIndex.load(std::memory_order_acquire), std::memory_order_release);
     }
 
 private:
     std::array<float, kScopeFifoCapacity> data {};
     std::atomic<std::uint32_t> writeIndex { 0 };
     std::atomic<std::uint32_t> readIndex { 0 };
+    std::atomic<bool> clearPending { false };
 };
 
 // Normalized 1st-order high-pass DC blocker: H(z) = ((1+R)/2)*(1 - z^-1)/(1 - R*z^-1)
@@ -1183,8 +1243,10 @@ public:
             const double effDecay = (isReleasing > 0.5) ? std::min(decaySec, damperTime) : decaySec;
             const double loopGain = std::clamp(std::pow(10.0, -3.0 / (effDecay * f0)), 0.0, 0.9997);
 
-            // Balanced frequency-dependent damping using transposed effective MIDI note
-            // Exact lossless bypass at effDamp == 0; scales cutoff relative to f0 so treble keeps ringing naturally
+            // Balanced frequency-dependent damping using transposed effective MIDI note.
+            // Exact lossless bypass at effDamp == 0. For effDamp > 0, solve the discrete
+            // one-pole pole p directly so |H(2*f0)| matches 1 / sqrt(1 + (2*f0 / dampFc)^2)
+            // identically across 44.1 kHz - 384 kHz (eliminating Nyquist frequency warping).
             const double effMidi = static_cast<double>(v.midiNote + v.triggeredTranspose);
             const double keyOffset = std::clamp((effMidi - 60.0) / 36.0, -1.5, 1.5);
             const double effDamp = std::clamp(damping + keytrack * 0.45 * keyOffset + dampModOffset, 0.0, 1.0);
@@ -1193,7 +1255,17 @@ public:
             {
                 const double ratio = 36.0 * std::pow(2.2 / 36.0, effDamp);
                 const double dampFc = std::clamp(f0 * ratio, 120.0, sampleRate * 0.45);
-                lossCoeff = std::exp(-kTwoPi * dampFc / sampleRate);
+                const double fMatch = std::clamp(2.0 * f0, kMinNoteFreqHz, sampleRate * 0.45);
+                const double sHalf = std::sin(kPi * fMatch / sampleRate);
+                const double denom = 4.0 * sHalf * sHalf;
+                if (denom > 1.0e-12)
+                {
+                    const double magRatio = fMatch / dampFc;
+                    const double k = (magRatio * magRatio) / denom;
+                    // Stable root in [0, 1) of k*p^2 - (2k + 1)*p + k = 0 (cancellation-free form)
+                    const double pRaw = (2.0 * k) / (2.0 * k + 1.0 + std::sqrt(4.0 * k + 1.0));
+                    lossCoeff = std::clamp(pRaw, 0.0, 0.995);
+                }
             }
 
             // Velocity -> Drive (exact bypass when velDrive == 0)

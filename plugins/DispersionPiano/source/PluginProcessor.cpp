@@ -314,6 +314,13 @@ PluginProcessor::PluginProcessor()
     globalGroup->addChild(std::unique_ptr<juce::RangedAudioParameter>(gainParam));
     addParameterGroup(std::move(globalGroup));
 
+    // Populate O(1) lookup table once after all parameter groups are registered
+    for (auto* p : getParameters())
+    {
+        if (auto* r = dynamic_cast<juce::RangedAudioParameter*>(p))
+            paramMap.emplace(r->paramID.toStdString(), r);
+    }
+
     engine->prepare(48000.0);
     engine->snapParameters(readParamsSnapshot());
 }
@@ -498,11 +505,16 @@ void PluginProcessor::processAudio(juce::AudioBuffer<Sample>& buffer, juce::Midi
         return;
 
     const dispersion::Params p = readParamsSnapshot();
-    if (snapNextBlock.exchange(false, std::memory_order_relaxed))
+    const bool snapped = snapNextBlock.exchange(false, std::memory_order_relaxed);
+    if (snapped)
+    {
         engine->snapParameters(p);
+        uiMidiQueue.drainStale();
+    }
     else
+    {
         engine->setBlockTargets(p);
-
+    }
     drainUiMidiQueue(p);
 
     Sample* outL = outBuf.getWritePointer(0);
@@ -586,6 +598,7 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto xml = std::make_unique<juce::XmlElement>("dispersionpiano");
     xml->setAttribute("version", 1);
+    xml->setAttribute("presetIndex", std::clamp(lastPresetIndex, 0, kNumPresets - 1));
 
     for (auto* p : getParameters())
     {
@@ -619,20 +632,20 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
             }
         }
     }
+    if (xmlState->hasAttribute("presetIndex"))
+        lastPresetIndex = std::clamp(xmlState->getIntAttribute("presetIndex", 0), 0, kNumPresets - 1);
+    else
+        lastPresetIndex = 0;
+
     snapNextBlock.store(true, std::memory_order_relaxed);
 }
 
 juce::RangedAudioParameter* PluginProcessor::getParamByID(const char* id) const noexcept
 {
-    for (auto* p : getParameters())
-    {
-        if (auto* r = dynamic_cast<juce::RangedAudioParameter*>(p))
-        {
-            if (r->paramID == id)
-                return r;
-        }
-    }
-    return nullptr;
+    if (id == nullptr)
+        return nullptr;
+    const auto it = paramMap.find(std::string_view(id));
+    return (it != paramMap.end()) ? it->second : nullptr;
 }
 
 void PluginProcessor::resetAllParametersToDefault()

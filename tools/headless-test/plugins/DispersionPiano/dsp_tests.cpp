@@ -1019,6 +1019,137 @@ void testAllParamExtremesAndLongRun()
     else
         fail("Long-run extreme stress failed");
 }
+
+void testHardening384kSpscAndDampingParity()
+{
+    std::printf("\n[12] Hardening: 384 kHz @ 16 Hz, SPSC requestClear, HF damping parity\n");
+
+    // 1. 16.35 Hz note (C0: MIDI 24, transpose -12) at 384 kHz plays in tune without clamping delay
+    {
+        constexpr double sr = 384000.0;
+        const double targetHz = dispersion::midiNoteToHz(12.0); // 16.3516 Hz -> ~23,484 samples
+        auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+        auto& eng = *engPtr;
+        eng.prepare(sr);
+
+        auto p = makeCleanParams();
+        p.transpose = -12;
+        p.stiffness = 0.0f;
+        p.stages = 1;
+        p.damping = 0.15f;
+        p.decaySec = 6.0f;
+        eng.snapParameters(p);
+        eng.noteOn(24, 0.9, p);
+
+        std::vector<double> sig;
+        renderBlock(eng, p, static_cast<int>(sr * 0.45), &sig);
+        const int start = static_cast<int>(sr * 0.05);
+        const int len = static_cast<int>(sr * 0.35);
+        const double detected = findPeakFreq(sig, start, len, sr, targetHz * 0.90, targetHz * 1.10, targetHz * 0.002);
+        const double cents = 1200.0 * std::log2(detected / targetHz);
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "384 kHz C0: target=%.2f Hz got=%.2f Hz (%.1f cents)", targetHz, detected, cents);
+        note(buf);
+        if (std::abs(cents) < 35.0)
+            pass("16.35 Hz (C0) at 384 kHz plays accurately without hitting kDelaySize limit");
+        else
+            fail("16.35 Hz (C0) at 384 kHz was detuned / clamped");
+    }
+
+    // 2. SPSC LockFreeMidiQueue (epoch-safe) & LockFreeScopeBuffer consumer-safe requestClear()
+    {
+        dispersion::LockFreeMidiQueue mq;
+        dispersion::MidiEvent ev;
+        ev.type = dispersion::MidiEvent::NoteOn; ev.data1 = 60; ev.data2 = 100;
+        mq.push(ev);          // stale (epoch 0)
+        mq.requestClear();    // advances epoch to 1 without touching indices
+        ev.data1 = 64;
+        mq.push(ev);          // fresh (epoch 1) BEFORE consumer drains!
+        mq.drainStale();
+        dispersion::MidiEvent got;
+        if (mq.pop(got) && got.data1 == 64 && !mq.pop(got))
+            pass("LockFreeMidiQueue requestClear() discards stale events and preserves fresh post-clear events");
+        else
+            fail("LockFreeMidiQueue epoch clear failed");
+
+        dispersion::LockFreeScopeBuffer sb;
+        sb.push(0.5f);
+        sb.push(-0.5f);
+        sb.requestClear();
+        std::array<float, 8> out {};
+        if (sb.popBatch(out.data(), 8) != 0)
+            fail("LockFreeScopeBuffer returned stale samples after requestClear()");
+        sb.push(0.25f);
+        if (sb.popBatch(out.data(), 8) == 1 && std::abs(out[0] - 0.25f) < 1.0e-6f)
+            pass("LockFreeScopeBuffer requestClear() discards stale samples and resumes cleanly");
+        else
+            fail("LockFreeScopeBuffer failed to resume after requestClear()");
+    }
+
+    // 3. High-frequency (2*f0) damping decay parity across 44.1, 48, 96, 192, 384 kHz
+    {
+        const std::array<double, 5> rates { 44100.0, 48000.0, 96000.0, 192000.0, 384000.0 };
+        std::array<double, 5> decayDb {};
+        auto engPtr = std::make_unique<dispersion::DispersionEngine>();
+        auto& eng = *engPtr;
+        const double f0 = dispersion::midiNoteToHz(76.0); // E5 (659.25 Hz) -> 2*f0 = 1318.5 Hz
+        const double h2 = 2.0 * f0;
+
+        auto magAt = [](const std::vector<double>& sig, int start, int len, double sr, double freq)
+        {
+            double re = 0.0, im = 0.0;
+            const double w = dispersion::kTwoPi * freq / sr;
+            for (int n = 0; n < len; ++n)
+            {
+                const double win = 0.5 * (1.0 - std::cos(dispersion::kTwoPi * n / (len - 1)));
+                re += sig[static_cast<std::size_t>(start + n)] * win * std::cos(w * n);
+                im -= sig[static_cast<std::size_t>(start + n)] * win * std::sin(w * n);
+            }
+            return std::hypot(re, im) / static_cast<double>(len);
+        };
+
+        for (std::size_t i = 0; i < rates.size(); ++i)
+        {
+            const double sr = rates[i];
+            eng.prepare(sr);
+            auto p = makeCleanParams();
+            p.stiffness = 0.0f;
+            p.stages = 1;
+            p.scrape = 0.0f;
+            p.strikePos = 0.14f;
+            p.damping = 0.65f;
+            p.keytrackDamp = 0.0f;
+            p.decaySec = 6.0f;
+            p.wear = 0.0f;
+            p.unisonCents = 0.0f;
+            eng.snapParameters(p);
+            eng.noteOn(76, 0.9, p);
+
+            std::vector<double> sig;
+            renderBlock(eng, p, static_cast<int>(sr * 0.25), &sig);
+            const int winLen = static_cast<int>(sr * 0.04);
+            const double mEarly = std::max(1.0e-9, magAt(sig, static_cast<int>(sr * 0.02), winLen, sr, h2));
+            const double mLate  = std::max(1.0e-9, magAt(sig, static_cast<int>(sr * 0.16), winLen, sr, h2));
+            decayDb[i] = 20.0 * std::log10(mLate / mEarly);
+        }
+
+        double minDb = decayDb[0], maxDb = decayDb[0];
+        for (double d : decayDb)
+        {
+            minDb = std::min(minDb, d);
+            maxDb = std::max(maxDb, d);
+        }
+        char buf[200];
+        std::snprintf(buf, sizeof(buf),
+                      "E5 2*f0 decay over 140ms (dB): 44.1k=%.2f 48k=%.2f 96k=%.2f 192k=%.2f 384k=%.2f (spread=%.2f dB)",
+                      decayDb[0], decayDb[1], decayDb[2], decayDb[3], decayDb[4], maxDb - minDb);
+        note(buf);
+        if ((maxDb - minDb) < 1.5)
+            pass("High-frequency 2*f0 damping parity tight across 44.1 kHz - 384 kHz");
+        else
+            fail("High-frequency damping spread too wide across sample rates");
+    }
+}
 } // namespace
 
 void* operator new(std::size_t sz)
@@ -1048,6 +1179,7 @@ int main()
     testHostileRatesParamsAndRecovery();
     testHeadroomVoiceStealDeterminismAndClicks();
     testAllParamExtremesAndLongRun();
+    testHardening384kSpscAndDampingParity();
 
     std::printf("\nResult: %d failure(s)\n", gFailures);
     return gFailures == 0 ? 0 : 1;

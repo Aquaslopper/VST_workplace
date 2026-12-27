@@ -4,7 +4,11 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace DispersionParamIDs
 {
@@ -129,6 +133,16 @@ private:
     dispersion::LockFreeScopeBuffer scopeBuffer;
     std::atomic<float> outputPeakAtomic { 0.0f };
     std::atomic<bool> snapNextBlock { true };
+
+    struct TransparentStringHash
+    {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view sv) const noexcept
+        {
+            return std::hash<std::string_view>{}(sv);
+        }
+    };
+    std::unordered_map<std::string, juce::RangedAudioParameter*, TransparentStringHash, std::equal_to<>> paramMap;
 
     int scopeDecimCounter = 0;
     int scopeDecimFactor = 8;

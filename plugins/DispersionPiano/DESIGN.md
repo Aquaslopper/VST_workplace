@@ -21,12 +21,12 @@
    - Passed through an exciter **1st-order 15 Hz DC blocker** so the initial strike introduces zero DC offset.
 
 2. **Resonator ("The Stiff Wire")**
-   - Preallocated `16384`-sample masked `float` ring buffer per string (supports down to `16 Hz` at `192 kHz` with large margin).
+   - Preallocated `32768`-sample masked `float` ring buffer per string (and `16384`-sample exciter comb buffer; covers down to `16 Hz` at `384 kHz` with large margin).
    - Up to 3 unison strings per voice (`{-d, 0, +d}` cents from `Unison / Detune`, crossfaded smoothly from single string at `0 cents` with `1/√3` energy normalization).
    - **Per-sample canonical feedback loop order (`docs/DSP_RULES.md` §§1–5)**:
      1. Read fractional delay using **4-point Hermite cubic interpolation** in `double` precision, monotonically clamped to `[min(s1, s2), max(s1, s2)]` so interpolation can never overshoot or inject energy.
      2. Normalized 1st-order **DC blocker** (`10 Hz`): `H(z) = ((1 + R)/2)(1 - z^-1)/(1 - R z^-1)` (`H(1) = 0`, `|H(ω)| <= 1.0`).
-     3. Frequency-dependent **one-pole low-pass loss filter**: `H(z) = (1 - p)/(1 - p z^-1)`, exact lossless bypass when `effDamp == 0`. For `effDamp > 0`, cutoff tracks `f0` relatively (`ratio = 36 * (2.2 / 36)^effDamp`, `dampFc = clamp(f0 * ratio, 120 Hz, 0.45 * fs)`, strictly rate-invariant across `44.1–192 kHz`) so high notes shimmer naturally without dying prematurely. `effDamp` combines `Damping`, `Keytrack Damping` (using transposed effective MIDI note), and chaotic `Damp Drift`.
+     3. Frequency-dependent **one-pole low-pass loss filter**: `H(z) = (1 - p)/(1 - p z^-1)`, exact lossless bypass when `effDamp == 0`. For `effDamp > 0`, cutoff tracks `f0` relatively (`ratio = 36 * (2.2 / 36)^effDamp`, `dampFc = clamp(f0 * ratio, 120 Hz, 0.45 * fs)`), and pole `p` is solved in closed form so `|H(2*f0)|` matches `1 / sqrt(1 + (2*f0 / dampFc)^2)` identically across `44.1–384 kHz` (eliminating Nyquist frequency warping). `effDamp` combines `Damping`, `Keytrack Damping` (using transposed effective MIDI note), and chaotic `Damp Drift`.
      4. **All-pass dispersion filter cascade** (`1–8` active stages): `H_ap(z) = (a + z^-1)/(1 + a z^-1)`, rate-invariant exponential frequency map `apFreqHz` (`12 kHz -> 220 Hz`), `a = -exp(-2π * apFreqHz / fs)` clamped `|a| <= 0.985`, `|H_ap(ω)| ≡ 1.0`. Newly enabled stages reset cleanly to prevent mid-note state clicks; fractional delay smooths at ~20 Hz while active (snapping on note-on).
      5. Loop gain `g_loop = 10^(-3 / (decaySeconds * f0))` (strictly `< 1.0`, clamped `<= 0.9997`), transitioning smoothly to a natural piano felt damper release decay (`~0.10–0.42 s`) on note-off when sustain pedal is up.
      6. **Non-linear feedback saturation** applied to the feedback product `y = circulated * g_loop`, strictly after the all-pass cascade:
