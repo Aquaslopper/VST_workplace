@@ -884,7 +884,7 @@ AETHER_INLINE void Engine::processSubBlock(int start, int n, float* outL, float*
         // so it cannot colour normal operation.
         for (int z = 0; z < kNumZones; ++z)
             for (int s = 0; s < n; ++s)
-                vbPred_[z][s] = softClipLoop(ziPred_[z][s] +
+                vbPred_[z][s] = softClipBus(ziPred_[z][s] +
                                 (opt_.busMode == 2 ? resRing_[z][(vbPos_ - (D - s)) & (kVbRing - 1)] : 0.0f));
     }
 

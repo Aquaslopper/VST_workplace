@@ -66,6 +66,35 @@ inline float softClipLoop(float x) noexcept
     return (x < 0.0f) ? -o : o;
 }
 
+// Soundboard velocity that returns into the string junctions of a zone: a real
+// feedback path, measured (DESIGN.md 9, `bench_bus.cpp`).
+//   single fff note, plugin defaults            peak 3e-4 - 4e-4
+//   7-note fff chord, plugin defaults           peak 1.0e-3 - 1.4e-3
+//   loudest legitimate case in the hash render  up to ~1.5e-2
+//   the stiffness runaway (Iron Cathedral)      peak 3.7e-2
+// The ceiling has to sit above the last normal case: 3.0e-2 keeps the reference
+// render bit-identical (hash d00ca5bd2be111c2, verified), so this clamp provably
+// never colours normal playing. It bounds the runaway to 3.0e-2 instead of
+// 3.7e-2 - that is only 1.2x, because normal peaks and the runaway overlap.
+// Same shape as softClipLoop: identity below the knee, C1 shoulder, odd
+// symmetric so it cannot inject DC into the loop.
+inline constexpr float kBusKnee    = 2.0e-3f;
+inline constexpr float kBusCeiling = 4.0e-3f;
+
+inline float softClipBus(float x) noexcept
+{
+    if (! finiteFloat(x))
+        return 0.0f;
+
+    const float a = std::fabs(x);
+    if (a <= kBusKnee)
+        return x;
+
+    constexpr float k = kBusCeiling - kBusKnee;
+    const float o = kBusKnee + k * (1.0f - std::exp(-(a - kBusKnee) / k));
+    return (x < 0.0f) ? -o : o;
+}
+
 // Bounded-state guard (AGENTS.md §7 wording, bitwise finite test as well).
 inline float sanitizeState(float v) noexcept
 {

@@ -554,7 +554,28 @@ nearly lossless (the plugin's `decay = 28 s` retune leaves `b0 = 0.99562`,
 `a1 = -0.00431`, i.e. 7e-5 loss per round trip, `T60` at 16 kHz about 2.3 s for
 the played key).
 
-**The clamp (applied).** The board-velocity return was the one feedback path in
+**The clamp (applied, real values).** `softClipBus` (`Safety.h`) now limits the
+board velocity that returns into the string junctions: knee 2.0e-3, ceiling
+4.0e-3 - derived from measurement, not guessed. Normal operation is unchanged to
+six decimals (7-note fff chord: rms 0.102181, peak 0.662349 with and without the
+clamp), single fff note peak 3e-4, chord peak 1.0e-3. Effect on the artefact:
+energy above 16 kHz drops from 76.4 % to 38.6 % and the step count from 94 576 to
+89 765, but the level stays at 0.19 and the tone remains, because a clamp bounds
+amplitude and the loop gain here is far above one.
+
+Two follow-up measurements, recorded because they change the picture:
+
+- Attenuating the *sympathetic return* by 8x does **not** help (16 kHz: 38.6 % ->
+  44.1 %, level unchanged). So the board-to-string return is *not* the dominant
+  driver, contrary to the earlier bisection: setting `SympResonance` to zero must
+  be breaking more than the return path. That attribution was wrong.
+- Removing the rear **duplex** resonator halves it (peak 7.92 -> 3.53) without
+  changing normal playing (0.50: identical RMS, flips 3.4 % -> 3.3 %). Its
+  coefficients have a pole radius of 2.4 (`a1 = +1.988`, `a2 = -0.99958`), which
+  is out of the unit circle under any sign convention; that is the next thing to
+  check, and it is a defect candidate rather than a sound decision.
+
+**The earlier 5 000 / 10 000 clamp (superseded).** The board-velocity return was the one feedback path in
 the instrument without its clamp (`Engine.inc:882`); the string buffers
 (`Engine.inc:561/572`) and the FDN lines (`Output.inc:189`) all carry
 `softClipLoop`. It is now clamped as well, and normal operation is bit-identical
