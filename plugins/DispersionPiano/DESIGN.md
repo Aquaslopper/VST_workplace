@@ -554,27 +554,53 @@ nearly lossless (the plugin's `decay = 28 s` retune leaves `b0 = 0.99562`,
 `a1 = -0.00431`, i.e. 7e-5 loss per round trip, `T60` at 16 kHz about 2.3 s for
 the played key).
 
-**The clamp (applied, real values).** `softClipBus` (`Safety.h`) now limits the
-board velocity that returns into the string junctions: knee 2.0e-3, ceiling
-4.0e-3 - derived from measurement, not guessed. Normal operation is unchanged to
-six decimals (7-note fff chord: rms 0.102181, peak 0.662349 with and without the
-clamp), single fff note peak 3e-4, chord peak 1.0e-3. Effect on the artefact:
-energy above 16 kHz drops from 76.4 % to 38.6 % and the step count from 94 576 to
-89 765, but the level stays at 0.19 and the tone remains, because a clamp bounds
-amplitude and the loop gain here is far above one.
+**The clamp rule, from the literature (and what it rules out).**
 
-Two follow-up measurements, recorded because they change the picture:
+- Loop stability is a *loop-gain* condition, not a level condition. Smith's
+  PASP states the passivity constraint `|G(e^jwT)| <= 1` on the loop filter, and
+  the digital-waveguide literature is unambiguous: Bank & Valimaki (IEEE SPL
+  10(1), 2003) - "if the magnitude response exceeds unity at one of the partial
+  frequencies, the digital waveguide becomes unstable, since the loop gain is
+  larger than one"; Vaisanen (Aalto) - "if the loop gain exceeds unity at any
+  frequency, the system becomes unstable".
+- A clamp inside the loop is necessary but *not sufficient*. Smith, "Stability of
+  Nonlinear Feedback Loops": a memoryless nonlinearity in a stable feedback loop
+  preserves stability **provided** `|f(x)| <= |x|` - the premise is a linear loop
+  that is already stable. Our clipper satisfies the shape rule (identity below
+  the knee, odd symmetric, never amplifies), but no clamp value can lower a loop
+  gain that is above one.
 
-- Attenuating the *sympathetic return* by 8x does **not** help (16 kHz: 38.6 % ->
-  44.1 %, level unchanged). So the board-to-string return is *not* the dominant
-  driver, contrary to the earlier bisection: setting `SympResonance` to zero must
-  be breaking more than the return path. That attribution was wrong.
-- Removing the rear **duplex** resonator halves it (peak 7.92 -> 3.53) without
-  changing normal playing (0.50: identical RMS, flips 3.4 % -> 3.3 %). Its
-  coefficients have a pole radius of 2.4 (`a1 = +1.988`, `a2 = -0.99958`), which
-  is out of the unit circle under any sign convention; that is the next thing to
-  check, and it is a defect candidate rather than a sound decision.
+So the value question has a documented answer, and the project already had it:
+`AGENTS.md` §7 (output `[-2.0, 2.0]`, in-loop soft-clipper, no hidden limiters),
+`docs/DSP_RULES.md` §4 (`ceiling <= 2.0` for filter state), `docs/audio-safety.md`
+§3 (decay gate: "no autonomous sustained tone, plateau, or limit-cycle") and §2.2
+(a written loop-energy argument is required).
 
+**Checked, and it rejects the obvious reading.** Applying the documented `2.0`
+ceiling to the string loops was measured: the loudest normal case (7-note fff
+chord) drops from rms 0.102181 to 0.091574 and peak 0.662349 to 0.606246, i.e.
+**-0.95 dB on loud playing**. That is the truncation `Safety.h` already documents:
+the engine's loop signals are physical units (m/s, N), not normalised audio, and
+the core declares its own blow-up scale at `kWatchdogEnergy = 1e4`. The `1e4`
+loop bound therefore stays, with this measurement as its justification instead of
+an assertion.
+
+**State of the clamp work:** the board-velocity return is now clamped with
+`softClipLoop` like every other feedback path (it was the only one without a
+clamp), and the reference render is bit-identical (`d00ca5bd2be111c2`). That
+closes the rule-compliance gap. It does not and cannot fix the artefact.
+
+**What actually has to change.** The offending path needs a *loop-energy
+argument* (audio-safety.md §2.2) and then damping or band-limiting inside it
+(audio-safety.md §1: "in-loop DC blocking, band-limiting/damping, a static
+soft-clipper"). Measured contributions so far: the rear duplex resonator halves
+the artefact (peak 7.92 -> 3.53) without touching normal playing; attenuating the
+sympathetic return 8x does not help; the string loop itself is passive
+(`|H| <= 0.999995`). The sustained near-Nyquist plateau is a documented failure
+under §3, so the working point has to be brought back inside the passivity
+condition rather than clamped.
+
+**Superseded attempts, kept for the record.**
 **The earlier 5 000 / 10 000 clamp (superseded).** The board-velocity return was the one feedback path in
 the instrument without its clamp (`Engine.inc:882`); the string buffers
 (`Engine.inc:561/572`) and the FDN lines (`Output.inc:189`) all carry
