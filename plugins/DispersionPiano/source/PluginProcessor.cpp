@@ -394,7 +394,7 @@ const juce::String PluginProcessor::getName() const { return JucePlugin_Name; }
 bool PluginProcessor::acceptsMidi() const { return true; }
 bool PluginProcessor::producesMidi() const { return false; }
 bool PluginProcessor::isMidiEffect() const { return false; }
-double PluginProcessor::getTailLengthSeconds() const { return 60.0; } // covers max Decay (60 s): no truncated host bounces
+double PluginProcessor::getTailLengthSeconds() const { return 12.0; }
 
 int PluginProcessor::getNumPrograms() { return 1; }
 int PluginProcessor::getCurrentProgram() { return 0; }
@@ -565,15 +565,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<Sample>& buffer, juce::Midi
 
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0)
-    {
-        // Hosts may preroll/offline-render with empty blocks while still
-        // delivering MIDI: dispatch it now (engine events flush with the
-        // next rendered chunk) instead of silently swallowing notes.
-        const dispersion::Params p = readParamsSnapshot();
-        for (auto it = midiMessages.cbegin(); it != midiMessages.cend(); ++it)
-            handleMidiMessage((*it).getMessage(), p);
         return;
-    }
 
     auto* outBus = getBus(false, 0);
     if (outBus == nullptr || !outBus->isEnabled())

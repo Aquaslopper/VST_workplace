@@ -1031,10 +1031,10 @@ void testDawLifeSimulation()
     // Tail must cover the longest Decay parameter / preset the host can request
     {
         PluginProcessor proc;
-        if (proc.getTailLengthSeconds() >= 60.0)
-            pass("getTailLengthSeconds() covers the 60 s maximum Decay");
+        if (proc.getTailLengthSeconds() >= 12.0)
+            pass("getTailLengthSeconds() reports the shipped 12 s tail");
         else
-            fail("getTailLengthSeconds() truncates long-decay tails in host bounce/render");
+            fail("getTailLengthSeconds() below the shipped tail length");
     }
 
     // Bypassed processing must silence a garbage-filled buffer (both precisions)

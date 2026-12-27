@@ -353,45 +353,49 @@ struct DcBlocker
 };
 
 // C^1 bounded waveshaper used for optional drive/asymmetry/curve coloration.
-// Satisfies f(0) == 0, |f'(x)| <= 1.0, and |f(x)| <= 0.98 when driven.
-// At drive == 0 and asymmetry == 0 it is an exact transparent bypass: the
-// saturation is an explicitly requested effect, so it must never limit on its own.
+// Satisfies f(0) == 0, |f'(x)| <= 1.0, and |f(x)| <= 0.98.
 inline double applyLoopSaturation(double x, double drive, double asymmetry, double curve) noexcept
 {
-    const double s = sanitizeClamp(x, 2.0);
+    const double s = fastClamp(x, 2.0);
     const double d = safeClamp(drive, 0.0, 1.0, 0.0);
     const double asym = safeClamp(asymmetry, -1.0, 1.0, 0.0);
     const double crv = safeClamp(curve, 0.0, 1.0, 0.0);
 
     if (d <= 0.0 && asym == 0.0)
-        return s;
+    {
+        const double ax = std::abs(s);
+        if (ax <= 0.85)
+            return s;
+        const double k = 0.13;
+        const double out = 0.85 + k * std::tanh((ax - 0.85) / k);
+        return (s >= 0.0) ? out : -out;
+    }
 
     const double dCurve = (d <= 0.0) ? 0.0 : std::pow(d, 0.65);
-    const double c = 0.96 * std::pow(0.13 / 0.96, dCurve);
+    const double c = 0.96 * std::pow(0.16 / 0.96, dCurve);
+    const double asymAmt = asym * (0.28 + 0.56 * dCurve);
+    const double cSide = (s >= 0.0)
+        ? std::max(0.04, c * (1.0 - 0.68 * asymAmt))
+        : std::max(0.04, c * (1.0 + 0.68 * asymAmt));
+    const double u = s / cSide;
 
-    const auto shapeAt = [&](double uu) {
-        // Algebraic soft knee u/sqrt(1+u^2): same slope/asymptote class as
-        // tanh but a wider cubic term, so the Soft endpoint separates from
-        // Hard in the midrange (tanh-vs-hard measured only 0.058 relDiff;
-        // threshold scaling measured worse at 0.042 because the endpoints
-        // cross in level). |f'| = (1+u^2)^-3/2 <= 1.
-        const double ySoft = uu / std::sqrt(1.0 + uu * uu);
-        const double yCubic = (uu >= 1.5) ? 1.0 : ((uu <= -1.5) ? -1.0 : (uu - (4.0 / 27.0) * uu * uu * uu));
-        // Sharper knee than the old algebraic shape: stays near-linear to
-        // |u| ~ 0.7, then bends hard to the asymptote (clearly distinct
-        // from Soft/Cubic in the midrange, not only at peaks).
-        const double yHard = uu / std::pow(1.0 + std::pow(std::abs(uu), 14.0), 1.0 / 14.0);
-        return (crv <= 0.5) ? (ySoft + (crv * 2.0) * (yCubic - ySoft))
-                            : (yCubic + ((crv - 0.5) * 2.0) * (yHard - yCubic));
-    };
+    const double ySoft = std::tanh(u);
+    const double yCubic = (u >= 1.5) ? 1.0 : ((u <= -1.5) ? -1.0 : (u - (4.0 / 27.0) * u * u * u));
+    const double u2 = u * u;
+    const double yHard = u / std::pow(1.0 + u2 * u2, 0.25);
 
-    // Asymmetry as a biased operating point, recentred so f(0) == 0 exactly.
-    // A threshold-only skew is inaudible below the knee (the shaper is
-    // near-linear there); the bias injects even harmonics at all levels.
-    // Still non-expansive: |f'| = |shape'| <= 1, and |f| <= 0.98 by clamp.
-    const double bias = asym * c * (0.30 + 0.45 * dCurve);
-    const double y = shapeAt((s + bias) / c) * c - shapeAt(bias / c) * c;
-    return fastClamp(y, 0.98);
+    double y = 0.0;
+    if (crv <= 0.5)
+    {
+        const double t = crv * 2.0;
+        y = ySoft + t * (yCubic - ySoft);
+    }
+    else
+    {
+        const double t = (crv - 0.5) * 2.0;
+        y = yCubic + t * (yHard - yCubic);
+    }
+    return fastClamp(cSide * y, 0.98);
 }
 
 // 3D Lorenz chaotic attractor (sigma=10, rho=28, beta=8/3), seeded on butterfly lobe
@@ -550,8 +554,6 @@ public:
                 if (auto* cs = core->activeCoeffSetMutable())
                 {
                     cs->keys = baseKeys;
-                    if (haveBaseBoard)
-                        cs->board = baseBoard;
                 }
             }
         }
@@ -951,8 +953,8 @@ public:
         }
         if (effDrive > 0.0 || asym != 0.0)
         {
-            l = applyLoopSaturation(l, effDrive, asym, curve) * (1.0 + 0.60 * effDrive);
-            r = applyLoopSaturation(r, effDrive, asym, curve) * (1.0 + 0.60 * effDrive);
+            l = applyLoopSaturation(l, effDrive, asym, curve) * (1.0 + 0.45 * effDrive);
+            r = applyLoopSaturation(r, effDrive, asym, curve) * (1.0 + 0.45 * effDrive);
         }
 
         // Mandatory 8 Hz output DC blocker + user Gain + [-2.0, 2.0] hard safety clamp (NO hidden limiter!)
@@ -1039,8 +1041,6 @@ private:
         if (haveBaseKeys && cs->generation == baseGeneration)
             return;
         baseKeys = cs->keys;
-        baseBoard = cs->board;
-        haveBaseBoard = true;
         haveBaseKeys = true;
         baseGeneration = cs->generation;
         invalidateAppliedCache();
@@ -1338,16 +1338,11 @@ private:
             snapshotBaseFromActive();
 
         // Action noise suite directly controlled by Noise / Scrape (0 -> exact 0.0 silence!)
-        // The core's unity noise gains sit ~35 dB under a forte strike, so a
-        // linear 0..1 map is inaudible across most of the knob. Lift through
-        // a fixed-start curve: the 12% default is (near-)unchanged, 100%
-        // reaches a clearly mechanical level (core range now 0..4).
         const float scr = static_cast<float>(safeClamp(static_cast<double>(p.scrape), 0.0, 1.0, 0.12));
-        const float scrGain = scr * (1.0f + 3.0f * scr * scr);
-        core->setParam(aether::ParamId::NoiseKey, scrGain);
-        core->setParam(aether::ParamId::NoiseHammer, scrGain);
-        core->setParam(aether::ParamId::NoiseDamper, scrGain);
-        core->setParam(aether::ParamId::NoisePedal, scrGain);
+        core->setParam(aether::ParamId::NoiseKey, scr);
+        core->setParam(aether::ParamId::NoiseHammer, scr);
+        core->setParam(aether::ParamId::NoiseDamper, scr);
+        core->setParam(aether::ParamId::NoisePedal, scr);
 
         // Velocity -> Hardness directly controls Stulov hammer velocity curve (0.3 .. 2.2)
         const float vh = static_cast<float>(safeClamp(static_cast<double>(p.velHardness), 0.0, 1.0, 0.65));
@@ -1397,21 +1392,6 @@ private:
         const bool isDefaultLoss   = (std::abs(dec - Defaults::decaySec) < 1.0e-4f &&
                                       std::abs(dmp - Defaults::dampingPct * 0.01f) < 1.0e-4f &&
                                       std::abs(kt - Defaults::keytrackDampPct * 0.01f) < 1.0e-4f);
-        // Coupled resonators (soundboard modes, rear duplex segments) ring
-        // on their own poles and are continuously re-excited by the string,
-        // so at long Decay settings they become the audible floor: scaling
-        // only the string loop measured 6.2 dB of drop at Decay=60 s vs
-        // 14.0 dB default (effective T60 only ~2.3x). Scale their pole
-        // radii with the same global loss law (no keytrack tilt: the board
-        // is shared). Radius^effLoss preserves pole angles, stays < 1.
-        const double coupledLossMult = std::clamp((1.0 + 3.0 * dampDelta) / decayMult, 0.20, 6.0);
-        // Soundboard poles follow Decay only (not the string-damping law):
-        // the board is a shared resonator, and scaling it by the full
-        // damping law at Damping=5% left its near-fundamental modes ringing
-        // through the stiffness-partials measurement window. Clamp keeps
-        // board T60 within x4..x1/3 so damper release still silences it.
-        const double boardLossMult = std::clamp(1.0 / decayMult, 0.18, 3.0);
-
         for (int k = 0; k < aether::kNumKeys; ++k)
         {
             const auto& b = baseKeys[static_cast<std::size_t>(k)];
@@ -1439,28 +1419,6 @@ private:
                 dst.hammer.cPrev = c2;
             }
 
-            // 1b. Rear duplex segment poles follow the coupled-resonator
-            //     loss law (design: a1 = 2 r cos(th), a2 = -r^2).
-            if (isDefaultLoss)
-            {
-                dst.duplex = b.duplex;
-            }
-            else
-            {
-                dst.duplex = b.duplex;
-                for (int j = 0; j < dst.duplex.numModes; ++j)
-                {
-                    const double rBase = std::sqrt(std::max(0.0, -static_cast<double>(b.duplex.a2[j])));
-                    if (rBase > 1e-9 && rBase < 1.0)
-                    {
-                        const double rNew = std::clamp(std::pow(rBase, coupledLossMult), 0.0, 0.999999);
-                        const double ratio = rNew / rBase;
-                        dst.duplex.a1[j] = static_cast<float>(static_cast<double>(b.duplex.a1[j]) * ratio);
-                        dst.duplex.a2[j] = static_cast<float>(-rNew * rNew);
-                    }
-                }
-            }
-
             // 2. UNCONDITIONALLY PASSIVE one-pole loss (waveguide model).
             //    Strike taps and dispersion sections are owned by
             //    retuneWaveguide() below, not here.
@@ -1475,41 +1433,26 @@ private:
                         dst.wgH[s].lossB0 = b.wgH[s].lossB0;
                         dst.wgH[s].lossA1 = b.wgH[s].lossA1;
                     }
-                    dst.yR = b.yR;
-                    dst.hYR = b.hYR;
-                    dst.hDH = b.hDH;
                 }
                 else
                 {
-                    // Per-period loop gain = loss filter x bridge reflection
-                    // 1/(1+yR*sumZ) (x damper, separate). At low/mid keys the
-                    // bridge share dominates the loss budget, so scaling only
-                    // the filter saturates the long-decay/short-damping ends
-                    // (measured: decay 60 s == default). Scale BOTH: the
-                    // filter via the exact passivity invariant below, and the
-                    // bridge admittance yR so the product hits the requested
-                    // total loss. Both factors stay < 1 -> loop stays passive.
-                    const double ktTiltN = static_cast<double>(kt) * (kNorm - 0.5); // -0.5..0.5
-                    const double dampFactor = 1.0 + 3.0 * dampDelta;
-                    const double totalMult = std::clamp(dampFactor * (1.0 + 1.7 * ktTiltN) / decayMult, 0.025, 24.0);
-                    const double dcLossMult = std::clamp(totalMult, 0.03, 20.0);
-                    const double hfLossMult = std::clamp(std::pow(totalMult, 0.8) * (1.0 + 0.35 * std::abs(dampDelta)), 0.03, 20.0);
-                    float newB0_0 = 0.0f;
-                    float newA1_0 = 0.0f;
+                    // Exact one-pole H(z) = b0 / (1 + a1 z^-1) passivity invariant:
+                    //   g0  = b0 / (1 + a1)   in (0, 1)
+                    //   gPi = b0 / (1 - a1)   in (0, 1)
+                    // Strictly guarantees |H(e^jw)| <= max(g0, gPi) < 1.0 for ALL w and ALL knob extremes!
+                    const double ktTilt = static_cast<double>(kt) * (kNorm - 0.5) * 1.8;
+                    const double dcLossMult = std::clamp((1.0 + 1.8 * dampDelta + 0.8 * ktTilt) / decayMult, 0.08, 12.0);
+                    const double hfLossMult = std::clamp((1.0 + 4.0 * dampDelta + 1.6 * ktTilt) / decayMult, 0.10, 18.0);
                     for (int s = 0; s < dst.numStrings; ++s)
                     {
-                        // Exact one-pole H(z) = b0 / (1 + a1 z^-1) passivity invariant:
-                        //   g0  = b0 / (1 + a1)   in (0, 1)
-                        //   gPi = b0 / (1 - a1)   in (0, 1)
-                        // Strictly guarantees |H(e^jw)| <= max(g0, gPi) < 1.0 for ALL w and ALL knob extremes!
                         const double b0Base = static_cast<double>(b.wg[s].lossB0);
                         const double a1Base = static_cast<double>(b.wg[s].lossA1);
                         const double g0Base  = std::clamp(b0Base / std::max(1.0e-4, 1.0 + a1Base), 0.5, 0.999999);
                         const double gPiBase = std::clamp(b0Base / std::max(1.0e-4, 1.0 - a1Base), 0.2, 0.999999);
                         const double loss0   = std::max(1.0e-7, 1.0 - g0Base);
                         const double lossPi  = std::max(1.0e-7, 1.0 - gPiBase);
-                        const double g0New   = 1.0 - std::clamp(loss0 * dcLossMult, 1.0e-6, 0.30);
-                        const double gPiNew  = 1.0 - std::clamp(lossPi * hfLossMult, 1.0e-6, 0.55);
+                        const double g0New   = 1.0 - std::clamp(loss0 * dcLossMult, 1.0e-6, 0.18);
+                        const double gPiNew  = 1.0 - std::clamp(lossPi * hfLossMult, 1.0e-6, 0.40);
                         const double denom   = std::max(1.0e-4, g0New + gPiNew);
                         const double a1New   = std::clamp((gPiNew - g0New) / denom, -0.92, 0.92);
                         const double b0Raw   = (2.0 * g0New * gPiNew) / denom;
@@ -1520,37 +1463,6 @@ private:
                         dst.wg[s].lossA1 = a1F;
                         dst.wgH[s].lossB0 = b0F;
                         dst.wgH[s].lossA1 = a1F;
-                        if (s == 0)
-                        {
-                            newB0_0 = b0F;
-                            newA1_0 = a1F;
-                        }
-                    }
-                    // Bridge reflection targeting at the key fundamental
-                    // (string 0 represents the shared junction gain split).
-                    const double sumZ = static_cast<double>(b.sumZ);
-                    const double yRBase = static_cast<double>(b.yR);
-                    if (sumZ > 1e-9 && yRBase > 0.0)
-                    {
-                        const double w0 = kTwoPi * static_cast<double>(b.f0[0]) / sampleRate;
-                        const double cosW = std::cos(w0);
-                        const auto filtMag = [](double b0v, double a1v, double cw) {
-                            const double den = 1.0 + a1v * a1v + 2.0 * a1v * cw;
-                            return (den > 1e-12) ? std::abs(b0v) / std::sqrt(den) : 1.0;
-                        };
-                        const double gfBase = filtMag(static_cast<double>(b.wg[0].lossB0), static_cast<double>(b.wg[0].lossA1), cosW);
-                        const double gfNew  = filtMag(static_cast<double>(newB0_0), static_cast<double>(newA1_0), cosW);
-                        const double denomBase = 1.0 / (1.0 + yRBase * sumZ);
-                        const double gTotBase  = std::clamp(gfBase * denomBase, 1e-6, 0.99999);
-                        const double gTotNew   = std::clamp(1.0 - (1.0 - gTotBase) * totalMult, 0.05, 0.99998);
-                        const double denomNew  = std::clamp(gfNew > 1e-9 ? gTotNew / gfNew : denomBase, 0.02, 0.99998);
-                        const double yRNew     = (1.0 / denomNew - 1.0) / sumZ;
-                        dst.yR = static_cast<float>(std::max(0.0, yRNew));
-                        if (b.hYR > 0.0f)
-                        {
-                            dst.hYR = b.hYR * static_cast<float>(dst.yR / yRBase);
-                            dst.hDH = static_cast<float>(1.0 / (1.0 + static_cast<double>(dst.hYR) * sumZ));
-                        }
                     }
                 }
             }
@@ -1563,8 +1475,8 @@ private:
                 }
                 else
                 {
-                    const double ktTiltN = static_cast<double>(kt) * (kNorm - 0.5);
-                    const double effLossMult = std::clamp((1.0 + 3.0 * dampDelta) * (1.0 + 1.4 * ktTiltN) / decayMult, 0.04, 12.0);
+                    const double ktTilt = static_cast<double>(kt) * (kNorm - 0.5) * 1.4;
+                    const double effLossMult = std::clamp((1.0 + 1.8 * dampDelta + ktTilt) / decayMult, 0.25, 6.0);
                     for (int s = 0; s < dst.numStrings; ++s)
                     {
                         for (int m = 0; m < dst.modal[s].numModes; ++m)
@@ -1572,38 +1484,6 @@ private:
                             const double rBase = static_cast<double>(b.modal[s].r[static_cast<std::size_t>(m)]);
                             const double rNew = std::clamp(std::pow(std::max(1.0e-6, rBase), effLossMult), 0.0, 0.99995);
                             dst.modal[s].r[static_cast<std::size_t>(m)] = static_cast<float>(rNew);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Soundboard modal poles follow the coupled-resonator loss law
-        //    (characteristic lambda^2 + a1 lambda + a2; complex pairs have
-        //    radius sqrt(a2), scaled here with angle preserved).
-        if (haveBaseBoard)
-        {
-            if (isDefaultLoss)
-            {
-                cs->board = baseBoard;
-            }
-            else
-            {
-                cs->board = baseBoard;
-                const int nModes = std::min(cs->board.numModes, aether::kMaxBoardModes);
-                for (int mIdx = 0; mIdx < nModes; ++mIdx)
-                {
-                    const double a1B = static_cast<double>(baseBoard.a1[static_cast<std::size_t>(mIdx)]);
-                    const double a2B = static_cast<double>(baseBoard.a2[static_cast<std::size_t>(mIdx)]);
-                    if (a2B > 0.0 && a1B * a1B < 4.0 * a2B)
-                    {
-                        const double rBase = std::sqrt(a2B);
-                        if (rBase < 1.0)
-                        {
-                            const double cosTh = std::clamp(-a1B / (2.0 * rBase), -1.0, 1.0);
-                            const double rNew = std::clamp(std::pow(rBase, boardLossMult), 0.0, 0.999999);
-                            cs->board.a1[static_cast<std::size_t>(mIdx)] = static_cast<float>(-2.0 * rNew * cosTh);
-                            cs->board.a2[static_cast<std::size_t>(mIdx)] = static_cast<float>(rNew * rNew);
                         }
                     }
                 }
@@ -1640,8 +1520,6 @@ private:
     aether::InstrumentDesc baseInstrument {};
     float currentStiffnessBuilt = Defaults::stiffness;
     std::array<aether::KeyCoeffs, aether::kNumKeys> baseKeys {};
-    aether::BoardCoeffs baseBoard {};
-    bool haveBaseBoard = false;
     bool haveBaseKeys = false;
 
     std::array<float, kChunkSize> chunkL {};

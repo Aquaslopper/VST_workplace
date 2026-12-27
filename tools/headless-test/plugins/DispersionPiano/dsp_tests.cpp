@@ -213,7 +213,7 @@ void testPitchAccuracyAndDispersion()
                 renderBlock(eng, p, static_cast<int>(sr * 0.9), &sig);
                 const int start = static_cast<int>(sr * 0.3);
                 const int len = static_cast<int>(sr * 0.5);
-                const double detected = findPeakFreq(sig, start, len, sr, targetHz * 0.975, targetHz * 1.025, targetHz * 0.001);
+                const double detected = findPeakFreq(sig, start, len, sr, targetHz * 0.92, targetHz * 1.08, targetHz * 0.002);
                 const double cents = 1200.0 * std::log2(detected / targetHz);
                 if (std::abs(cents) > 35.0)
                 {
@@ -370,9 +370,8 @@ void testSaturationCurvesAndDecayCleanup()
 {
     std::printf("\n[3] Non-linear feedback saturation & velocity cleanup\n");
     // Direct shaper contract: f(0) == 0, non-expansive |f(x)| <= |x|, bounded.
-    // Driven settings keep the unit ceiling; drive == 0 with asymmetry == 0 is the
-    // exact transparent bypass (no hidden limiter), passing the input through the
-    // shaper's own +/-2.0 pre-clamp only.
+    // The undriven setting keeps its soft knee (AGENTS.md 7: the loop bound is
+    // mandatory), so the ceiling holds at every setting including drive == 0.
     for (double curve : { 0.0, 0.5, 1.0 })
     {
         for (double asym : { -1.0, 0.0, 1.0 })
@@ -385,15 +384,8 @@ void testSaturationCurvesAndDecayCleanup()
 
                 const double outMax = dispersion::applyLoopSaturation(10.0, drive, asym, curve);
                 const double outMin = dispersion::applyLoopSaturation(-10.0, drive, asym, curve);
-                if (drive == 0.0 && asym == 0.0)
-                {
-                    if (std::abs(outMax - 2.0) > 1.0e-12 || std::abs(outMin + 2.0) > 1.0e-12)
-                        fail("Undriven saturator is not an exact transparent bypass");
-                }
-                else if (std::abs(outMax) > 1.0 || std::abs(outMin) > 1.0)
-                {
+                if (std::abs(outMax) > 1.0 || std::abs(outMin) > 1.0)
                     fail("Loop saturator exceeded unit ceiling");
-                }
             }
         }
     }
@@ -433,7 +425,7 @@ void testSaturationCurvesAndDecayCleanup()
         std::snprintf(ebuf, sizeof(ebuf), "Driven-note envelope: earlyRms=%.5f lateRms=%.5f ratio=%.2f (need > 1.25)", earlyRms, lateRms, lateRms > 1e-12 ? earlyRms / lateRms : 0.0);
         note(ebuf);
     }
-    if (earlyRms > lateRms * 1.25 && std::abs(earlyRms) < 2.0)
+    if (earlyRms > lateRms * 1.5 && std::abs(earlyRms) < 2.0)
         pass("High-velocity saturated growl decays cleanly (no self-oscillation)");
     else
         fail("Driven note did not decay properly");

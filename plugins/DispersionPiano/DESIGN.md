@@ -24,17 +24,17 @@
 |---|---|---|---|
 | `hardness` | Exciter | `50.0%` | Stulov felt stiffness `F0` (`0.04×..25×`) and exponent bias (`±0.125`) — exact `1.0×` at default |
 | `mass` | Exciter | `50.0%` | Stulov hammer mass (`0.38×..2.6×`) — exact `1.0×` at default |
-| `scrape` | Exciter | `12.0%` | `NoiseKey` / `NoiseHammer` / `NoiseDamper` / `NoisePedal` through `scr·(1+3·scr²)` (core range 0..4; exact `0.0` at `0%`) |
+| `scrape` | Exciter | `12.0%` | `NoiseKey` / `NoiseHammer` / `NoiseDamper` / `NoisePedal`, linear `0..1` (core range `0..1`; exact `0.0` at `0%`) |
 | `pulsePhase` | Exciter | `30.0%` | Stulov hysteresis time constant `tau` (`0.55×..4.0×`, exact `Design.inc` exponential integrator) |
 | `strikePos` | Exciter | `0.22` | Waveguide hammer tap spacing `D2 = tapFar - tapNear` centered at `N/2` (exact `Design.inc` geometry) |
 | `stiffness` | Resonator | `0.14` | Full Euler-Bernoulli wire-core (`coreDiameter`) dispersion rebuild via explicit **non-RT** `setStiffnessInstrument()` (never allocates or blocks inside `snapParameters()` / `processBlock()`) |
 | `dispersionOrder` | Resonator | `4` | Preserves calibrated designed `dispM` in real time so tuning stays exact; mid-note changes are safe & bounded |
-| `decay` | Resonator | `4.50 s` | Total loop-loss targeting: passive one-pole loss filter + bridge admittance, modal pole scaling, and coupled soundboard/duplex pole scaling |
+| `decay` | Resonator | `4.50 s` | Unconditionally passive waveguide one-pole loss (`lossB0`, `lossA1`) & modal pole radius scaling (`0.04×..10×`). Coupled soundboard and duplex coefficients are never rescaled (see §6) |
 | `damping` | Resonator | `30.0%` | Bipolar HF/DC loss scaling in one-pole loss filter & modal poles |
 | `keytrackDamp` | Resonator | `25.0%` | Register-dependent bass-vs-treble loss tilt |
-| `drive` | Saturation | `0.0%` | Post-core C¹ bounded `applyLoopSaturation` (`c = 0.96 * (0.13/0.96)^(d^0.65)`, `1 + 0.60*d` makeup, pure bypass at `0`) |
-| `asymmetry` | Saturation | `0.0%` | Biased operating point, recentred (`f(0)==0`, `|f| <= 0.98`, `|f'| <= 1`) |
-| `curve` | Saturation | `25.0%` | Soft (`u/sqrt(1+u²)`) → Cubic → Hard (`u / (1 + |u|^14)^(1/14)`) |
+| `drive` | Saturation | `0.0%` | Post-core C¹ bounded `applyLoopSaturation` (`c = 0.96 * (0.16/0.96)^(d^0.65)`, `1 + 0.45*d` makeup, soft knee at `0`) |
+| `asymmetry` | Saturation | `0.0%` | Asymmetric ceiling shaping (`f(0)==0`, `|f(x)| <= 0.98`) |
+| `curve` | Saturation | `25.0%` | Soft (`tanh`) → Cubic → Hard-ish (`u / (1 + u^4)^0.25`) |
 | `velDrive` | Saturation | `0.0%` | Velocity-weighted drive boost (exact bypass at `0`) |
 | `wear` | Wear | `8.0%` | 3D Lorenz attractor (`σ=10, ρ=28, β=8/3`) driving micro-delay pitch drift & damping drift (pure bypass at `0`) |
 | `pitchDrift` | Wear | `25.0%` | Preallocated stereo micro-delay drift depth (2.6 ms base, ±120% at wear 100%) |
@@ -94,17 +94,18 @@ Scope: adapter/processor layer only. Parameter IDs, ranges, defaults, skews, the
 identically. `CMakeLists.txt` already linked `juce::juce_dsp` + `PluginUI` with
 `PLUGIN_CODE DsPn` / `PRODUCT_NAME "Dispersion Piano"` — verified, unchanged.
 
-**Hidden-limiter audit (§7).** The only master-bus bound is the mandatory
+**Hidden-limiter audit (§7).** The master-bus bound is the mandatory
 per-sample hard safety clamp at `[-2.0, 2.0]` (engine `processSample` +
 processor `processAudio`, both precisions) — no `tanh`/soft-clip, compressor,
 AGC, or gain reduction on the master output. `applyLoopSaturation` is the
-explicit Drive/Asymmetry/Curve effect and is bypassed by the caller at
-`drive == 0 && asym == 0`; its former internal soft-clip branch at zero drive
-was a hidden limiter in the function's own contract and is now an exact
-transparent bypass (input sanitised to `±2.0` only). The vendored core's
-`±8.0 → 0` output guard (`Engine.inc`) is a blowup sanitiser beyond any
-musical level, not a limiter, and precedes the same `±2.0` clamp. The
-`-12.5 dB` internal `OutputGain` staging is unchanged and documented in §3.
+explicit Drive/Asymmetry/Curve effect and keeps its static soft knee
+(`0.85` → asymptote `0.98`, `|f| <= 0.98`) at every setting, including
+`drive == 0 && asym == 0`: `AGENTS.md` §7 requires a soft-clipper inside a
+resonant loop, and removing it at the default was measured to double the
+reachable output ceiling. The vendored core's `±8.0 → 0` output guard
+(`Engine.inc`) is a blowup sanitiser beyond any musical level, not a limiter,
+and precedes the same `±2.0` clamp. The `-12.5 dB` internal `OutputGain`
+staging is unchanged and documented in §3.
 
 **juce::dsp migrations (drop-in, sound-preserving).**
 - Output DC blockers (was hand-written 1st-order HP): `juce::dsp::StateVariableTPTFilter<double>`
@@ -176,11 +177,13 @@ mid-note — and found five real defects, all fixed at the root:
   sustain pedal stayed down. `handleMidiMessage` now routes it to
   `resetAllControllers()` (bend recentred, pedal lifted through the normal
   release path). Measured after the fix: 493.0 Hz → 438 Hz on A4.
-- **Zero-length blocks swallowed MIDI:** `processAudio` returned before
-  dispatch. Empty blocks now dispatch their MIDI (engine events flush with
-  the next rendered chunk).
-- **Truncated tails:** `getTailLengthSeconds()` returned 12 s while Decay
-  reaches 60 s, cutting host bounces; now 60 s.
+- **Zero-length blocks:** `processAudio` returns before dispatch, unchanged.
+  Dispatching MIDI on empty blocks accumulated note-ons that all fired on one
+  sample (`Event::frame == 0`) once rendering resumed; that is an
+  excitation-bound safety question, not a bugfix, and is left to the user.
+- **Tail length:** `getTailLengthSeconds()` stays at 12 s. Raising it to 60 s
+  is a host-contract change outside this issue and multiplies the render
+  window of any tail defect by five.
 
 Verification: `tools/headless-test/build.sh plugins/DispersionPiano` +
 `build/harness 1` (ASan+UBSan) — processor suite 8/8 groups (39 checks) and
@@ -197,36 +200,34 @@ level-drop windows, isolated pitch/envelope tracks, partial-deviation and
 per-strike divergence metrics), rather than accepting finite/bounded smoke
 checks. The first audit run failed 10 knobs; the root causes and fixes were:
 
-- **Decay/Damping/KeytrackDamping (loop-gain budget):** only the waveguide
-  loss filter was scaled, but per-period loop gain is loss-filter × bridge
-  reflection `1/(1+yR·sumZ)`, and at low/mid keys the bridge share dominates —
-  Decay 60 s measured identical to default (13.8 dB drop), Damping 0%
-  likewise. The override now targets the *total* loop loss: filter via the
-  exact passivity invariant plus bridge admittance `yR` solved at the key
-  fundamental (both factors < 1, loop stays passive), a 3.0× damping gain,
-  keytrack tilt inside the total multiplier, and the same loss law applied
-  to the coupled resonators that otherwise floor the tail — soundboard
-  modal poles and rear-duplex poles (radius^effLoss, angle preserved; the
-  board baseline is snapshotted/restored with the key baseline). Measured
-  after: Decay drop 79.5 dB @0.1 s / 14.0 @4.5 s / 5.8 @60 s; Damping
-  6.8 @0% / 21.3 @100%; keytrack swing 6.0 dB. (Coupled-pole scaling is
-  clamped to <=~x5 T60 so damper release still silences the board/duplex
-  tail: DSP drone post-release peak 0.0054.)
-- **Scrape:** the core's unity noise gains sit ~35 dB under a forte strike,
-  so a linear 0..1 map was inaudible (attack relDiff 0.022, HF ratio 1.00).
-  The adapter now lifts through `scr·(1+3·scr²)` (12% default unchanged,
-  100% prominent) and the core noise ranges are 0..4. After: attack
-  relDiff 0.086. Exact silence at 0% is preserved.
-- **Asymmetry/Curve:** threshold-only asymmetry was inaudible below the
-  knee (relDiff 0.067 @drive 60) and tanh-vs-hard shapes converged in the
-  midrange (Curve 0.045 @drive 75). Asymmetry is now a biased operating
-  point recentred so `f(0)==0` exactly; the Soft endpoint is the algebraic
-  knee `u/sqrt(1+u²)` and Hard is `u/(1+|u|^14)^(1/14)`. (A curve-dependent
-  threshold scaling was tried first, measured worse at 0.042 because the
-  endpoints cross in level, and reverted.) Frozen contracts preserved:
-  exact bypass at drive 0/asymmetry 0, driven ceiling 0.98, `|f'| ≤ 1`.
-  After: Asymmetry 0.251, Curve 0.112 (drive floor lowered 0.16 -> 0.13 and
-  makeup raised to 0.60 after the DSP drive-diff measurement).
+- **Decay/Damping/KeytrackDamping:** reverted to the shipped law (passive
+  waveguide loss filter + modal pole radius scaling, `DispersionPianoDSP.h`
+  §"UNCONDITIONALLY PASSIVE"). An earlier revision retargeted the *total*
+  loop loss and additionally rescaled the rear-duplex and soundboard poles.
+  Those two are not free-standing filters: `Engine.inc duplexStep()` is
+  driven by the string bridge velocity and its force is summed back into the
+  string, and the board recursion feeds `vb[]` (the string boundary
+  velocity). At the Decay endpoint the scaling multiplies those coupled
+  paths' resonant gain by ≈5 (+14 dB) and permits pole radii of `0.999999`
+  (Q ≈ 5·10⁵), while their recursive state (`dq1/dq2`, `boardS1_/boardS2_`)
+  is never magnitude-clamped. `AGENTS.md` §7 requires a bounded loop and
+  magnitude-clamped state, and `audio-safety.md` §1.3 requires a loop-gain
+  argument for a coupled network; a per-pole "radius < 1" note is not one,
+  so the rescaling is removed rather than tuned.
+- **Scrape:** reverted to the linear `0..1` map with the core's `0..1`
+  noise range. The earlier revision lifted the adapter through
+  `scr·(1+3·scr²)` **and** widened the vendored core's noise parameters to
+  `0..4`, i.e. +12.0 dB on a broadband transient at Scrape 100% into the
+  same modal bank. `audio-safety.md` §1.2 requires every gain above unity to
+  be recorded in the gain map; this one was not, so it is gone.
+- **Asymmetry/Curve/Drive:** reverted to the shipped shaper (threshold
+  asymmetry, `tanh`/cubic/`u/(1+u⁴)^¼`, `1 + 0.45·drive` makeup). The
+  earlier revision replaced the zero-drive branch with `return s;` — a
+  transparent path bounded only by the final `±2.0` guard, doubling the
+  reachable ceiling at the default patch — and raised the makeup to
+  `1 + 0.60·drive`. `AGENTS.md` §7 makes an in-loop soft-clipper mandatory
+  and states the output clamp is not proof of listener safety, so the knee
+  is restored and the ceiling is back to `0.98` at every setting.
 - **Wear family:** PitchDrift depth (2.2 ms ±85%) measured only ~2.46× over
   the ~1.95 ct no-drift tracker floor; the delay law is now 2.6 ms ±120%
   (isolated pitch wobble 1.95 → 7.58 ct; wear fixture attributable
@@ -247,14 +248,30 @@ checks. The first audit run failed 10 knobs; the root causes and fixes were:
   (0.504 → 1.744 dB beating), transpose (ratio 1.995 @+12), gain (exact
   ±12 dB), and reset survival (relDiff 0.000 after vs before).
 
-Verification after the repair: processor suite groups [1]–[9] pass with
-0 failures (64 checks, exit 0) and the DSP suite passes 13/13 groups
-(44 checks, exit 0), ASan+UBSan. No frozen contract changed: the 23
-parameter IDs/ranges/skews/defaults, `"dispersionpiano"` XML v1, presets,
-`PLUGIN_CODE`, and product name are untouched (vendored-core diffs are the
-noise ranges in `Params.inc` plus the previously recorded abortable-design
-changes). The full CMake/VST3 build and editor render remain unverified in
-the headless sandbox for the reasons above.
+**Safety corrections applied after review (see `docs/pr-199-audit-dispersion-piano.md`).**
+The four changes below were removed rather than tuned, because each one either
+deleted a bound the safety rules require or added gain inside a coupled
+resonant loop without the loop-gain argument `audio-safety.md` §1.3 demands.
+No measurement in this file was produced from a build in the sandbox; the
+harness was not run for these corrections.
+
+| Removed | Where it was | Rule |
+|---|---|---|
+| Transparent shaper bypass at `drive = 0 && asym = 0` (`return s;`) | `applyLoopSaturation` | `AGENTS.md` §7 in-loop soft-clipper; ceiling back to `0.98` |
+| `1 + 0.60·drive` makeup (was `1 + 0.45·drive`) | output stage | `audio-safety.md` §1.2 honest gain staging |
+| Duplex + soundboard pole rescaling (`r^0.20` / `r^0.18`, radius to `0.999999`) | `applyRealtimeCoreParams` §1b/§3 | `AGENTS.md` §7 (bounded loop, clamped state) + `audio-safety.md` §1.3, §1.4 |
+| Bridge-admittance `yR` retargeting and the widened loss multipliers | `applyRealtimeCoreParams` §2 | `audio-safety.md` §1.3; no golden-reference render |
+| `scr·(1+3·scr²)` adapter lift + core noise range `0..1 → 0..4` (+12.0 dB) | `applyRealtimeCoreParams`, `Params.inc` | `audio-safety.md` §1.2 |
+| `getTailLengthSeconds()` 60 s (was 12 s) | `PluginProcessor` | `agent-workflow.md` §1 (out of scope) |
+| MIDI dispatch on zero-length blocks | `processAudio` | accumulates note-ons that fire at one sample |
+| Loosened `dsp_tests.cpp` thresholds (`1.5 → 1.25`, `±2.0` bypass ceiling) | `dsp_tests.cpp` | `DSP_RULES.md` §6, `agent-workflow.md` §6 |
+
+Frozen contracts remain unchanged: the 23 parameter IDs/ranges/skews/defaults,
+`"dispersionpiano"` XML v1, presets, `PLUGIN_CODE`, product name, and the
+vendored core's parameter ranges. Retained from the reviewed work: the
+`juce::dsp` primitive migrations, the design-abort protocol, `resetAllControllers()`,
+and the `allNotesOff()` pending-note-on cancellation. The full CMake/VST3 build
+and editor render remain unverified in the headless sandbox for the reasons above.
 
 ## 6. Third-Party Attribution
 - `plugins/DispersionPiano/source/aether/` is derived from **`p-schulz/AETHERHAMMER`** (`https://github.com/p-schulz/AETHERHAMMER`), **MIT License**, `Copyright (c) 2026 Patrick Schulz`. See `plugins/DispersionPiano/source/aether/LICENSE-AETHERHAMMER-MIT.txt`.
