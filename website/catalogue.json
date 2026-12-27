@@ -2563,6 +2563,87 @@
       "image": "assets/img/shots/deepverb.png",
       "imageLabel": "Editor screenshot",
       "assetMatch": "DeepVerb.vst3.7z"
+    },
+    {
+      "id": "reelism",
+      "name": "Reelism",
+      "tagline": "Analog tape transport & lo-fi character",
+      "kind": "Effect",
+      "kindBadge": "Effect · Tape",
+      "blurb": "A tape / lo-fi character effect. Wow and flutter pitch wobble a modulated delay line, a symmetric tape saturator adds harmonics, the Tone control rolls off the top end and a touch of tape hiss lands it in the old-school. Feedforward, allocation-free, and safe under the mandatory +/-2 output guard.",
+      "highlights": [
+        "Transport: a modulated delay line read position wobbles with two LFOs (0.6 Hz wow + 6.5 Hz flutter with a 2x harmonic), each channel phase-offset so the stereo image breathes rather than collapses",
+        "Pitch deviation, not sample count: wobble depth is expressed in fractional pitch and converted to sample amplitude from the sample rate, so the musical effect is identical at 44.1 kHz and 192 kHz",
+        "Character: symmetric tanh tape saturation (exactly linear at 0% Drive), a Butterworth StateVariableTPTFilter lowpass for HF rolloff, and bounded xorshift tape hiss in the wet path only",
+        "Feedforward topology: no feedback loop, so no in-loop DC blocker or soft-clip is required; every channel still ends in the mandatory per-sample [-2, 2] safety clamp",
+        "Plain parameter groups (no APVTS) drive the shared hardware UI in three columns: Motion, Tape, Output",
+        "Zero allocations, no locks, ScopedNoDenormals in processBlock; float and double precision both supported"
+      ],
+      "chips": [
+        "Wow + flutter",
+        "Tape saturation",
+        "Tone LP",
+        "Tape hiss",
+        "Feedforward",
+        "Double precision"
+      ],
+      "sections": [
+        {
+          "title": "Motion",
+          "rows": [
+            [
+              "Wow",
+              "0-100% · default 18%",
+              "Slow tape speed drift. Drives the amplitude of the 0.6 Hz pitch-wobble LFO on the transport read position."
+            ],
+            [
+              "Flutter",
+              "0-100% · default 12%",
+              "Faster mechanical wobble at 6.5 Hz with a 2x harmonic, phase-offset per channel for a stereo-breathing image."
+            ]
+          ]
+        },
+        {
+          "title": "Tape",
+          "rows": [
+            [
+              "Drive",
+              "0-100% · default 0%",
+              "Symmetric tanh tape saturation. At 0% the signal passes exactly linear; pre-gain rises to 4x at 100% for harmonic character."
+            ],
+            [
+              "Tone",
+              "2 kHz-18 kHz · default 12 kHz",
+              "Butterworth lowpass (Q = 1/sqrt(2)) for HF rolloff. Logarithmic taper so equal knob motion = equal frequency ratio."
+            ],
+            [
+              "Hiss",
+              "0-100% · default 0%",
+              "Bounded tape noise added in the wet path only, so Mix = 0% is hiss-free."
+            ]
+          ]
+        },
+        {
+          "title": "Output",
+          "rows": [
+            [
+              "Mix",
+              "0-100% · default 100%",
+              "Linear dry/wet crossfade. The dry path is delayed by the transport base delay so both sides line up with the reported latency."
+            ],
+            [
+              "Output",
+              "-24..+24 dB · default 0 dB",
+              "Explicit output gain. No hidden master tanh or limiter; every sample is clamped to +/-2 at the very end."
+            ]
+          ]
+        }
+      ],
+      "sourceUrl": "https://github.com/Aquaslopper/VST_workplace/tree/main/plugins/Reelism",
+      "sourceLabel": "Source: plugins/Reelism",
+      "imageFallback": "assets/img/art/reelism.svg",
+      "image": "assets/img/shots/reelism.png",
+      "imageLabel": "Editor screenshot"
     }
   ]
 }

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" viewBox="0 0 480 270" fill="none">
+  <rect width="480" height="270" fill="#1a1410"/>
+  <rect x="0" y="0" width="480" height="270" fill="url(#reelismGlow)"/>
+  <defs>
+    <linearGradient id="reelismGlow" x1="0" y1="0" x2="480" y2="270" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#3a2a1a" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#0d0a08" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- tape reel -->
+  <g transform="translate(240 135)">
+    <circle r="78" fill="#2a1d12" stroke="#c9a06a" stroke-width="3"/>
+    <circle r="58" fill="#1a120a" stroke="#8a6a3a" stroke-width="2"/>
+    <g stroke="#c9a06a" stroke-width="3" stroke-linecap="round">
+      <line x1="0" y1="-50" x2="0" y2="50"/>
+      <line x1="-50" y1="0" x2="50" y2="0"/>
+      <line x1="-35" y1="-35" x2="35" y2="35"/>
+      <line x1="-35" y1="35" x2="35" y2="-35"/>
+    </g>
+    <circle r="14" fill="#c9a06a"/>
+    <circle r="6" fill="#1a120a"/>
+  </g>
+  <!-- tape band -->
+  <rect x="60" y="128" width="360" height="14" rx="7" fill="#4a3a22" stroke="#8a6a3a" stroke-width="1.5"/>
+  <!-- label -->
+  <text x="240" y="232" text-anchor="middle" font-family="monospace" font-size="26" font-weight="bold" fill="#e8d4a8">REELISM</text>
+  <text x="240" y="252" text-anchor="middle" font-family="monospace" font-size="11" fill="#9a8456">analog tape · lo-fi character</text>
+</svg>
