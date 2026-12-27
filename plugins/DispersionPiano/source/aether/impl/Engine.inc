@@ -877,10 +877,15 @@ AETHER_INLINE void Engine::processSubBlock(int start, int n, float* outL, float*
                 for (int z = 0; z < kNumZones; ++z) ziPred_[z][s] += ph[z] * v;
             }
         }
+        // AGENTS.md 7 / DESIGN.md 9: the board velocity is fed back into every
+        // string junction of the zone, so it is a feedback path like the string
+        // buffers (Engine.inc:561/572) and the FDN lines (Output.inc:189) - it
+        // was the one loop left without its clamp. Identity below kLoopKnee,
+        // so it cannot colour normal operation.
         for (int z = 0; z < kNumZones; ++z)
             for (int s = 0; s < n; ++s)
-                vbPred_[z][s] = ziPred_[z][s] +
-                                (opt_.busMode == 2 ? resRing_[z][(vbPos_ - (D - s)) & (kVbRing - 1)] : 0.0f);
+                vbPred_[z][s] = softClipLoop(ziPred_[z][s] +
+                                (opt_.busMode == 2 ? resRing_[z][(vbPos_ - (D - s)) & (kVbRing - 1)] : 0.0f));
     }
 
     // Action noises (case, board) for this sub-block

@@ -554,16 +554,31 @@ nearly lossless (the plugin's `decay = 28 s` retune leaves `b0 = 0.99562`,
 `a1 = -0.00431`, i.e. 7e-5 loss per round trip, `T60` at 16 kHz about 2.3 s for
 the played key).
 
+**The clamp (applied).** The board-velocity return was the one feedback path in
+the instrument without its clamp (`Engine.inc:882`); the string buffers
+(`Engine.inc:561/572`) and the FDN lines (`Output.inc:189`) all carry
+`softClipLoop`. It is now clamped as well, and normal operation is bit-identical
+(hash `d00ca5bd2be111c2` for 1/2/4 design threads). It does **not** remove the
+artefact, and the measurement says why: the clamp knee is 5 000 and the artefact
+lives at 0.3-8, so it never engages - RMS per 0.5 s is unchanged
+(0.1908 0.1862 0.1886 0.1904), peak unchanged (7.922), step count unchanged
+(94 576). A clamp bounds amplitude; it cannot lower a loop gain that is far
+above one. Only a level-limiting clamp below the signal would change the sound,
+and that is the hidden limiter AGENTS.md 7 forbids.
+
 **Not fixed, and why.** The only effective lever is the board<->string coupling,
 i.e. the termination of *every* preset, not a defect in this preset. Options:
 
-- *(A, recommended)* make the junction passive by construction: include the
-  board's admittance in the denominator, so a soft board also softens the string
-  termination. Physically right; changes the bridge coupling and therefore the
-  sound of all six presets.
-- *(B)* bound the sympathetic return by the coupling factor `yR*sumZ/(1+yR*sumZ)`
-  so the loop gain cannot exceed one. Cheaper, but changes how loud sympathetic
-  resonance is.
+- *(A, tested, does not work)* add the board's admittance to the junction
+  denominator (`yR + zoneYR`). Measured in the bench: the artefact gets *worse*
+  (RMS 2.09-2.39 sustained instead of 0.88-2.64, peak 7.99). The coupler is not a
+  denominator fix, so this is out.
+- *(B, next candidate)* scale the sympathetic return by the coupling factor
+  `yR*sumZ/(1+yR*sumZ)`, so the loop gain cannot exceed one. Physically the
+  rigid-termination limit, but the factor is 0.015 at stiffness 0.90 and 0.005 at
+  the calibrated 0.14, so it would gut sympathetic resonance everywhere unless it
+  is combined with the level the instrument voices today. Needs a measured
+  before/after over all six presets; that is a sound decision.
 - *(C)* cap the return at the string's incident wave. Stops the growth but leaves
   a bounded 16 kHz hash: a limiter, not a fix, and the project bans those.
 
