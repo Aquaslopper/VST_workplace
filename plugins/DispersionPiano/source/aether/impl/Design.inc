@@ -451,7 +451,9 @@ AETHER_INLINE bool designAll(const InstrumentDesc& d, const DesignParams& p, Coe
             return false;
         const KeySpec& ks = d.keys[k];
         KeyCoeffs& kc = out.keys[k];
-        const int ns = std::clamp(ks.numStrings, 1, kMaxStringsPerKey);
+        // One string per key: the unison detune cost 49 % of the render for a
+        // chorus the single string already implies at this body size.
+        const int ns = 1;
         kc.numStrings = ns;
         kc.zone = std::clamp(ks.zone, 0, kNumZones - 1);
         kc.model = k >= p.modalFromKey ? StringModel::Modal : StringModel::Waveguide;

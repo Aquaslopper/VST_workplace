@@ -619,6 +619,45 @@ an assertion.
 clamp), and the reference render is bit-identical (`d00ca5bd2be111c2`). That
 closes the rule-compliance gap. It does not and cannot fix the artefact.
 
+### 8.8 The four cost cuts (owner-approved) and what they did to the burst
+
+Implemented together, measured after:
+
+| cut | before -> after |
+|---|---|
+| dispersion sections 8 -> 4 (`kMaxDispersionStages`) | -11 % render |
+| horizontal polarisation off (`opt.horizontal = false`) | -34 % render |
+| one string per key instead of three (`numStrings = 1`) | -49 % render |
+| modal table 24 -> 12 modes (`kMaxStringModes`) | `CoeffSet` 0.44 -> 0.25 MB |
+
+| measured | before | after |
+|---|---|---|
+| CPU, 1 note | 154 ms/s (15.4 %) | **94 ms/s (9.4 %)** |
+| CPU, 25 notes | 286-357 ms/s (28.6-35.7 %) | **134-165 ms/s (13.4-16.5 %)** |
+| CPU, idle | 32 ms/s (3.2 %) | 30 ms/s (3.0 %) |
+| `prepare()` RSS | 3.83 MB | **2.98 MB** (-0.85 MB) |
+| reference render (1/2/4 threads) | `d00ca5bd2be111c2` | **`1c969981871dcdcc`** (identical for 1, 2 and 4 threads) |
+
+**The sustained tone is gone with them.** The three previously reported cases:
+
+| stiffness | rms per 0.5 s | 16-24 kHz | steps > 0.2 |
+|---|---|---|---|
+| 0.90 | 0.1171 0.0410 0.0097 0.0023 0.0005 0.0001 0.0000 0.0000 | **0.0 %** (was 64.9 %) | 0 |
+| 0.50 | 0.0798 0.0580 0.0360 0.0224 0.0139 0.0086 0.0054 0.0034 | 0.0 % | 0 |
+| 0.14 | 0.0472 0.0464 0.0386 0.0322 0.0269 0.0225 0.0187 0.0157 | 0.0 % | 0 |
+
+That is the loop-energy result, not a coincidence: the horizontal plane and the
+two extra unison strings added recirculating paths into the board bus, and each
+of them carried the loop past unity at the top of the spectrum. Removing them
+brings the loop back inside the passivity condition (Smith, Bank & Valimaki), and
+the decay gate of docs/audio-safety.md §3 passes for the first time in this issue.
+
+Sound: this is a deliberate revision, not a bug fix. The instrument loses the
+second polarisation (Weinreich double decay), the unison chorus and two
+dispersion sections - the reference hash changed for that reason and is now
+`1c969981871dcdcc` for 1, 2 and 4 design threads. Preset XML is untouched; no new
+parameter was added.
+
 **Why it does not decay - the number.** `bench_budget.cpp` derives the net
 loop gain from the measured growth (RMS 0.885 -> 2.638 over 2.5 s = 3.79 dB/s;
 104-sample loop at 48 kHz = 461 round trips per second):

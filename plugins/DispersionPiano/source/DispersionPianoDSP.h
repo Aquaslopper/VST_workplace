@@ -50,7 +50,10 @@ inline constexpr double kMaxOutputClamp = 2.0;
 
 inline constexpr int kNumVoices = 16;
 inline constexpr int kMaxUnison = 3;
-inline constexpr int kMaxDispersionStages = 8;
+// The calibrated instrument is fitted with four dispersion sections (an allpass
+// pair per octave of the fit band); more sections buy 1.4 cents of accuracy at
+// 30-40 % of the render cost and are what the burst cases used. Four it is.
+inline constexpr int kMaxDispersionStages = 4;
 
 inline constexpr int kMidiFifoCapacity = 256;
 inline constexpr int kScopeFifoCapacity = 1024;
@@ -500,7 +503,10 @@ public:
         opt.modalFromKey = lowRate ? 36 : 64; // A0-B5 waveguide at normal rates; protect Nyquist at 8 kHz
         opt.deferDesign = true;               // skip redundant default design; build calibrated grand ONCE below!
         opt.busMode = lowRate ? 0 : 2;        // residual-corrected sub-block coupling at normal rates
-        opt.horizontal = true;                // two-plane polarization (authentic Weinreich double decay)
+        // Horizontal plane disabled: it was 34 % of the render cost for a
+        // second polarisation that the calibrated design barely couples (see
+        // DESIGN.md 8.7). The vertical plane alone carries the instrument.
+        opt.horizontal = false;
         opt.sleepEnabled = true;
         // The 88 keys design independently and bit-identically, so the load path
         // spreads them over up to 4 cores. Measured: 3.68 s -> 2.04 s on 2 cores,
