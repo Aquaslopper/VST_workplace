@@ -184,7 +184,13 @@ AETHER_INLINE float Engine::getParam(ParamId id) const {
 AETHER_INLINE bool Engine::updateCoefficients() {
     if (!dirty_.exchange(false, std::memory_order_acq_rel)) return false;
     CoeffSet& dst = *slots_[controlSlot_];
-    designAll(desc_, designParamsFromCurrent(), dst, &designCache_);
+    if (!designAll(desc_, designParamsFromCurrent(), dst, &designCache_, &designAbort_))
+    {
+        // Aborted by prepare(): leave the set unpublished and stay dirty so
+        // a later updateCoefficients() retries the full design.
+        dirty_.store(true, std::memory_order_release);
+        return false;
+    }
     dst.generation = ++generationCounter_;
     controlSlot_ = middleSlot_.exchange(controlSlot_ | kNewFlag, std::memory_order_acq_rel) & 3;
     return true;
