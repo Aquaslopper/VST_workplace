@@ -609,6 +609,28 @@ equilibrium level - a plateau, exactly the failure `docs/audio-safety.md` §3
 names. It is not the decay knob alone and not a runaway to infinity: the working
 point simply sits outside the passivity condition, by a tenth of a percent.
 
+**The loop filter was flattened by the retune (found in the source, verified
+against the rendered coefficients).** `DispersionPianoDSP.h:1466-1489` recomputes
+`b0`/`a1` from the design loss and the decay/damping knobs. With the preset's
+28 s decay and 0.18 damping, `hfLossMult` lands on its 0.10 floor and `|a1|`
+collapses to **9.6 % of the calibrated value** (0.04493 -> 0.00431; recomputed by
+hand and matching the rendered set to five digits). The loop filter then barely
+depends on frequency, which is exactly what the literature forbids: Smith requires
+loss factors "having gains which decrease with frequency", and in
+`H = b0/(1 + a1 z^-1)` that dependence *is* `a1` in `(-1, 0)` (Vaisanen eq. 2.6).
+
+Fixed: the knob may add damping but never flatten the calibrated frequency
+dependence (`a1New = min(a1New, a1Base)`), with `b0` recomputed from the design DC
+gain so the fundamental's decay is untouched. Measured: `a1` -0.0043 -> -0.045 and
+**T60 at 16 kHz 2.29 s -> 0.22 s**, at 8 kHz 6.7 s -> 0.43 s, fundamental decay
+unchanged (DC gain preserved). This makes the loop filter physically correct and
+is a prerequisite for any decay guarantee - but it **does not remove the
+plateau** (16-24 kHz energy 76.4 % -> 64.9 %), which proves the sustained tone is
+not in the string loop.
+
+It is also a *sound* change on the tail brightness (8 kHz decays 15x faster), so it
+needs the owner's ear before it is treated as final.
+
 **What actually has to change.** The offending path needs a *loop-energy
 argument* (audio-safety.md §2.2) and then damping or band-limiting inside it
 (audio-safety.md §1: "in-loop DC blocking, band-limiting/damping, a static

@@ -1478,8 +1478,21 @@ private:
                         const double g0New   = 1.0 - std::clamp(loss0 * dcLossMult, 1.0e-6, 0.18);
                         const double gPiNew  = 1.0 - std::clamp(lossPi * hfLossMult, 1.0e-6, 0.40);
                         const double denom   = std::max(1.0e-4, g0New + gPiNew);
-                        const double a1New   = std::clamp((gPiNew - g0New) / denom, -0.92, 0.92);
-                        const double b0Raw   = (2.0 * g0New * gPiNew) / denom;
+                        // The loop filter's magnitude MUST decrease with frequency
+                        // (J.O. Smith, PASP: "loss factors ... having gains which
+                        // decrease with frequency"); in H = b0/(1 + a1 z^-1) that
+                        // dependence is a1 in (-1, 0) (Vaisanen, eq. 2.6). A knob may
+                        // add damping but must never flatten the calibrated frequency
+                        // dependence: at long decay the floors above otherwise pull
+                        // |a1| down to ~10 % of the calibrated value, the loop
+                        // approaches unity at 16 kHz and the string sustains a
+                        // plateau (DESIGN.md 9, docs/audio-safety.md 3).
+                        double a1New = std::clamp((gPiNew - g0New) / denom, -0.92, 0.92);
+                        if (a1Base < 0.0)
+                            a1New = std::min(a1New, a1Base);
+                        // Keep the designed DC gain, so the decay of the fundamental
+                        // is unchanged and the added loss lands at high frequencies.
+                        const double b0Raw   = g0New * (1.0 + a1New);
                         const double b0Max   = 0.999995 * std::min(1.0 + a1New, 1.0 - a1New);
                         const float  b0F     = static_cast<float>(std::clamp(b0Raw, 0.0, b0Max));
                         const float  a1F     = static_cast<float>(a1New);
