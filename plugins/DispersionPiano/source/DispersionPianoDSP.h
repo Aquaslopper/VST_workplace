@@ -32,6 +32,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include <juce_dsp/juce_dsp.h>
 
@@ -461,7 +462,11 @@ public:
 
     // Non-real-time: designs the instrument and prepares every juce::dsp object
     // from the host sample rate / block size. Called from prepareToPlay().
-    void prepare(double sr, int maxSamplesPerBlock = 512)
+    // `stiffness` is the value the Stiffness parameter holds at load time. Passing
+    // it here designs the instrument at that stiffness directly; without it the
+    // host used to pay for a calibrated-default design plus a full redesign on the
+    // worker thread, i.e. twice the load time for every non-default setting.
+    void prepare(double sr, int maxSamplesPerBlock = 512, float stiffness = Defaults::stiffness)
     {
         sampleRate = safeSampleRate(sr);
         // Zero-lock, zero-thread real-time execution (opt.workers = 0)
@@ -482,8 +487,10 @@ public:
         aether::InstrumentDesc desc = aether::makeConcertGrand();
         std::string err;
         aether::applyInstrumentOverride(desc, aether::calibratedGrandJson(), &err);
-        baseInstrument = desc;
-        currentStiffnessBuilt = Defaults::stiffness;
+        baseInstrument = desc;                       // unscaled: rebuildStiffness scales from here
+        const float targetStiff = static_cast<float>(safeClamp(static_cast<double>(stiffness), 0.0, 1.0, Defaults::stiffness));
+        applyStiffnessToDesc(desc, targetStiff);     // design the requested stiffness, once
+        currentStiffnessBuilt = targetStiff;
         core->setInstrument(desc);
 
         const bool lowRate = (sampleRate < 22050.0);
@@ -495,6 +502,10 @@ public:
         opt.busMode = lowRate ? 0 : 2;        // residual-corrected sub-block coupling at normal rates
         opt.horizontal = true;                // two-plane polarization (authentic Weinreich double decay)
         opt.sleepEnabled = true;
+        // The 88 keys design independently and bit-identically, so the load path
+        // spreads them over up to 4 cores. Measured: 3.68 s -> 2.04 s on 2 cores,
+        // same audio hash for 1/2/4 threads.
+        opt.designThreads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
 
         core->prepare(sampleRate, kChunkSize, opt);
 
@@ -616,6 +627,23 @@ public:
     // dedicated rebuild thread, debounced. Design time is ~0.1-10 s
     // depending on the target stiffness (vendored dispersion fits), so it
     // must never run inline on the audio or message thread.
+    // Stiffness maps to wire bending stiffness through the core diameter (B ~ d^4).
+    // Shared by prepare() and rebuildStiffness() so the load path can design the
+    // requested stiffness directly instead of designing twice.
+    static void applyStiffnessToDesc(aether::InstrumentDesc& desc, float targetStiffness)
+    {
+        const double targetStiff = static_cast<double>(safeClamp(static_cast<double>(targetStiffness), 0.0, 1.0, Defaults::stiffness));
+        const double stiffRatio = (targetStiff <= 0.14)
+            ? std::max(0.08, targetStiff / 0.14)
+            : std::pow(120.0, (targetStiff - 0.14) / 0.86);
+        const double dScale = std::clamp(std::pow(stiffRatio, 0.25), 0.40, 3.6);
+        for (int k = 0; k < aether::kNumKeys; ++k)
+        {
+            auto& ks = desc.keys[static_cast<std::size_t>(k)];
+            ks.coreDiameter = std::clamp(ks.coreDiameter * dScale, 0.0002, 0.0045);
+        }
+    }
+
     void rebuildStiffness(float stiffness)
     {
         if (!core)
@@ -627,19 +655,11 @@ public:
         const float targetStiff = static_cast<float>(safeClamp(static_cast<double>(stiffness), 0.0, 1.0, Defaults::stiffness));
         if (std::abs(targetStiff - currentStiffnessBuilt) <= 0.02f)
             return;
-        aether::InstrumentDesc desc = baseInstrument;
         // B range spans piano-like (calibrated grand, stiffness 0.14) to
         // bell-like (design doc): stiffness 1.0 multiplies B by ~120x via
         // core diameter (B ~ d^4).
-        const double stiffRatio = (targetStiff <= 0.14f)
-            ? std::max(0.08, static_cast<double>(targetStiff) / 0.14)
-            : std::pow(120.0, (static_cast<double>(targetStiff) - 0.14) / 0.86);
-        const double dScale = std::clamp(std::pow(stiffRatio, 0.25), 0.40, 3.6);
-        for (int k = 0; k < aether::kNumKeys; ++k)
-        {
-            auto& ks = desc.keys[static_cast<std::size_t>(k)];
-            ks.coreDiameter = std::clamp(ks.coreDiameter * dScale, 0.0002, 0.0045);
-        }
+        aether::InstrumentDesc desc = baseInstrument;
+        applyStiffnessToDesc(desc, targetStiff);
         core->setInstrument(desc);
         if (core->updateCoefficients())
             currentStiffnessBuilt = targetStiff;

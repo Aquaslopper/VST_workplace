@@ -64,6 +64,7 @@ AETHER_INLINE DesignParams Engine::designParamsFromCurrent() const {
     p.intonation[1] = getParam(ParamId::IntonationMid);
     p.intonation[2] = getParam(ParamId::IntonationTreble);
     p.modalFromKey = opt_.modalFromKey;
+    p.threads = std::max(1, designThreads_);
     p.rigidBridge = opt_.rigidBridge;
     p.horizontal = opt_.horizontal;
     p.lid = int(getParam(ParamId::Lid));
@@ -81,6 +82,7 @@ AETHER_INLINE void Engine::prepare(double sampleRate, int maxBlock, const Engine
     opt_.subBlock = std::clamp(opt_.subBlock, 1, std::min(kMaxSubBlock, kVbRing / 2));
     opt_.modalFromKey = std::clamp(opt_.modalFromKey, 0, kNumKeys);
     opt_.workers = std::clamp(opt_.workers, 0, 7);
+    designThreads_ = std::clamp(opt.designThreads, 1, 16);   // design-only, not the audio path
     pool_.start(opt_.workers, opt_.workerSpinUs);
     shares_ = 1 + pool_.size();
     priorityMatched_ = false;

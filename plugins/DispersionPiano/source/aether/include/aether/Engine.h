@@ -39,6 +39,9 @@ struct EngineOptions {
     // Extra threads for the string update (0: everything on the audio
     // thread). Output does not depend on it, bit for bit.
     int workers = 0;
+    // Threads for the (non-real-time) coefficient design at load. Results are
+    // bit-identical for any value; 1 = design on the calling thread.
+    int designThreads = 1;
     int workerSpinUs = 300;     // idle workers spin this long before they sleep
     // Plugin use: prepare() does not design coefficients; process() outputs
     // silence until the control thread has published the first set.
@@ -285,6 +288,7 @@ private:
     // pedals
     float sustain_ = 0;  // 0..1
     int   watchdogResets_ = 0;
+    int   designThreads_ = 1;      // coefficient design at load (never the audio path)
     int    probeKey_ = -1;
     float* probeBuf_ = nullptr;
     int    probeCap_ = 0, probeLen_ = 0;

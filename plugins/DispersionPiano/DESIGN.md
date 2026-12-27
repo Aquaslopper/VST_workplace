@@ -378,3 +378,83 @@ Any criterion that fails is a DSP defect, not a threshold to move
 
 ## 7. Third-Party Attribution
 - `plugins/DispersionPiano/source/aether/` is derived from **`p-schulz/AETHERHAMMER`** (`https://github.com/p-schulz/AETHERHAMMER`), **MIT License**, `Copyright (c) 2026 Patrick Schulz`. See `plugins/DispersionPiano/source/aether/LICENSE-AETHERHAMMER-MIT.txt`.
+
+## 8. Load time and CPU — measured, and what was fixed (2026-12-27)
+
+Reported by the plugin owner: loading takes very long and can take the DAW down;
+overall CPU is very high. Both were measured before anything was changed, with
+`tools/headless-test/plugins/DispersionPiano/bench.cpp` (plugin-side, includes
+`prepareToPlay`) and `bench_engine.cpp` (engine matrix). Wall clock on a 2-core
+2.6 GHz Xeon sandbox, `-O2`, no sanitizers. Absolute numbers differ on a real
+machine; the ratios are the point.
+
+### 8.1 Load (the number `prepareToPlay` blocks the host with)
+
+| Case | before | after |
+|---|---|---|
+| first load, calibrated-default stiffness | 3 630 ms | **2 035 ms** |
+| first load, stiffness = 0.50 | ≈ 10 600 ms (two designs) | **6 861 ms** (one design) |
+| re-prepare, new buffer size | 12 ms | **8 ms** |
+| design at Quality Eco / Standard / High | 933 / 3 877 / **32 734 ms** | unchanged (not exposed) |
+
+Cause, verified by reading the code and by the Eco/High spread: the dispersion
+fit. Per key × string × plane `fitDispersion` runs up to **60 random restarts ×
+100 Levenberg-Marquardt iterations**, and each residual evaluation re-runs
+`solveThiranA` (60 Newton steps) over up to 64 partials — all of it synchronous
+inside `prepareToPlay`.
+
+Fixed:
+1. **Keys are designed in parallel** (`DesignParams::threads`, set only by the
+   load path). Per-key design is a pure function of instrument + params + rate
+   with its own seeded RNG, so the result is **bit-identical for any thread
+   count** — verified: audio checksum `d00ca5bd2be111c2` for 1, 2 and 4 threads.
+   Measured 3 823 → 2 065 ms on 2 cores (1.78×); an 8-core machine gains more.
+2. **One design instead of two for a non-default Stiffness.** The load path used
+   to design the calibrated default and then redesign on the worker thread
+   (`PluginProcessor::prepareToPlay` → `rebuildStiffness`). `prepare()` now takes
+   the requested stiffness and applies the same `applyStiffnessToDesc()` mapping
+   up front. Halves that case.
+3. **The fit no longer allocates.** `DispersionSolver::solve()` used to create
+   six `std::vector`s plus one per LM attempt — millions of allocations per
+   design. Scratch is now fixed-size stack storage. Same arithmetic, same order:
+   worth ~5 % (it was not the bottleneck, the arithmetic is), and it removes the
+   load-time allocation storm.
+
+Still open, needs a decision: the cold fit itself is brute force. Lowering the
+restart count would change the fitted coefficients (a sound change), and a
+cross-process disk cache would mean the plugin writing files — both are the
+owner's call, not the implementer's.
+
+### 8.2 CPU while playing (% of one core, Standard quality, two planes, bus mode 2)
+
+| Scenario | % one core |
+|---|---|
+| idle (no key awake) | 3.4 |
+| 1 note | 25.6 |
+| 10-note chord | 30.0 |
+| 25-note cluster | 32–38 |
+| 25 notes + pitch bend sweeping | 47–51 |
+| 25 notes + Stage knob dragging | 41–43 |
+| 25 notes, bus prediction off (mode 0) | 27.9 |
+| 25 notes, single polarisation plane | 20.3 |
+| 25 notes, Quality Eco / High | 27.2 / 37.5 |
+
+Attribution measured by switching one thing at a time: the bus prediction costs
+~4.5 points at 25 notes, the second polarisation plane ~12 points, and the
+quality level ~5 points either way. The loop-safety devices from §6 cost
+**1.3–1.4 points** (measured against a build with the guards compiled to
+identity) — worth having.
+
+The remaining cost is the instrument: 64 soundboard modes **plus** an exact
+bus prediction that re-runs the same 64-mode recursion every sub-block (8
+samples), up to 24 modes × 2 planes per modal string, 6 waveguide loops per
+awake key, and an output stage with the radiation bank, 6 case modes, 4
+microphones × 15 paths, 5 early taps, 8 FDN lines and up to 11 EQ sections —
+all of it running whether or not anything is sounding (only the strings sleep).
+
+Not done, because it is a sound/behaviour decision rather than a fix:
+- `Quality` (Eco 2 sections/32 board modes, High 8/100) exists in the engine but
+  is hard-coded to Standard and is **not** a parameter, so users cannot trade
+  quality for CPU. Adding it breaks the frozen 23-parameter contract.
+- Trimming the bus prediction, dropping to one plane, or skipping the board while
+  silent all change what the instrument sounds like.

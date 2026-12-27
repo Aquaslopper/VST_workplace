@@ -89,6 +89,10 @@ struct DispersionFit {
 // Partials above the fit range get a small weight up to twice the range so
 // they deviate smoothly instead of arbitrarily. Pole radius is bounded to keep
 // float32 coefficients well conditioned.
+// Fixed scratch bounds so the fit never allocates (load-time cost matters:
+// one design runs up to ~31k solve() calls, each of which used to allocate).
+constexpr int kMaxFitPartials  = 64;                 // constructor stops at n = 64
+constexpr int kMaxFitParams    = 2 * kMaxDispSections;
 constexpr double kOutOfRangeWeight = 0.0003;
 constexpr double kOutOfRangeSpan = 2.0;
 constexpr double kMaxPoleRadius = 0.99;
@@ -127,11 +131,11 @@ public:
         return P;
     }
     // residuals: weighted cents errors + feasibility penalty
-    void residuals(const double* x, int M, std::vector<double>& e) const {
+    // e must have room for w_.size() + 1 values (kMaxFitPartials + 1).
+    void residuals(const double* x, int M, double* e) const {
         double r[kMaxDispSections], th[kMaxDispSections];
         unpack(x, M, r, th);
         const size_t K = w_.size();
-        e.resize(K + 1);
         // Exact loop: integer delay + Thiran interpolator as they will run.
         const double P1 = filterDelay(M, r, th, w_[0]);
         const double R = Pt_[0] - P1;
@@ -144,42 +148,44 @@ public:
         e[K] = P1 > maxDelay_ ? 10.0 * (P1 - maxDelay_) : 0.0;
     }
     double rmsCents(const double* x, int M) const {
-        std::vector<double> e;
+        double e[kMaxFitPartials + 1];
         residuals(x, M, e);
         double s = 0, ws = 0;
         for (int i = 0; i < nfit_; ++i) { s += e[size_t(i)] * e[size_t(i)]; ws += wt_[size_t(i)]; }
         return std::sqrt(s / std::max(ws, 1e-12));
     }
     double cost(const double* x, int M) const {
-        std::vector<double> e;
+        double e[kMaxFitPartials + 1];
         residuals(x, M, e);
         double s = 0;
-        for (double v : e) s += v * v;
+        for (size_t i = 0; i < w_.size() + 1; ++i) s += e[i] * e[i];
         return s;
     }
 
     // Levenberg-Marquardt with forward-difference Jacobian.
     double solve(double* x, int M, int iters) const {
         const int P = 2 * M;
-        std::vector<double> e, e2, J, A(static_cast<size_t>(P * P)), g(static_cast<size_t>(P)), d(static_cast<size_t>(P)), xt(static_cast<size_t>(P));
+        double e[kMaxFitPartials + 1], e2[kMaxFitPartials + 1];
+        double J[(kMaxFitPartials + 1) * kMaxFitParams];
+        double A[kMaxFitParams * kMaxFitParams], g[kMaxFitParams], d[kMaxFitParams], xt[kMaxFitParams];
         residuals(x, M, e);
-        const int R = int(e.size());
+        const int R = int(w_.size());
+        const int NL = R + 1;
         double c = 0;
-        for (double v : e) c += v * v;
+        for (int i = 0; i < NL; ++i) c += e[i] * e[i];
         double lambda = 1e-2;
-        J.resize(size_t(R * P));
         for (int it = 0; it < iters; ++it) {
             for (int j = 0; j < P; ++j) {
-                std::copy(x, x + P, xt.begin());
+                std::copy(x, x + P, xt);
                 const double h = 1e-6 * std::max(1.0, std::fabs(x[j]));
-                xt[size_t(j)] += h;
-                residuals(xt.data(), M, e2);
+                xt[j] += h;
+                residuals(xt, M, e2);
                 for (int i = 0; i < R; ++i) J[size_t(i * P + j)] = (e2[size_t(i)] - e[size_t(i)]) / h;
             }
             for (int a = 0; a < P; ++a) {
                 double ga = 0;
-                for (int i = 0; i < R; ++i) ga += J[size_t(i * P + a)] * e[size_t(i)];
-                g[size_t(a)] = ga;
+                for (int i = 0; i < R; ++i) ga += J[size_t(i * P + a)] * e[i];
+                g[a] = ga;
                 for (int b = 0; b <= a; ++b) {
                     double s = 0;
                     for (int i = 0; i < R; ++i) s += J[size_t(i * P + a)] * J[size_t(i * P + b)];
@@ -188,16 +194,17 @@ public:
             }
             bool improved = false;
             for (int tries = 0; tries < 8 && !improved; ++tries) {
-                std::vector<double> M2(A);
+                double M2[kMaxFitParams * kMaxFitParams];
+                for (int i = 0; i < P * P; ++i) M2[i] = A[i];
                 for (int a = 0; a < P; ++a) M2[size_t(a * P + a)] += lambda * (A[size_t(a * P + a)] + 1e-9);
                 if (!solveLinear(M2, g, d, P)) { lambda *= 10; continue; }
                 for (int j = 0; j < P; ++j) xt[size_t(j)] = x[j] - d[size_t(j)];
-                residuals(xt.data(), M, e2);
+                residuals(xt, M, e2);
                 double c2 = 0;
-                for (double v : e2) c2 += v * v;
+                for (int i = 0; i < NL; ++i) c2 += e2[i] * e2[i];
                 if (c2 < c) {
-                    std::copy(xt.begin(), xt.end(), x);
-                    e.swap(e2);
+                    std::copy(xt, xt + P, x);
+                    std::swap_ranges(e, e + NL, e2);
                     const double rel = (c - c2) / std::max(c, 1e-30);
                     c = c2;
                     lambda = std::max(1e-9, lambda * 0.3);
@@ -213,9 +220,12 @@ public:
     }
 
 private:
-    static bool solveLinear(std::vector<double> A, const std::vector<double>& b, std::vector<double>& x, int n) {
+    static bool solveLinear(const double* Ain, const double* bin, double* x, int n) {
         // Gaussian elimination with partial pivoting (n <= 16).
-        std::vector<double> bb(b);
+        double A[kMaxFitParams * kMaxFitParams];
+        double bb[kMaxFitParams];
+        for (int i = 0; i < n * n; ++i) A[i] = Ain[i];
+        for (int i = 0; i < n; ++i) bb[i] = bin[i];
         for (int c = 0; c < n; ++c) {
             int piv = c;
             for (int r = c + 1; r < n; ++r)
@@ -231,7 +241,7 @@ private:
                 bb[size_t(r)] -= f * bb[size_t(c)];
             }
         }
-        x.assign(size_t(n), 0.0);
+        for (int r = 0; r < n; ++r) x[r] = 0.0;
         for (int r = n - 1; r >= 0; --r) {
             double s = bb[size_t(r)];
             for (int k = r + 1; k < n; ++k) s -= A[size_t(r * n + k)] * x[size_t(k)];
@@ -427,7 +437,13 @@ AETHER_INLINE bool designAll(const InstrumentDesc& d, const DesignParams& p, Coe
     const int Mmax = dispSectionsFor(p.quality);
     const int nfitMax = dispFitPartialsFor(p.quality);
 
-    for (int k = 0; k < kNumKeys; ++k) {
+    // Per-key design is independent: own cache slot, own coefficient slot, pure
+    // function of (instrument, design params, sample rate). Splitting the keys
+    // over threads therefore changes nothing but wall time - every key does the
+    // same arithmetic in the same order and keeps its own seeded RNG. Only the
+    // load path asks for more than one thread; the audio thread never gets here.
+    auto designKeyRange = [&](int kBegin, int kEnd) -> bool {
+    for (int k = kBegin; k < kEnd; ++k) {
         // Cooperative cancellation (host prepare path): abandon the
         // half-designed set before starting another key. The caller must
         // not publish 'out' when this returns false.
@@ -611,6 +627,29 @@ AETHER_INLINE bool designAll(const InstrumentDesc& d, const DesignParams& p, Coe
             }
             dc.freq = float(fd);
         }
+    }
+    return true;
+    };
+
+    const int nKeyThreads = std::clamp(p.threads, 1, 16);
+    if (nKeyThreads <= 1) {
+        if (! designKeyRange(0, kNumKeys))
+            return false;
+    } else {
+        std::atomic<int> keyFailed{0};
+        std::vector<std::thread> keyWorkers;
+        keyWorkers.reserve(size_t(nKeyThreads));
+        for (int t = 0; t < nKeyThreads; ++t) {
+            const int kBegin = kNumKeys * t / nKeyThreads;
+            const int kEnd   = kNumKeys * (t + 1) / nKeyThreads;
+            keyWorkers.emplace_back([&, kBegin, kEnd] {
+                if (! designKeyRange(kBegin, kEnd))
+                    keyFailed.store(1, std::memory_order_relaxed);
+            });
+        }
+        for (auto& w : keyWorkers) w.join();
+        if (keyFailed.load(std::memory_order_relaxed) != 0)
+            return false;
     }
 
     // ---- Soundboard low band: orthotropic plate modes -------------------------

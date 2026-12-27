@@ -121,6 +121,9 @@ struct DesignParams {
     int    modalFromKey = 64;          // keys >= this use modal strings
     bool   rigidBridge = false;        // test mode: no bridge coupling at all
     bool   horizontal = true;          // second polarisation (false: vertical plane only)
+    // Threads used to design the 88 keys. The per-key design is independent and
+    // bit-identical for any count; only the load path sets this > 1.
+    int    threads = 1;
     // radiation, microphones, room
     int    lid = 2;
     int    micPreset = 2;

@@ -413,7 +413,12 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     const double safeSr = std::clamp(dispersion::isFiniteDouble(sampleRate) ? sampleRate : 48000.0,
                                      dispersion::kMinSampleRate, dispersion::kMaxSampleRate);
-    engine->prepare(safeSr, std::max(1, samplesPerBlock));
+    // Design at the stiffness the parameter actually holds (one design, not a
+    // calibrated-default design followed by a full redesign on the worker).
+    const float stiffnessAtLoad = (stiffnessParam != nullptr)
+        ? stiffnessParam->get()
+        : dispersion::Defaults::stiffness;
+    engine->prepare(safeSr, std::max(1, samplesPerBlock), stiffnessAtLoad);
     // prepare() rebuilt the calibrated-grand default stiffness; if the
     // Stiffness parameter sits elsewhere, redesign it on the worker thread
     // (rebuildStiffness early-outs when already at the built value).
