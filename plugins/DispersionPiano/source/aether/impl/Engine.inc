@@ -452,7 +452,7 @@ inline namespace Engine_priv {
 inline float duplexStep(Engine::Chorus& c, const DuplexCoeffs& d, float vJ) {
     float f = 0;
     for (int j = 0; j < d.numModes; ++j) {
-        const float q = d.a1[j] * c.dq1[j] + d.a2[j] * c.dq2[j] + d.bv1[j] * c.dv1 + d.bv2[j] * c.dv2;
+        const float q = sanitizeState(d.a1[j] * c.dq1[j] + d.a2[j] * c.dq2[j] + d.bv1[j] * c.dv1 + d.bv2[j] * c.dv2);
         c.dq2[j] = c.dq1[j];
         c.dq1[j] = q;
         f += d.cB[j] * q;
@@ -556,7 +556,7 @@ inline void Engine::processWaveguide(int key, int n, float sympGain, const float
             const float vH = (kap * vb + yH * s2Zh) * dH;
             Fv += kap * (s2Zh - sumZ * vH);
             for (int i = 0; i < ns; ++i) {
-                c.bufH[i][c.wH[i]] = vH - hplus[i];
+                c.bufH[i][c.wH[i]] = softClipLoop(vH - hplus[i]);
                 eAcc += hplus[i] * hplus[i];
             }
         }
@@ -567,7 +567,7 @@ inline void Engine::processWaveguide(int key, int n, float sympGain, const float
             frk[s][1] += duplexRad * fd;
         }
         for (int i = 0; i < ns; ++i) {
-            c.buf[i][c.w[i]] = vJ - vplus[i];
+            c.buf[i][c.w[i]] = softClipLoop(vJ - vplus[i]);
             eAcc += vplus[i] * vplus[i];
         }
 
@@ -708,7 +708,7 @@ AETHER_INLINE void Engine::processModal(int key, int n, float sympGain, const fl
             const float* qp = c.qNew[i];
             float fb = 0;
             for (int j = 0; j < m.numModes; ++j) {
-                const float q = qp[j] + m.bF[j] * Fi;
+                const float q = sanitizeState(qp[j] + m.bF[j] * Fi);
                 q2[j] = q1[j];
                 q1[j] = q;
                 fb += m.cB[j] * q;
@@ -727,7 +727,7 @@ AETHER_INLINE void Engine::processModal(int key, int n, float sympGain, const fl
                 const float* a2 = c.a2eH[i];
                 float fb = 0;
                 for (int j = 0; j < m.numModes; ++j) {
-                    const float q = a1[j] * q1[j] + a2[j] * q2[j] + m.bF[j] * Fi + m.bv1[j] * c.vH1 + m.bv2[j] * c.vH2;
+                    const float q = sanitizeState(a1[j] * q1[j] + a2[j] * q2[j] + m.bF[j] * Fi + m.bv1[j] * c.vH1 + m.bv2[j] * c.vH2);
                     q2[j] = q1[j];
                     q1[j] = q;
                     fb += m.cB[j] * q;
@@ -748,12 +748,12 @@ AETHER_INLINE void Engine::processModal(int key, int n, float sympGain, const fl
         if (hOn) {
             const float vH = kap * vb + yH * FbH;
             c.vH2 = c.vH1;
-            c.vH1 = vH;
+            c.vH1 = sanitizeState(vH);
             const float v = FbH * inv2Z;
             eAcc += v * v;
         }
         c.vJ2 = c.vJ1;
-        c.vJ1 = vJ;
+        c.vJ1 = sanitizeState(vJ);
         c.Fh1 = F;
         const float v = FbSum * inv2Z;
         eAcc += v * v;
@@ -966,9 +966,9 @@ AETHER_INLINE void Engine::processSubBlock(int start, int n, float* outL, float*
             const auto& ph = bc.phi[k];
             const auto& lw = bc.lowW[k];
             const float Fk = ph[0] * Fz[0] + ph[1] * Fz[1] + ph[2] * Fz[2] + ph[3] * Fz[3];
-            const float v = bc.b0[k] * Fk + boardS1_[k];
-            boardS1_[k] = -bc.a1[k] * v + boardS2_[k];
-            boardS2_[k] = -bc.b0[k] * Fk - bc.a2[k] * v;
+            const float v = softClipLoop(bc.b0[k] * Fk + boardS1_[k]);
+            boardS1_[k] = sanitizeState(-bc.a1[k] * v + boardS2_[k]);
+            boardS2_[k] = sanitizeState(-bc.b0[k] * Fk - bc.a2[k] * v);
             for (int z = 0; z < kNumZones; ++z) {
                 vb[z] += ph[z] * v;
                 low[z] += lw[z] * v;

@@ -18,6 +18,7 @@ AETHER_INLINE void OutputStage::prepare(double fs) {
     for (auto& v : fdn_) v.assign(size_t(lf), 0.0f);
     fdnMask_ = uint32_t(lf - 1);
     fadeLen_ = std::max(1, int(0.06 * fs));
+    fdnDcR_ = float(std::exp(-2.0 * 3.14159265358979323846 * 12.0 / fs));
     reset();
 }
 
@@ -39,6 +40,8 @@ AETHER_INLINE void OutputStage::reset() {
     std::memset(lpPrev_, 0, sizeof lpPrev_);
     std::memset(erLp_, 0, sizeof erLp_);
     std::memset(fdnAbs_, 0, sizeof fdnAbs_);
+    std::memset(fdnDcX_, 0, sizeof fdnDcX_);
+    std::memset(fdnDcY_, 0, sizeof fdnDcY_);
     wpos_ = 0;
     fade_ = 0;
     roomClear_ = true;
@@ -145,7 +148,7 @@ inline void OutputStage::process(int n, const float (*lowZ)[kMaxSubBlock], const
                 float o = fdn_[i][(wpos_ - uint32_t(c.fdnDelay[i])) & lineMask];
                 if (fade_ > 0 && prev_.fdnDelay[i] != c.fdnDelay[i] && prev_.fdnDelay[i] > 0)
                     o += fadeOld * (fdn_[i][(wpos_ - uint32_t(prev_.fdnDelay[i])) & lineMask] - o);
-                fdnAbs_[i] = c.fdnG[i] * (1 - c.fdnBp[i]) * o + c.fdnBp[i] * fdnAbs_[i];
+                fdnAbs_[i] = sanitizeState(c.fdnG[i] * (1 - c.fdnBp[i]) * o + c.fdnBp[i] * fdnAbs_[i]);
                 a[i] = fdnAbs_[i];
             }
             for (int m = 0; m < M; ++m) {
@@ -178,7 +181,13 @@ inline void OutputStage::process(int n, const float (*lowZ)[kMaxSubBlock], const
                     }
             const float nrm = 1.0f / std::sqrt(float(Nf));
             const float x = room_[(wpos_ - uint32_t(c.fdnPreDelay)) & roomMask_];
-            for (int i = 0; i < Nf; ++i) fdn_[i][wpos_ & lineMask] = a[i] * nrm + c.fdnIn[i] * x;
+            for (int i = 0; i < Nf; ++i) {
+                const float w = a[i] * nrm + c.fdnIn[i] * x;
+                const float hp = w - fdnDcX_[i] + fdnDcR_ * fdnDcY_[i];  // 12 Hz in-loop DC blocker
+                fdnDcX_[i] = w;
+                fdnDcY_[i] = sanitizeState(hp);
+                fdn_[i][wpos_ & lineMask] = softClipLoop(fdnDcY_[i]);
+            }
             if (!roomOn && roomGain_ <= 0.0f) { // faded out: drop the tail so it cannot return later
                 for (int i = 0; i < kMaxFdnLines; ++i) std::fill(fdn_[i].begin(), fdn_[i].end(), 0.0f);
                 std::memset(fdnAbs_, 0, sizeof fdnAbs_);
@@ -209,8 +218,8 @@ inline void OutputStage::process(int n, const float (*lowZ)[kMaxSubBlock], const
             for (int k = 0; k < 2; ++k) {
                 double* st = eqS_[k][e];
                 const double x = ch[k], y = c.eqB[e][0] * x + st[0];
-                st[0] = c.eqB[e][1] * x - c.eqA[e][0] * y + st[1];
-                st[1] = c.eqB[e][2] * x - c.eqA[e][1] * y;
+                st[0] = sanitizeState(c.eqB[e][1] * x - c.eqA[e][0] * y + st[1]);
+                st[1] = sanitizeState(c.eqB[e][2] * x - c.eqA[e][1] * y);
                 ch[k] = y;
             }
         outL[s] = float(ch[0]);

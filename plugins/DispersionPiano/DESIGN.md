@@ -107,12 +107,14 @@ reachable output ceiling. The vendored core's `±8.0 → 0` output guard
 and precedes the same `±2.0` clamp. The `-12.5 dB` internal `OutputGain`
 staging is unchanged and documented in §3.
 
-**juce::dsp migrations (drop-in, sound-preserving).**
-- Output DC blockers (was hand-written 1st-order HP): `juce::dsp::StateVariableTPTFilter<double>`
-  high-pass at 8 Hz, Q = `0.70710678` (Butterworth point), cutoff clamped to
-  `<= 0.45 * sampleRate`, wrapped in the existing `±8` in / `±4`-reset-out
-  `/fp:fast`-safe sanitisation. Prepared with a `ProcessSpec` built from the
-  `prepareToPlay(sampleRate, samplesPerBlock)` arguments; `reset()` in engine reset.
+**juce::dsp migrations (sound-preserving).**
+- Output DC blockers (8 Hz): **reverted** to the `ff1a0d1` hand-written 1st-order
+  one-pole (`DcBlocker`, byte-identical). The reviewed branch swapped it for a
+  `juce::dsp::StateVariableTPTFilter<double>` high-pass at Q = `0.70710678`, i.e. a
+  2nd-order 12 dB/oct section under a "drop-in" heading — a different phase and
+  step response at the bottom of a piano mix, which `agent-workflow.md` §4 forbids
+  without an issue asking for it (audit A7). The `±8` input guard and the `±4`
+  state reset are unchanged and are part of the baseline form.
 - Lorenz wear pitch-drift delay (was hand-written `std::vector` ring + linear interp):
   `juce::dsp::DelayLine<double, Linear>` ×2, maximum delay set in `prepare()`
   (12 ms at the host rate), `pushSample`/`popSample` every sample (the read pointer
@@ -265,6 +267,7 @@ harness was not run for these corrections.
 | `getTailLengthSeconds()` 60 s (was 12 s) | `PluginProcessor` | `agent-workflow.md` §1 (out of scope) |
 | MIDI dispatch on zero-length blocks | `processAudio` | accumulates note-ons that fire at one sample |
 | Loosened `dsp_tests.cpp` thresholds (`1.5 → 1.25`, `±2.0` bypass ceiling) | `dsp_tests.cpp` | `DSP_RULES.md` §6, `agent-workflow.md` §6 |
+| 2nd-order TPT state-variable output DC blocker (Q = `0.7071`) replacing the 1st-order one-pole | output stage | `agent-workflow.md` §4 — order changed the sound; restored `ff1a0d1` verbatim (audit A7) |
 
 Frozen contracts remain unchanged: the 23 parameter IDs/ranges/skews/defaults,
 `"dispersionpiano"` XML v1, presets, `PLUGIN_CODE`, product name, and the
@@ -302,24 +305,36 @@ node in it is now bounded.
 `aether/include/aether/Safety.h`, header-only, branch-light, allocation-free:
 
 - `softClipLoop(x)`: bitwise non-finite test → `0` (`/fp:fast`-safe, `AGENTS.md`
-  §7); below `6.0` it returns `x` **unchanged**; above, `6 + 2·tanh((|x|-6)/2)`,
-  odd-symmetric, asymptote `8.0`, C¹ at the knee.
-- `sanitizeState(v)`: `(v >= -100 && v <= 100) ? v : 0` — the exact form
-  `AGENTS.md` §7 prescribes for biquad/filter state.
+  §7); below the knee (`5.0e3`) it returns `x` **unchanged**; above,
+  `5000 + 5000·tanh((|x|-5000)/5000)` — odd-symmetric, asymptote `1.0e4`, C¹ at
+  the knee.
+- `sanitizeState(v)`: magnitude clamp with reset to `0`, plus a bitwise
+  non-finite test — the idiom `AGENTS.md` §7 prescribes for filter state.
 
-**Basis for `6.0 / 8.0`** (`docs/parameter-rules.md` §7 requires a basis per
-value): `8.0` is the core's existing blow-up sanitiser (`Engine.inc`, samples
-outside `±8.0` are written as `0`), which this file already documents as
-"beyond any musical level". The knee is placed 2 dB-group below it, so the
-shaper is an exact identity for every level the engine currently plays and can
-only engage inside the region the core already treats as a fault. `100.0` is the
-value `AGENTS.md` §7 names for state clamping.
+**Basis for `5.0e3 / 1.0e4`** (`docs/DSP_RULES.md` §7 requires a basis per
+value). The signals in this engine are **not normalised audio**: waveguide
+buffers carry velocity waves in m/s, the bridge junction carries newtons, mode
+amplitudes carry their own units. `docs/DSP_RULES.md` §2's quoted ceiling
+(`0.35–0.5`) and `AGENTS.md` §7's example state bound (`100`) are calibrated for
+`|x| <= 1` audio; applied here they would truncate musical content and change the
+instrument, which `agent-workflow.md` §4 forbids. The scale reference is instead
+the core's own, already in the tree — `Engine.inc`:
+`constexpr float kWatchdogEnergy = 1e4f; // (m/s)^2, anything above is a numerical
+blow-up`. The core therefore declares a mean-square string velocity of `1e4`
+(100 m/s RMS) to be past the valid range. `1.0e4` in amplitude is 100× that
+velocity (40 dB above the core's own blow-up statement), so no performance can
+reach the shoulder, while every loop is still bounded ~34 decades inside float
+range `3.4e38`. A normalised ceiling was **tried first and rejected**: the
+hammer writes `weight·F·inv2Z` straight into the delay taps (`processWaveguide`),
+and a musical strike puts values of order 10²–10³ m/s into the line, so a `8.0`
+ceiling would have clipped the attack — a sound regression, not a safety gain.
 
 ### 6.3 Loop-energy argument (`docs/audio-safety.md` §1.3)
 
 - Every delay-line loop (`buf`, `bufH`, `fdn_`) now has bounded storage:
-  `|written| < 8.0` at every sample, so the circulating energy cannot exceed
-  `N · 64` for a line of length `N` regardless of coefficients.
+  `|written| <= 1.0e4` at every sample, so the circulating energy of a line of
+  length `N` cannot exceed `N · 1.0e8` regardless of coefficients — i.e. no
+  coefficient error can produce a non-finite state or an unbounded loop.
 - Loop gains stay below unity independently: the waveguide loss filter satisfies
   `|H(e^{jω})| ≤ 0.999995` for all ω by the passivity invariant in
   `applyRealtimeCoreParams`, the junction factor is `1/(1 + yR·sumZ) ≤ 1` with

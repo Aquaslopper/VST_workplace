@@ -18,10 +18,11 @@
 // Mandatory AGENTS.md §7 safety: /fp:fast-safe checks, 8 Hz output DC blocker, [-2.0, 2.0] clamp,
 // NO hidden output limiter/compressor/AGC.
 //
-// Post-core stages use native juce::dsp primitives (StateVariableTPTFilter output DC
-// blockers, DelayLine wear drift, SmoothedValue<double> ramps), prepared in prepare()
-// and reset in reset(). The vendored core keeps its fitted waveguide/modal coefficients:
-// those are calibrated instrument design data, not hand-written generic filters.
+// Post-core stages use native juce::dsp primitives (DelayLine wear drift,
+// SmoothedValue<double> ramps), prepared in prepare() and reset in reset(); the output
+// DC blocker stays the ff1a0d1 hand-written 1st-order one-pole (see DcBlocker). The
+// vendored core keeps its fitted waveguide/modal coefficients: those are calibrated
+// instrument design data, not hand-written generic filters.
 
 #include <algorithm>
 #include <array>
@@ -316,38 +317,41 @@ private:
     std::atomic<bool> clearPending { false };
 };
 
-// Output DC blocker: TPT state-variable high-pass with the §7 state sanitisation
-// wrapped around it (bounded input, blowup output resets the filter state).
+// Normalized 1st-order high-pass DC blocker: H(1) = 0, |H(w)| <= 1.0
+// This is the ff1a0d1 filter verbatim. The reviewed branch replaced it with a
+// 2nd-order TPT state-variable section (Q = 0.7071) under a "drop-in,
+// sound-preserving" heading; different order means different phase and a
+// different low-end step response, i.e. an unrequested sound change
+// (docs/agent-workflow.md §4, docs/pr-199-audit-dispersion-piano.md A7), so it
+// is restored. The ±8 in / ±4-state-reset guards (AGENTS.md §7) are already in
+// the baseline form and are kept.
 struct DcBlocker
 {
-    juce::dsp::StateVariableTPTFilter<double> filter;
+    double r = 0.9989;
+    double norm = 0.99945;
+    double xPrev = 0.0;
+    double yPrev = 0.0;
 
-    void prepare(double sampleRate, double cutoffHz, int maxBlockSize = 512)
+    void prepare(double sampleRate, double cutoffHz) noexcept
     {
-        const double fc = std::clamp(cutoffHz, 2.0, std::min(40.0, sampleRate * 0.45));
-        filter.prepare({ sampleRate,
-                         static_cast<juce::uint32>(std::max(1, maxBlockSize)),
-                         1 });
-        filter.setType(juce::dsp::StateVariableTPTFilterType::highpass);
-        filter.setCutoffFrequency(fc);
-        filter.setResonance(0.7071067811865476); // Butterworth Q point (JUCE-documented)
-        filter.reset();
+        const double fc = std::clamp(cutoffHz, 2.0, std::min(40.0, sampleRate * 0.1));
+        r = std::exp(-kTwoPi * fc / sampleRate);
+        norm = 0.5 * (1.0 + r);
     }
 
     void reset() noexcept
     {
-        filter.reset();
+        xPrev = 0.0;
+        yPrev = 0.0;
     }
 
     double process(double x) noexcept
     {
         const double safeX = (x >= -8.0 && x <= 8.0) ? x : 0.0;
-        double y = filter.processSample(0, safeX);
-        if (!(y >= -4.0 && y <= 4.0))
-        {
-            filter.reset();
-            y = 0.0;
-        }
+        double y = norm * (safeX - xPrev) + r * yPrev;
+        y = (y >= -4.0 && y <= 4.0) ? y : 0.0;
+        xPrev = safeX;
+        yPrev = y;
         return y;
     }
 };
@@ -526,8 +530,8 @@ public:
         driftDelayL.prepare(driftSpec);
         driftDelayR.prepare(driftSpec);
 
-        outDcL.prepare(sampleRate, 8.0, maxSamplesPerBlock);
-        outDcR.prepare(sampleRate, 8.0, maxSamplesPerBlock);
+        outDcL.prepare(sampleRate, 8.0);
+        outDcR.prepare(sampleRate, 8.0);
 
         constexpr double kRampSec = 0.020;
         smoothDrive.reset(sampleRate, kRampSec);

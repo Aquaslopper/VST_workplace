@@ -310,6 +310,26 @@ make solo inside a “repair the knobs” PR.
 
 ---
 
+## 6b. Disposition (fix-forward record)
+
+Every finding below was re-checked against the working tree at HEAD, not against
+the PR diff. "Closed" means the code now does the right thing and this file says
+where; it does **not** mean a harness run proved it — no test or build was
+executed for this record (user instruction).
+
+| # | Status | How it closed / why it is still open |
+|---|---|---|
+| A1 | closed | `r^0.20`/`r^0.18` coupled rescale and the `0.999999` radius removed; `applyRealtimeCoreParams` §1b is gone. |
+| A2 | closed | in-loop soft-clipper restored to `ff1a0d1` (knee `0.85`, ceiling `0.98`), makeup back to `1 + 0.45·drive`. |
+| A3 | closed | MIDI is dispatched **sample-accurately**: `PluginProcessor.cpp::processAudio` runs `while (midiIt != midiEnd && (*midiIt).samplePosition <= i) handleMidiMessage(...)` inside the per-sample loop, so buffered events can only share a frame if they share a sample position — the "everything at frame 0" burst no longer exists. |
+| A4 | closed | `dsp_tests.cpp` thresholds restored (`1.5`, window `0.92/1.08/0.002`); they are not to be moved again (`DSP_RULES.md` §6). |
+| A5 | closed | adapter scrape lift (`scr·(1+3·scr²)`) and the `0..4` noise range removed; core noise is `0..1` again. |
+| A6 | closed | `getTailLengthSeconds()` back to `12.0`, matching the shipped `ff1a0d1` value and the test assertion. |
+| A7 | closed | the 2nd-order TPT output blocker is replaced by the `ff1a0d1` 1st-order one-pole; the `DcBlocker` struct is byte-identical to the baseline (machine-checked with `git show ff1a0d1:…`). One order of filter, one sound. |
+| A8 | **open — escalated** | The header is still JUCE-coupled (`#include <juce_dsp/juce_dsp.h>`, `juce::dsp::DelayLine`, `juce::SmoothedValue`) and the DSP suite still builds through `tools/headless-test/build.sh`. Undoing that means reverting the primitive migrations that were credited as correct and that `DESIGN.md` §5 documents as retained — an architecture decision `AGENTS.md` §5 says is not the implementer's to make. The `std::mutex` is **not** an RT violation: it is taken only in `prepare()` and `rebuildStiffness()`, never in `processSample`/`process`. Needs the user's call before any rewrite. |
+| A10 | closed | every feedback path now carries a device: `aether/Safety.h` (`softClipLoop` / `sanitizeState`) is applied to the waveguide write-backs (`buf`, `bufH`), the modal mode states and junction history (`q1/q2`, `vJ1/vJ2`, `vH1/vH2`), the duplex mode state (`dq1/dq2`), the soundboard bank (`boardS1_/boardS2_` plus the velocity `v`), the room FDN (write path, `fdnAbs_`, plus a 12 Hz in-loop DC blocker) and the output EQ state. Basis and the rejected-normalisation history are in `DESIGN.md` §6. |
+| A11 (**new**) | **open — needs a decision** | `DispersionPianoDSP.h` renders `kChunkSize` frames on the `flushChunkNow` path and then resets `chunkPos = 0`, so the frames between the old `chunkPos` and `kChunkSize` were rendered and never played: up to 31 samples (~0.65 ms at 48 kHz) are skipped at every note-on, and the engine clock advances faster than wall time. It buys the documented "note latency <= 1 sample". It is a timing/audio-drop defect rather than a safety one, and fixing it moves note latency — the trade-off is the user's. |
+
 ## 7. Sources used (all verified in this session)
 
 | Source | What it proves |

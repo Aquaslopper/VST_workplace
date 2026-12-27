@@ -1441,6 +1441,107 @@ void testHearingSafetyResonancePassivity()
             fail("Hammer-release transition produced an audible step click");
     }
 }
+
+// Every feedback path in the engine now writes through aether::softClipLoop()
+// and every recursive state through aether::sanitizeState() (AGENTS.md SS7,
+// docs/DSP_RULES.md SS1-4). These assertions are definitional: no rendered
+// threshold is guessed, so they cannot be "fitted" to a result.
+void testLoopSafetyDevices()
+{
+    std::printf("\n[14] Loop-safety devices (AGENTS.md SS7)\n");
+
+    // 1. Exact identity at and below the knee: musical levels are untouched.
+    {
+        const float  k = aether::kLoopKnee;
+        const float xs[] = {0.0f, 1.0e-6f, -1.0e-6f, 0.25f, -0.25f, 1.0f, -1.0f,
+                            2.0f, -2.0f, 30.0f, -30.0f, 1000.0f, -1000.0f,
+                            0.999f * k, -0.999f * k, k, -k};
+        bool ok = true;
+        for (float x : xs)
+            if (aether::softClipLoop(x) != x)
+                ok = false;
+        if (ok)
+            pass("Loop shaper is an exact identity at and below the knee");
+        else
+            fail("Loop shaper altered a signal at or below the knee (would change the instrument)");
+    }
+
+    // 2. Odd symmetry: an odd shaper cannot inject DC into a loop.
+    {
+        const float k = aether::kLoopKnee;
+        const float xs[] = {1.001f * k, 1.5f * k, 2.0f * k, 1.0e5f, 1.0e6f, 1.0e30f};
+        bool ok = true;
+        for (float x : xs)
+            if (aether::softClipLoop(x) != -aether::softClipLoop(-x))
+                ok = false;
+        if (ok)
+            pass("Loop shaper is odd-symmetric (f(-x) == -f(x), no DC injection)");
+        else
+            fail("Loop shaper is not odd-symmetric (would inject DC into a loop)");
+    }
+
+    // 3. Strictly bounded, and still finite for absurd input.
+    {
+        const float  k = aether::kLoopKnee;
+        const float xs[] = {k + 1.0f, 1.5f * k, 2.0f * k, 1.0e5f, 1.0e9f, 1.0e30f,
+                            std::numeric_limits<float>::max()};
+        bool ok = true;
+        for (float x : xs)
+        {
+            const float y = aether::softClipLoop(x);
+            // bounded, monotone above the knee, and never negative for positive input
+            if (!(std::fabs(y) <= aether::kLoopCeiling) || !(y >= aether::kLoopKnee) || !(y <= x))
+                ok = false;
+        }
+        if (ok)
+            pass("Loop shaper output is bounded by the ceiling and above the knee");
+        else
+            fail("Loop shaper output escaped its ceiling");
+    }
+
+    // 4. Continuity at the knee (no step click when the shaper engages).
+    {
+        const float x = aether::kLoopKnee + 1.0e-2f;
+        const float y = aether::softClipLoop(x);
+        if (y >= aether::kLoopKnee && y <= x + 1.0e-2f)
+            pass("Loop shaper is continuous at the knee");
+        else
+            fail("Loop shaper steps at the knee (would click)");
+    }
+
+    // 5. Non-finite input is caught bitwise (/fp:fast-safe) and maps to 0.
+    {
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        bool ok = aether::softClipLoop(nan) == 0.0f
+                  && aether::softClipLoop(inf) == 0.0f
+                  && aether::softClipLoop(-inf) == 0.0f
+                  && aether::sanitizeState(nan) == 0.0f
+                  && aether::sanitizeState(inf) == 0.0f
+                  && aether::sanitizeState(-inf) == 0.0f;
+        if (ok)
+            pass("NaN/Inf loop signals and states reset to 0.0 (bitwise test)");
+        else
+            fail("NaN/Inf leaked through a loop-safety device");
+    }
+
+    // 6. State guard: inside the band it is an identity, outside it resets.
+    {
+        const float c = aether::kStateCeiling;
+        bool ok = aether::sanitizeState(0.0f) == 0.0f
+                  && aether::sanitizeState(0.995f * c) == 0.995f * c
+                  && aether::sanitizeState(-0.995f * c) == -0.995f * c
+                  && aether::sanitizeState(c) == c
+                  && aether::sanitizeState(-c) == -c
+                  && aether::sanitizeState(1.005f * c) == 0.0f
+                  && aether::sanitizeState(-1.005f * c) == 0.0f
+                  && aether::sanitizeState(1.0e30f) == 0.0f;
+        if (ok)
+            pass("State guard is an identity inside its ceiling and resets outside (AGENTS.md SS7 form)");
+        else
+            fail("State guard did not behave as the AGENTS.md SS7 idiom");
+    }
+}
 } // namespace
 
 void* operator new(std::size_t sz)
@@ -1478,6 +1579,7 @@ int main()
     testAllParamExtremesAndLongRun();
     testHardening384kSpscAndDampingParity();
     testHearingSafetyResonancePassivity();
+    testLoopSafetyDevices();
 
     std::printf("\nResult: %d failure(s)\n", gFailures);
     return gFailures == 0 ? 0 : 1;

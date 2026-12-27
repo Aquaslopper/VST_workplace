@@ -19,6 +19,7 @@
 #include "Noise.h"
 #include "Output.h"
 #include "Params.h"
+#include "Safety.h"
 #include "Workers.h"
 
 namespace aether {
