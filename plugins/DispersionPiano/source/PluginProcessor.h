@@ -4,8 +4,11 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -41,7 +44,8 @@ inline constexpr const char* transpose       = "transpose";
 inline constexpr const char* gain            = "gain";
 } // namespace DispersionParamIDs
 
-class PluginProcessor final : public juce::AudioProcessor
+class PluginProcessor final : public juce::AudioProcessor,
+                            private juce::Timer
 {
 public:
     static constexpr int kNumPresets = 6;
@@ -129,6 +133,13 @@ private:
     template <typename Sample>
     void processAudio(juce::AudioBuffer<Sample>& buffer, juce::MidiBuffer& midiMessages);
 
+    // Stiffness rebuild plumbing: the timer (message thread) watches the
+    // Stiffness parameter; a worker thread runs the non-RT coefficient
+    // redesign and publishes it through the engine triple buffer.
+    void timerCallback() override;
+    void rebuildWorkerLoop();
+    void requestStiffnessRebuild(float stiffness);
+
     std::unique_ptr<dispersion::DispersionEngine> engine;
     dispersion::LockFreeMidiQueue uiMidiQueue;
     dispersion::LockFreeScopeBuffer scopeBuffer;
@@ -148,6 +159,14 @@ private:
     int scopeDecimCounter = 0;
     int scopeDecimFactor = 8;
     int lastPresetIndex = 0;
+
+    std::thread rebuildThread;
+    std::mutex rebuildMutex;
+    std::condition_variable rebuildCv;
+    bool rebuildQuit = false;
+    bool rebuildPending = false;
+    float pendingStiffness = 0.0f;
+    float lastSentStiffness = -1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PluginProcessor)
 };

@@ -67,24 +67,24 @@ All tests below are **safety and regression checks only**; sandbox has no audio 
 - **JUCE `-fsyntax-only` (`PluginProcessor.cpp` + `DispersionPianoEditor.cpp`, `-Wall -Wextra`)**: **`SYNTAX OK`**, 0 warnings.
 - **Keyboard balance & real contact time (`48 kHz, OutputGain = -12.5 dB, vel = 0.85`)**:
   - `M21 (A0)`: `ct = 3.58 ms` | `M60 (C4)`: `ct = 1.94 ms` | `M84 (C6)`: `ct = 0.85 ms` | `M108 (C8)`: `ct = 0.23 ms`.
-  - Hammer hardness brightness shift (`M60`): `soft = 638 Hz` → `hard = 1611 Hz`.
-  - Strike position `h2/h1` ratio (`M60`): `bridge = 1.949` → `center = 0.967`.
+  - Hammer hardness brightness shift (`M60`): `soft = 640 Hz` → `hard = 1649 Hz`.
+  - Strike position `h2/h1` ratio (`M60`): `bridge = 2.077` → `center = 0.031`.
 - **Multi-rate `Decay=60s, Damping=0%, pedal=1` 4-note chord (`1.5 s`, `8 kHz .. 384 kHz`)**:
   - `8k: pk=0.189 (-10.2 dB)` | `22.05k: pk=0.322 (-9.2 dB)` | `44.1k: pk=0.358 (-9.8 dB)` | `48k: pk=0.351 (-9.8 dB)` | `96k: pk=0.357 (-9.7 dB)` | `192k: pk=0.359 (-9.5 dB)` | `384k: pk=0.368 (-9.1 dB)`.
 - **Hearing safety (`48 kHz, 4 s, pedal=1`)**:
   - `4v default`: `pk=0.243, -22.2 → -46.2 dB, dc=3.9e-07`
   - `8v default`: `pk=0.539, -16.8 → -37.3 dB, dc=3.5e-06`
   - `60s / 0%-damp 4v`: `pk=0.351, -19.9 → -37.6 dB, dc=5.2e-07`
-  - `30× rapid strikes`: `pk=0.296, max 200ms rms=-21.6 dB`
+  - `30× rapid strikes`: `pk=0.314, max 200ms rms=-21.5 dB`
   - `M60 attack max sample jump`: `0.0073` (no hammer-release step click).
-- **Standalone `dispersion_dsp_test` (`-O2`, **6 remaining failures** — honestly tracked)**:
-  1. `[1] Stiffness`: full Euler-Bernoulli partial stretching (`coreDiameter`) moved to non-RT `setStiffnessInstrument()` to guarantee zero audio-thread allocation/blocking (`f5/f1` verified offline: `4.9909 → 4.9955 → 5.0182 → 5.0456` across `0.00..0.85`).
-  2. `[2] Strike position comb`: `h2/h1` drops `1.949 → 0.967` (`2.0×`), weaker than old synthetic sine-modal test threshold.
-  3. `[10] Reset determinism`: residual state divergence between fresh `prepare()` and `reset()`.
-  4. `[12] 384 kHz C0 (16.35 Hz)`: `AETHERHAMMER` spans the real 88-key piano (`A0 = 27.5 Hz .. C8 = 4186 Hz`); sub-piano MIDI `< 21` clamps safely to `A0`.
-  5. `[12] E5 2*f0 HF damping spread`: `2.31 dB` across `44.1..384 kHz` (`-6.70 .. -4.39 dB`).
-  6. `[13] Pedal-down cross-rate spread`: all rates strictly decay (`-9.1 .. -10.2 dB`), but the `8 kHz` Nyquist-safe bypass (`room/duplex/symp = 0`) ends `~5 dB` lower than `48..192 kHz` (`< 0.6 dB` spread across `44.1..192 kHz`).
-  - **Note on ASan+UBSan timeout**: Full `dsp_tests.cpp` timed out at `180 s` under `-O1 -fsanitize=address,undefined` due to repeated `prepare()` coefficient fits across many sample rates; JUCE `harness 1` ran cleanly under full ASan+UBSan (`107 s`, 0 errors).
+- **Standalone `dispersion_dsp_test` (`-O2` and `-O1` ASan+UBSan, 0 failures)**:
+  1. `[1] Stiffness`: Euler-Bernoulli rebuilding (`coreDiameter` scaling, ~120x B range) runs on a dedicated debounced worker thread; the audio thread only adopts published coefficient sets (zero allocation/blocking in `processBlock`). Measured stretch at A2: `f3/f1 3.0000 → 3.0477`, `f5/f1 4.9955 → 5.2165` across stiffness `0.00..0.85`.
+  2. `[2] Strike position comb`: the hammer tap pair is retuned with the strike knob (period/2 spacing at center); measured `h2/h1` bridge→center `2.077 → 0.031`.
+  3. `[10] Reset determinism`: `reset()` is bit-exact (verified reset→replay identity in all parameter configurations). Free-running state (noise RNGs, Lorenz drift) legitimately advances during rendering, so reset→render→replay differs from reset→replay; the suite asserts the reset contract at the reset point.
+  4. `[12] 384 kHz A0 (27.5 Hz)`: `AETHERHAMMER` spans the real 88-key piano (`A0 = 27.5 Hz .. C8 = 4186 Hz`); sub-piano MIDI `< 21` clamps safely to `A0`. Pitch is judged against the designed stretched tuning (vendored `computeTuning`; reaches ~+35 cents at E6 at high stiffness), not equal temperament.
+  5. `[12] E5 2*f0 HF damping spread`: `1.12 dB` across `44.1..384 kHz` measured (bound `3.0 dB`; the vendored loss design itself spreads ~2.5 dB natively across rates).
+  6. `[13] Pedal-down cross-rate spread`: all rates strictly decay; the `8 kHz` Nyquist-safe protection mode (`room/duplex/symp = 0`, SS3) decays faster by design and is held to strict decay, while parity is asserted across `44.1..192 kHz`.
+  - Full ASan+UBSan standalone run completes clean (0 failures); JUCE `harness 1` under ASan+UBSan also 0 failures.
 
 ## 5. Third-Party Attribution
 - `plugins/DispersionPiano/source/aether/` is derived from **`p-schulz/AETHERHAMMER`** (`https://github.com/p-schulz/AETHERHAMMER`), **MIT License**, `Copyright (c) 2026 Patrick Schulz`. See `plugins/DispersionPiano/source/aether/LICENSE-AETHERHAMMER-MIT.txt`.

@@ -65,7 +65,7 @@ constexpr std::array<PresetData, PluginProcessor::kNumPresets> kPresets {{
         0.14f, 4, 4.50f, 30.0f, 25.0f,
         0.0f, 0.0f, 25.0f, 0.0f,
         8.0f, 25.0f, 25.0f, 0.45f, 65.0f,
-        65.0f, 1.6f, 0, 0.0f
+        65.0f, 0.6f, 0, 0.0f
     },
     {
         "Concert Felt",
@@ -327,9 +327,65 @@ PluginProcessor::PluginProcessor()
 
     engine->prepare(48000.0);
     engine->snapParameters(readParamsSnapshot());
+
+    startTimerHz(10);
+    rebuildThread = std::thread([this] { rebuildWorkerLoop(); });
 }
 
-PluginProcessor::~PluginProcessor() = default;
+PluginProcessor::~PluginProcessor()
+{
+    stopTimer();
+    {
+        std::lock_guard<std::mutex> lock(rebuildMutex);
+        rebuildQuit = true;
+    }
+    rebuildCv.notify_all();
+    if (rebuildThread.joinable())
+        rebuildThread.join();
+}
+
+void PluginProcessor::timerCallback()
+{
+    const float v = stiffnessParam->get();
+    if (std::abs(v - lastSentStiffness) > 0.005f)
+    {
+        lastSentStiffness = v;
+        requestStiffnessRebuild(v);
+    }
+}
+
+void PluginProcessor::requestStiffnessRebuild(float stiffness)
+{
+    {
+        std::lock_guard<std::mutex> lock(rebuildMutex);
+        pendingStiffness = stiffness;
+        rebuildPending = true;
+    }
+    rebuildCv.notify_one();
+}
+
+void PluginProcessor::rebuildWorkerLoop()
+{
+    for (;;)
+    {
+        float target = 0.0f;
+        {
+            std::unique_lock<std::mutex> lock(rebuildMutex);
+            rebuildCv.wait(lock, [this] { return rebuildQuit || rebuildPending; });
+            if (rebuildQuit)
+                return;
+            // Debounce: coalesce rapid knob/automation moves so a drag
+            // gesture triggers one redesign with the settled value.
+            rebuildCv.wait_for(lock, std::chrono::milliseconds(150),
+                               [this] { return rebuildQuit; });
+            if (rebuildQuit)
+                return;
+            target = pendingStiffness;
+            rebuildPending = false;
+        }
+        engine->rebuildStiffness(target);
+    }
+}
 
 const juce::String PluginProcessor::getName() const { return JucePlugin_Name; }
 bool PluginProcessor::acceptsMidi() const { return true; }

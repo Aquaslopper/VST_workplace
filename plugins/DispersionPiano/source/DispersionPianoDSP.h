@@ -108,7 +108,7 @@ struct Params
 
     // 5. Global & Performance
     float velHardness   = Defaults::velHardnessPct * 0.01f; // 0..1
-    float unisonCents   = Defaults::unisonDetuneCt;         // 0..50 cents
+    float unisonCents   = Defaults::unisonDetuneCt;         // 0..50 cents, literal detune-pattern amplitude
     int   transpose     = Defaults::transposeSemi;          // -12..12 semitones
     float gainDb        = Defaults::gainDb;                 // -60..12 dB
 };
@@ -523,11 +523,7 @@ public:
         core->process(chunkL.data(), chunkR.data(), kChunkSize, nullptr, 0);
 
         // Snapshot baseline KeyCoeffs so real-time parameter scaling never drifts or compounds!
-        if (const auto* cs = core->activeCoeffSetMutable())
-        {
-            baseKeys = cs->keys;
-            haveBaseKeys = true;
-        }
+        snapshotBaseFromActive();
 
         // Preallocate subtle Lorenz pitch-drift micro-delay buffer (zero audio-thread alloc!)
         const int driftLen = std::max(64, static_cast<int>(sampleRate * 0.012));
@@ -588,17 +584,9 @@ public:
         pitchBendNorm = 0.0;
         lastVelocity = 0.8;
         noteCounter = 0;
+        soundingFor.fill(static_cast<std::int16_t>(-1));
         smoothSnapNeeded = true;
-        lastAppliedHardness = -1.0f;
-        lastAppliedMass = -1.0f;
-        lastAppliedPulse = -1.0f;
-        lastAppliedStrike = -1.0f;
-        lastAppliedStages = -1;
-        lastAppliedDecay = -1.0f;
-        lastAppliedDamping = -1.0f;
-        lastAppliedKeytrack = -2.0f;
-        lastAppliedStiffness = -1.0f;
-        lastAppliedUnison = -1.0f;
+        invalidateAppliedCache();
         activeVoiceCount.store(0, std::memory_order_relaxed);
     }
 
@@ -619,9 +607,16 @@ public:
         applyRealtimeCoreParams(p, 0.0);
     }
 
-    // Explicit non-RT helper to rebuild Euler-Bernoulli wire stiffness (coreDiameter) offline.
-    // Never call from the audio thread.
-    void setStiffnessInstrument(float stiffness)
+    // Non-RT Euler-Bernoulli wire-stiffness rebuild (coreDiameter scaling +
+    // full coefficient redesign through the engine triple buffer). Safe to
+    // call from any thread EXCEPT the audio thread: it publishes a new
+    // coefficient set that the audio thread adopts (and re-snapshots as its
+    // base) at the next chunk. This is the control-thread path in
+    // aether::Engine's threading contract; the processor runs it on a
+    // dedicated rebuild thread, debounced. Design time is ~0.1-10 s
+    // depending on the target stiffness (vendored dispersion fits), so it
+    // must never run inline on the audio or message thread.
+    void rebuildStiffness(float stiffness)
     {
         if (!core)
             return;
@@ -629,10 +624,13 @@ public:
         if (std::abs(targetStiff - currentStiffnessBuilt) <= 0.02f)
             return;
         aether::InstrumentDesc desc = baseInstrument;
+        // B range spans piano-like (calibrated grand, stiffness 0.14) to
+        // bell-like (design doc): stiffness 1.0 multiplies B by ~120x via
+        // core diameter (B ~ d^4).
         const double stiffRatio = (targetStiff <= 0.14f)
             ? std::max(0.08, static_cast<double>(targetStiff) / 0.14)
-            : std::pow(18.0, (static_cast<double>(targetStiff) - 0.14) / 0.86);
-        const double dScale = std::clamp(std::pow(stiffRatio, 0.25), 0.45, 2.6);
+            : std::pow(120.0, (static_cast<double>(targetStiff) - 0.14) / 0.86);
+        const double dScale = std::clamp(std::pow(stiffRatio, 0.25), 0.40, 3.6);
         for (int k = 0; k < aether::kNumKeys; ++k)
         {
             auto& ks = desc.keys[static_cast<std::size_t>(k)];
@@ -640,14 +638,24 @@ public:
         }
         core->setInstrument(desc);
         core->updateCoefficients();
-        core->process(chunkL.data(), chunkR.data(), kChunkSize, nullptr, 0);
-        if (const auto* cs = core->activeCoeffSetMutable())
-        {
-            baseKeys = cs->keys;
-            haveBaseKeys = true;
-        }
         currentStiffnessBuilt = targetStiff;
-        lastAppliedHardness = -1.0f;
+    }
+
+    float getCurrentStiffnessBuilt() const noexcept { return currentStiffnessBuilt; }
+
+    // Synchronous stiffness rebuild for offline/test use only: primes one
+    // chunk so the new coefficient set swaps in, then re-snapshots the base.
+    // Never call while the engine is rendering on another thread.
+    void setStiffnessInstrument(float stiffness)
+    {
+        if (!core)
+            return;
+        const float builtBefore = currentStiffnessBuilt;
+        rebuildStiffness(stiffness);
+        if (currentStiffnessBuilt == builtBefore)
+            return;
+        core->process(chunkL.data(), chunkR.data(), kChunkSize, nullptr, 0);
+        snapshotBaseFromActive();
     }
 
     void setBlockTargets(const Params& p) noexcept
@@ -680,6 +688,16 @@ public:
         const int note = std::clamp(midiNote + std::clamp(p.transpose, -12, 12), 21, 108);
         const int keyIdx = note - aether::kFirstMidiNote;
         lastVelocity = safeClamp(velocity, 0.0, 1.0, 0.0);
+
+        // Bind the original note to the sounding (transposed) note so the
+        // matching noteOff releases exactly this key, even if the transpose
+        // knob moved while the note is held. A retrigger of the same
+        // original note at a different transpose releases the old key first.
+        const int origNote = std::clamp(midiNote, 0, 127);
+        const int prevSounding = soundingFor[static_cast<std::size_t>(origNote)];
+        if (prevSounding >= 0 && prevSounding != note)
+            releaseSoundingNote(prevSounding);
+        soundingFor[static_cast<std::size_t>(origNote)] = static_cast<std::int16_t>(note);
 
         // Apply zero-alloc hammer/strike/dispersion/loss overrides for this strike!
         applyRealtimeCoreParams(p, 0.0);
@@ -720,48 +738,21 @@ public:
     {
         if (!core)
             return;
-        const int note = std::clamp(midiNote, 0, 127);
-        const int clampedNote = std::clamp(note, 21, 108);
-        // Cancel any unconsumed pending NoteOn for this key so same-sample noteOn->noteOff never leaves a stuck note!
-        int outIdx = 0;
-        for (int i = 0; i < pendingEventCount; ++i)
+        const int origNote = std::clamp(midiNote, 0, 127);
+        const int sounding = soundingFor[static_cast<std::size_t>(origNote)];
+        if (sounding >= 0)
         {
-            const auto& ev = pendingEvents[static_cast<std::size_t>(i)];
-            if (ev.type == aether::EventType::NoteOn && ev.data1 == static_cast<uint8_t>(clampedNote))
-                continue;
-            pendingEvents[static_cast<std::size_t>(outIdx++)] = ev;
+            soundingFor[static_cast<std::size_t>(origNote)] = -1;
+            releaseSoundingNote(sounding);
         }
-        pendingEventCount = outIdx;
-        // Release matching note (account for transpose by releasing any transposed candidate in range)
-        const int lo = std::clamp(note - 12, 21, 108);
-        const int hi = std::clamp(note + 12, 21, 108);
-        for (int n = lo; n <= hi; ++n)
+        else
         {
-            if (heldNotes[static_cast<std::size_t>(n)] && (n == clampedNote || heldNoteCount == 1))
-            {
-                heldNotes[static_cast<std::size_t>(n)] = false;
-                heldNoteCount = std::max(0, heldNoteCount - 1);
-                if (sustainPedalDown && !sustainedNotes[static_cast<std::size_t>(n)])
-                {
-                    sustainedNotes[static_cast<std::size_t>(n)] = true;
-                    ++sustainedNoteCount;
-                }
-                aether::Event ev;
-                ev.frame = 0;
-                ev.type = aether::EventType::NoteOff;
-                ev.data1 = static_cast<uint8_t>(n);
-                ev.data2 = 64;
-                enqueueEvent(ev);
-            }
+            // No mapped noteOn (spurious off, or the note was bound before a
+            // reset): release the clamped key itself so a pending or ringing
+            // note on it can never stick.
+            releaseSoundingNote(std::clamp(origNote, 21, 108));
         }
         activeVoiceCount.store(std::min(kNumVoices, heldNoteCount + sustainedNoteCount), std::memory_order_relaxed);
-        // Also emit direct NoteOff for clamped note so retrigger/transpose changes never leave stuck keys
-        aether::Event ev;
-        ev.frame = 0;
-        ev.type = aether::EventType::NoteOff;
-        ev.data1 = static_cast<uint8_t>(clampedNote);
-        ev.data2 = 64;
-        enqueueEvent(ev);
         flushChunkNow = true;
     }
 
@@ -801,6 +792,7 @@ public:
         heldNoteCount = 0;
         sustainedNotes.fill(false);
         sustainedNoteCount = 0;
+        soundingFor.fill(static_cast<std::int16_t>(-1));
         activeVoiceCount.store(0, std::memory_order_relaxed);
         aether::Event p;
         p.frame = 0;
@@ -823,6 +815,18 @@ public:
     void allSoundOff() noexcept
     {
         reset();
+    }
+
+    // Designed (stretched-tuning) fundamental of a key from the snapshotted
+    // base coefficients. Pitch accuracy is judged against the design
+    // tuning, not equal temperament: the rails stretch reaches ~+35 cents
+    // at E6 under high stiffness (vendored computeTuning).
+    double getDesignedKeyFreq(int midiNote) const noexcept
+    {
+        if (!haveBaseKeys)
+            return 0.0;
+        const int keyIdx = std::clamp(midiNote, aether::kFirstMidiNote, aether::kFirstMidiNote + aether::kNumKeys - 1) - aether::kFirstMidiNote;
+        return static_cast<double>(baseKeys[static_cast<std::size_t>(keyIdx)].f0[0]);
     }
 
     int getActiveVoiceCount() const noexcept
@@ -939,12 +943,349 @@ private:
             pendingEvents[static_cast<std::size_t>(pendingEventCount++)] = ev;
     }
 
+    // Releases exactly one sounding key: cancels its unconsumed pending
+    // NoteOn (same-sample on->off), updates held/sustained bookkeeping, and
+    // queues the engine NoteOff.
+    void releaseSoundingNote(int sounding) noexcept
+    {
+        int outIdx = 0;
+        for (int i = 0; i < pendingEventCount; ++i)
+        {
+            const auto& ev = pendingEvents[static_cast<std::size_t>(i)];
+            if (ev.type == aether::EventType::NoteOn && ev.data1 == static_cast<uint8_t>(sounding))
+                continue;
+            pendingEvents[static_cast<std::size_t>(outIdx++)] = ev;
+        }
+        pendingEventCount = outIdx;
+
+        if (heldNotes[static_cast<std::size_t>(sounding)])
+        {
+            heldNotes[static_cast<std::size_t>(sounding)] = false;
+            heldNoteCount = std::max(0, heldNoteCount - 1);
+            if (sustainPedalDown && !sustainedNotes[static_cast<std::size_t>(sounding)])
+            {
+                sustainedNotes[static_cast<std::size_t>(sounding)] = true;
+                ++sustainedNoteCount;
+            }
+        }
+        aether::Event ev;
+        ev.frame = 0;
+        ev.type = aether::EventType::NoteOff;
+        ev.data1 = static_cast<uint8_t>(sounding);
+        ev.data2 = 64;
+        enqueueEvent(ev);
+    }
+
+    // Adopt the currently active coefficient set as the adapter base (after
+    // prepare, a synchronous test rebuild, or the automatic swap following
+    // a background stiffness rebuild) and force a full re-apply.
+    void snapshotBaseFromActive() noexcept
+    {
+        auto* cs = core ? core->activeCoeffSetMutable() : nullptr;
+        if (!cs)
+            return;
+        // Only a fresh engine design generation may become the new base.
+        // The adapter retunes the active set in place (stages/strike/unison/
+        // bend); snapshotting that state would compound retunes into the
+        // baseline. Same generation == same design == base already correct.
+        if (haveBaseKeys && cs->generation == baseGeneration)
+            return;
+        baseKeys = cs->keys;
+        haveBaseKeys = true;
+        baseGeneration = cs->generation;
+        invalidateAppliedCache();
+    }
+
+    void invalidateAppliedCache() noexcept
+    {
+        lastAppliedHardness = -1.0f;
+        lastAppliedMass = -1.0f;
+        lastAppliedPulse = -1.0f;
+        lastAppliedStrike = -1.0f;
+        lastAppliedStages = -1;
+        lastAppliedDecay = -1.0f;
+        lastAppliedDamping = -1.0f;
+        lastAppliedKeytrack = -2.0f;
+        lastAppliedStiffness = -1.0f;
+        lastAppliedUnison = -1.0f;
+        lastRetuneStages = -1;
+        lastRetuneStrikePos = -1.0f;
+        lastRetuneUnisonCents = -1.0f;
+        lastRetuneBendRatio = -1.0;
+    }
+
+    // Same bisection as aether Design.inc solveThiranA (not exported):
+    // finds A = (1-d)/(1+d) whose allpass phase delay at w is targetDelay.
+    static double solveThiranAClone(double targetDelay, double w) noexcept
+    {
+        double lo = 0.3, hi = 1.7;
+        for (int it = 0; it < 60; ++it)
+        {
+            const double d = 0.5 * (lo + hi);
+            const double A = (1 - d) / (1 + d);
+            if (aether::phaseDelayAllpass1(A, w) < targetDelay)
+                lo = d;
+            else
+                hi = d;
+        }
+        const double d = 0.5 * (lo + hi);
+        return (1 - d) / (1 + d);
+    }
+
+    // Pitch-bend range: normalised +-1 = +-2 semitones [DESIGN].
+    double bendRatioNow() const noexcept
+    {
+        const double semis = std::clamp(pitchBendNorm, -1.0, 1.0) * 2.0;
+        return std::pow(2.0, semis / 12.0);
+    }
+
+    // Real-time retune of the waveguide range (A0-B5) for Stages / Strike /
+    // Unison / pitch-bend: rebuilds dispersion sections (subset or split of
+    // the fitted cascade), loop integer delays and Thiran coefficients with
+    // exact phase-delay compensation at each string's fundamental, and the
+    // hammer tap pair. Allpass sections stay magnitude-1 for any (r, theta)
+    // with r < 1, so retuning cannot add loop energy; loop loss/gain
+    // coefficients are untouched here. Modal keys (C6-C8) keep their
+    // designed coefficients (no bend/stages/strike/unison retune).
+    void retuneWaveguide(const Params& p) noexcept
+    {
+        auto* cs = core ? core->activeCoeffSetMutable() : nullptr;
+        if (!cs)
+            return;
+
+        const int stagesTarget = std::clamp(p.stages, 1, kMaxDispersionStages);
+        const float strike = static_cast<float>(safeClamp(static_cast<double>(p.strikePos), 0.0, 1.0, Defaults::strikePos));
+        const float unisonScale = static_cast<float>(safeClamp(static_cast<double>(p.unisonCents), 0.0, 50.0, Defaults::unisonDetuneCt)) / 0.6f;
+        const double bendRatio = bendRatioNow();
+
+        // Horizontal-plane pitch ratio per key (fh = fi * rho), recovered by
+        // inverting the design identity on the base coefficients:
+        //   sr/fh = Nh + pd1(thiranAH, wh) + Pd_base(wh)
+        // with Pd_base over the full fitted cascade (string 0; the ratio is
+        // a per-key constant shared by the chorus). Cached per generation.
+        // The sr/f term dominates g(rho), so g is strictly decreasing and
+        // scan+bisect is robust.
+        if (cs->generation != hRhoGeneration)
+        {
+            for (int k = 0; k < aether::kNumKeys; ++k)
+            {
+                const auto& b = baseKeys[static_cast<std::size_t>(k)];
+                double rho = 1.0;
+                if (b.model == aether::StringModel::Waveguide && b.f0[0] > 1.0)
+                {
+                    const int fitM = std::clamp(b.dispM, 0, aether::kMaxDispSections);
+                    double rB[aether::kMaxDispSections] {};
+                    double thB[aether::kMaxDispSections] {};
+                    for (int j = 0; j < fitM; ++j)
+                    {
+                        rB[j] = std::sqrt(std::max(0.0, static_cast<double>(b.dispA2[j])));
+                        if (rB[j] > 1.0e-6)
+                            thB[j] = std::acos(std::clamp(static_cast<double>(-b.dispA1[j]) / (2.0 * rB[j]), -1.0, 1.0));
+                    }
+                    const auto g = [&](double f) {
+                        const double w = kTwoPi * f / sampleRate;
+                        double pd = aether::phaseDelayOnePole(static_cast<double>(b.wg[0].lossA1), w)
+                            + aether::phaseDelayAllpass1(static_cast<double>(b.wgH[0].thiranA), w);
+                        for (int j = 0; j < fitM; ++j)
+                            pd += aether::phaseDelayAllpass2(rB[j], thB[j], w);
+                        return sampleRate / f - (static_cast<double>(b.wgH[0].N) + pd);
+                    };
+                    const double f0v = static_cast<double>(b.f0[0]);
+                    double prevRho = 0.9, prevG = g(f0v * prevRho);
+                    for (double cand = 0.905; cand <= 1.111; cand += 0.005)
+                    {
+                        const double gv = g(f0v * cand);
+                        if ((prevG > 0.0 && gv <= 0.0) || (prevG <= 0.0 && gv > 0.0))
+                        {
+                            double lo = prevRho, hi = cand;
+                            for (int it = 0; it < 50; ++it)
+                            {
+                                const double mid = 0.5 * (lo + hi);
+                                if (g(f0v * mid) > 0.0) lo = mid; else hi = mid;
+                            }
+                            rho = 0.5 * (lo + hi);
+                            break;
+                        }
+                        prevRho = cand; prevG = gv;
+                    }
+                }
+                hRhoCache[static_cast<std::size_t>(k)] = rho;
+            }
+            hRhoGeneration = cs->generation;
+        }
+
+        for (int k = 0; k < aether::kNumKeys; ++k)
+        {
+            const auto& b = baseKeys[static_cast<std::size_t>(k)];
+            if (b.model != aether::StringModel::Waveguide)
+                continue;
+            auto& dst = cs->keys[static_cast<std::size_t>(k)];
+            const int ns = std::clamp(dst.numStrings, 1, aether::kMaxStringsPerKey);
+            const int cap = aether::waveguideCapacity(sampleRate, k);
+            if (cap <= 8)
+                continue;
+
+            // Chorus centre pitch = geometric mean of the designed string
+            // frequencies (the design recentres detune to zero mean).
+            double logSum = 0.0;
+            for (int i = 0; i < ns; ++i)
+                logSum += std::log2(std::max(1.0, static_cast<double>(b.f0[i])));
+            const double fKey = std::pow(2.0, logSum / static_cast<double>(ns));
+            const double wKey = kTwoPi * fKey / sampleRate;
+
+            // Dispersion sections: subset of the fitted cascade when fewer
+            // stages are requested; when more are requested, split the
+            // strongest fitted sections into pairs (theta/2) whose radius
+            // is solved so the pair preserves the original section's phase
+            // delay at the key fundamental. (Splitting at equal radius
+            // would roughly double the filter delay of near-DC sections -
+            // the fitted cascade carries hundreds of samples of delay in
+            // the bass - leaving no feasible integer loop delay.)
+            const int fitM = std::clamp(b.dispM, 0, aether::kMaxDispSections);
+            double rBase[aether::kMaxDispSections] {};
+            double thBase[aether::kMaxDispSections] {};
+            double dBase[aether::kMaxDispSections] {};
+            for (int j = 0; j < fitM; ++j)
+            {
+                rBase[j] = std::sqrt(std::max(0.0, static_cast<double>(b.dispA2[j])));
+                if (rBase[j] > 1.0e-6)
+                    thBase[j] = std::acos(std::clamp(static_cast<double>(-b.dispA1[j]) / (2.0 * rBase[j]), -1.0, 1.0));
+                dBase[j] = aether::phaseDelayAllpass2(rBase[j], thBase[j], wKey);
+            }
+
+            double rSec[aether::kMaxDispSections] {};
+            double thSec[aether::kMaxDispSections] {};
+            int secCount = 0;
+            if (fitM > 0)
+            {
+                const int want = std::min(stagesTarget, fitM * 2);
+                int nSplit = std::max(0, want - fitM);
+                // Rank fitted sections by phase-delay contribution at the
+                // fundamental; split the strongest ones first.
+                int order[aether::kMaxDispSections] {};
+                for (int j = 0; j < fitM; ++j)
+                    order[j] = j;
+                for (int a = 0; a < fitM; ++a)
+                    for (int c = a + 1; c < fitM; ++c)
+                        if (dBase[order[c]] > dBase[order[a]])
+                            std::swap(order[a], order[c]);
+                bool doSplit[aether::kMaxDispSections] {};
+                for (int j = 0; j < nSplit; ++j)
+                    doSplit[order[j]] = true;
+
+                for (int j = 0; j < fitM && secCount < aether::kMaxDispSections; ++j)
+                {
+                    if (doSplit[j])
+                    {
+                        // Solve radius rs: 2*pd2(rs, th/2, wKey) == pd2(r, th, wKey).
+                        const double target = dBase[j];
+                        const double thHalf = thBase[j] * 0.5;
+                        double rs = 0.0;
+                        if (2.0 * aether::phaseDelayAllpass2(0.0, thHalf, wKey) < target)
+                        {
+                            double lo = 0.0, hi = 0.999;
+                            for (int it = 0; it < 50; ++it)
+                            {
+                                const double mid = 0.5 * (lo + hi);
+                                if (2.0 * aether::phaseDelayAllpass2(mid, thHalf, wKey) < target)
+                                    lo = mid;
+                                else
+                                    hi = mid;
+                            }
+                            rs = 0.5 * (lo + hi);
+                        }
+                        if (secCount < aether::kMaxDispSections)
+                        {
+                            rSec[secCount] = rs; thSec[secCount] = thHalf; ++secCount;
+                        }
+                        if (secCount < aether::kMaxDispSections)
+                        {
+                            rSec[secCount] = rs; thSec[secCount] = thHalf; ++secCount;
+                        }
+                    }
+                    else if (j < want)
+                    {
+                        rSec[secCount] = rBase[j]; thSec[secCount] = thBase[j]; ++secCount;
+                    }
+                }
+            }
+            dst.dispM = secCount;
+            for (int j = 0; j < aether::kMaxDispSections; ++j)
+            {
+                if (j < secCount)
+                {
+                    dst.dispA1[j] = static_cast<float>(-2.0 * rSec[j] * std::cos(thSec[j]));
+                    dst.dispA2[j] = static_cast<float>(rSec[j] * rSec[j]);
+                }
+                else
+                {
+                    dst.dispA1[j] = 0.0f;
+                    dst.dispA2[j] = 0.0f;
+                }
+            }
+
+            const auto filterPd = [&](double lossA1, double w) {
+                double pd = aether::phaseDelayOnePole(lossA1, w);
+                for (int j = 0; j < secCount; ++j)
+                    pd += aether::phaseDelayAllpass2(rSec[j], thSec[j], w);
+                return pd;
+            };
+
+            int nMin = cap;
+            const double hRhoKey = hRhoCache[static_cast<std::size_t>(k)];
+            for (int i = 0; i < ns; ++i)
+            {
+                const double fiBase = std::max(1.0e-6, static_cast<double>(b.f0[i]));
+                const double detCents = 1200.0 * std::log2(fiBase / fKey);
+                const double fi = fKey * std::pow(2.0, detCents * static_cast<double>(unisonScale) / 1200.0) * bendRatio;
+                const double lossA1 = static_cast<double>(dst.wg[i].lossA1);
+
+                const double w = kTwoPi * fi / sampleRate;
+                const double R = sampleRate / fi - filterPd(lossA1, w);
+                int N = std::clamp(static_cast<int>(std::floor(R - 0.5)), 4, cap - 1);
+                dst.wg[i].N = N;
+                dst.wg[i].thiranA = static_cast<float>(solveThiranAClone(R - static_cast<double>(N), w));
+                nMin = std::min(nMin, N);
+
+                // Horizontal plane: designed at fh = fiBase * hRhoKey
+                // (hRhoKey recovered exactly above); scale by the same
+                // unison/bend ratio as the vertical plane.
+                const double fh = fi * hRhoKey;
+                const double wh = kTwoPi * fh / sampleRate;
+                const double Rh = sampleRate / fh - filterPd(lossA1, wh);
+                int Nh = std::clamp(static_cast<int>(std::floor(Rh - 0.5)), 4, cap - 1);
+                dst.wgH[i].N = Nh;
+                dst.wgH[i].thiranA = static_cast<float>(solveThiranAClone(Rh - static_cast<double>(Nh), wh));
+                nMin = std::min(nMin, Nh);
+            }
+
+            // Hammer tap pair (D2 spacing centred on the loop): strikePos
+            // 0.22 reproduces the calibrated spacing exactly, 1.0 gives
+            // D2 = period/2 (even-harmonic comb null), 0 = minimum spacing.
+            const double d2Base = static_cast<double>(std::max(2, b.tapFar - b.tapNear));
+            const double period = sampleRate / std::max(1.0, fKey * bendRatio);
+            double d2 = 0.0;
+            if (strike <= 0.22f)
+                d2 = d2Base * (static_cast<double>(strike) / 0.22);
+            else
+                d2 = d2Base + (0.5 * period - d2Base) * ((static_cast<double>(strike) - 0.22) / 0.78);
+            const int d2i = std::clamp(static_cast<int>(std::round(d2)), 2, std::max(2, nMin - 2));
+            dst.tapNear = std::max(1, nMin / 2 - d2i / 2);
+            dst.tapFar = std::min(dst.tapNear + d2i, nMin - 1);
+        }
+    }
+
     // Applies DispersionPiano's frozen real-time knobs DIRECTLY onto AETHERHAMMER's real physics
     // coefficients relative to the snapshotted calibrated_grand baseline (zero heap allocations!).
     void applyRealtimeCoreParams(const Params& p, double dampChaosMod) noexcept
     {
         if (!core || !haveBaseKeys)
             return;
+
+        // Adopt a background-rebuilt coefficient set (stiffness thread) as
+        // the new adapter base once the engine has swapped it in.
+        if (auto* cs0 = core->activeCoeffSetMutable(); cs0 && cs0->generation != 0 && cs0->generation != baseGeneration)
+            snapshotBaseFromActive();
 
         // Action noise suite directly controlled by Noise / Scrape (0 -> exact 0.0 silence!)
         const float scr = static_cast<float>(safeClamp(static_cast<double>(p.scrape), 0.0, 1.0, 0.12));
@@ -969,13 +1310,15 @@ private:
         const float stiff = static_cast<float>(safeClamp(static_cast<double>(p.stiffness), 0.0, 1.0, 0.14));
         const float uni = static_cast<float>(safeClamp(static_cast<double>(p.unisonCents), 0.0, 50.0, 1.6));
 
-        if (hard == lastAppliedHardness && mass == lastAppliedMass && pulse == lastAppliedPulse &&
+        const bool coeffHit = (hard == lastAppliedHardness && mass == lastAppliedMass && pulse == lastAppliedPulse &&
             strike == lastAppliedStrike && stg == lastAppliedStages && dec == lastAppliedDecay &&
             dmp == lastAppliedDamping && kt == lastAppliedKeytrack && stiff == lastAppliedStiffness &&
-            uni == lastAppliedUnison)
-        {
+            uni == lastAppliedUnison);
+        const double bendRatio = bendRatioNow();
+        const bool retuneHit = (stg == lastRetuneStages && strike == lastRetuneStrikePos &&
+            uni == lastRetuneUnisonCents && std::abs(bendRatio - lastRetuneBendRatio) <= 1.0e-4);
+        if (coeffHit && retuneHit)
             return;
-        }
 
         auto* cs = core->activeCoeffSetMutable();
         if (!cs)
@@ -991,9 +1334,6 @@ private:
             : std::pow(4.0, (static_cast<double>(pulse) - 0.30) * 1.43);  // 0.55x .. 4.0x
         const double expBias   = (hard == Defaults::hardnessPct * 0.01f) ? 0.0
             : (0.50 - static_cast<double>(hard)) * 0.25;                  // slightly lower p for harder felt
-        // Strike position: default 0.22 -> EXACT 1.0x calibrated Steinway strike ratio
-        const double strikeMult = (strike == Defaults::strikePos) ? 1.0
-            : std::clamp(static_cast<double>(strike) / 0.22, 0.20, 3.8);
         // Decay multiplier centered EXACTLY at 1.0x on default 4.5 s (dramatic range 0.1 s .. 60 s)
         const double decayMult = std::clamp(static_cast<double>(dec) / 4.5, 0.04, 10.0);
         // Damping centered EXACTLY at 0.0 on default 0.30
@@ -1030,27 +1370,11 @@ private:
                 dst.hammer.cPrev = c2;
             }
 
-            // 2. Real physical hammer strike point (waveguide taps) & UNCONDITIONALLY PASSIVE one-pole loss
+            // 2. UNCONDITIONALLY PASSIVE one-pole loss (waveguide model).
+            //    Strike taps and dispersion sections are owned by
+            //    retuneWaveguide() below, not here.
             if (dst.model == aether::StringModel::Waveguide && b.wg[0].N > 4)
             {
-                if (strikeMult == 1.0)
-                {
-                    dst.tapNear = b.tapNear;
-                    dst.tapFar = b.tapFar;
-                }
-                else
-                {
-                    // Exact Design.inc strike-tap geometry: beta controls D2 = tapFar - tapNear centered at N/2!
-                    const int N = b.wg[0].N;
-                    const int d2Base = std::max(2, b.tapFar - b.tapNear);
-                    const int d2New = std::clamp(static_cast<int>(std::round(d2Base * strikeMult)), 2, std::max(2, N - 2));
-                    dst.tapNear = std::max(1, N / 2 - d2New / 2);
-                    dst.tapFar = std::min(dst.tapNear + d2New, N - 1);
-                }
-
-                // Always keep exact designed dispM on default (0.38 ct accuracy!)
-                dst.dispM = b.dispM;
-
                 if (isDefaultLoss)
                 {
                     for (int s = 0; s < dst.numStrings; ++s)
@@ -1127,6 +1451,15 @@ private:
         lastAppliedKeytrack = kt;
         lastAppliedStiffness = stiff;
         lastAppliedUnison = uni;
+
+        if (!retuneHit)
+        {
+            retuneWaveguide(p);
+            lastRetuneStages = stg;
+            lastRetuneStrikePos = strike;
+            lastRetuneUnisonCents = uni;
+            lastRetuneBendRatio = bendRatio;
+        }
     }
 
     double sampleRate = 48000.0;
@@ -1186,6 +1519,20 @@ private:
     float lastAppliedKeytrack = -2.0f;
     float lastAppliedStiffness = -1.0f;
     float lastAppliedUnison = -1.0f;
+
+    // Original MIDI note (0..127) -> sounding (transposed) note, -1 = none.
+    std::array<std::int16_t, 128> soundingFor = [] {
+        std::array<std::int16_t, 128> a {};
+        a.fill(static_cast<std::int16_t>(-1));
+        return a;
+    }();
+    unsigned baseGeneration = 0;
+    std::array<double, aether::kNumKeys> hRhoCache {};
+    unsigned hRhoGeneration = 0;
+    int    lastRetuneStages = -1;
+    float  lastRetuneStrikePos = -1.0f;
+    float  lastRetuneUnisonCents = -1.0f;
+    double lastRetuneBendRatio = -1.0;
 
     std::atomic<int> activeVoiceCount { 0 };
 };
