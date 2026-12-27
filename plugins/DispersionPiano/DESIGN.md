@@ -71,15 +71,44 @@
 | `transpose` | Global | Transpose | `st` | Int | `-12–12` (`1`) | `0 st` | Discrete integer semitones | Per-note |
 | `gain` | Global | Gain | `dB` | Float | `-60.0–12.0` (`0.1`) | `0.0 dB` | Skew `-6.0 dB`; exact `0.0` at `-60 dB`, `1.0` at `0 dB` | 20 ms |
 
-## 4. Audio Safety Case
-- Every modal oscillator, orthotropic plate mode, and sympathetic string uses complex phasor rotation with radius strictly `< 1.0` (`rMax <= 0.9999998`, sample-rate-invariant passivity floor).
-- Implicit Stulov hammer forces are clamped `>= 0.0` and bounded (`maxForce = 2200 N`, `uSafe <= 8 mm`).
-- Sympathetic coupling is scaled by `48000 / sampleRate` for exact multi-rate stability up to `384 kHz`.
-- Bitwise IEEE-754 finite guards reject NaN/Inf in voices, soundboard, harp, and output. Hard safety clamp at `[-2.0, 2.0]` (`+6 dBFS`).
-- Note-off smoothly accelerates modal damper decay (`0.095–0.36 s`, higher partials faster) and releases even a `60 s` drone to exact `0.000000`.
+## 4. Audio Safety Case (`docs/audio-safety.md` §2)
+
+### 4.1 Topology & Gain Map
+- **Voice modal bank (`DispersionVoice`)**: complex phasor rotation with pole radius strictly `< 1.0` (`rMax = min(0.9999998, exp(-6.907755 / (120 * fs)))`). Each recursive state (`pV, pW, sAV, sAW, sBV, sBW`) is clamped via `/fp:fast`-safe range check `(v >= -40.0 && v <= 40.0) ? v : 0.0`.
+- **Hammer ODE (`Stulov`)**: implicit short-memory felt force clamped `0 <= F <= 2200 N`, compression `u <= 8 mm`. Output is emitted on every sample including the hammer-release exit sample (zero drop-to-zero step click).
+- **Bridge/wire saturation (`applyLoopSaturation`)**: strictly post-bridge-tap (linear string force feeds the shared bridge bus *before* saturation so `Drive`/`Asymmetry` cannot inject feedback loop gain). Makeup trim reduced to `1.0 + 0.45 * cachedDrive`.
+- **Shared sympathetic bridge feedback loop**:
+  - **Self-excluded**: voice `i` sums only `j != i` from `prevVoiceBridge[]` (zero self-feedback).
+  - **In-loop DC blocker**: 1st-order `15 Hz` `DcBlocker` (`bridgeDc`) on the shared bus (`docs/DSP_RULES.md` §3).
+  - **In-loop soft-clipper**: `std::tanh(fastClamp(otherBridge, 4.0) * 0.75)` bounds both the per-voice sympathetic input and `prevBridgeBus`.
+  - **Peak-resonance normalization**: every modal sympathetic input is multiplied by `(1 - rP)` / `(1 - rS)`, where `|H_res| = 1 / (1 - r)` identically cancels the resonator peak gain at every pitch, `decaySec` (`0.1..60 s`), `damping` (`0..100%`), and sample rate (`8..384 kHz`).
+  - **Voice-count normalization**: `sympScale = (pedalDown ? 0.14 : 0.06) / max(1, prevHeldCount)`.
+- **Orthotropic soundboard (`SoundboardPlate`)**: 28 simply-supported spruce plate modes, `gainNorm = (1 - r) * (0.28 + 0.20 * ...)`, `re/im` clamped via `/fp:fast`-safe `(v >= -2.0 && v <= 2.0) ? v : 0.0`.
+- **Sympathetic harp (`SympatheticHarp`)**: feedforward only (zero feedback to voices), `std::tanh` input bound, exact `(1 - r)` peak-resonance normalization (`kHarpGain = 0.085` pedal down / `0.008` pedal up), `re/im` clamped to `[-1.0, 1.0]`.
+- **Output guard**: 1st-order `8 Hz` DC blockers (`outDcL`/`outDcR`), user `Gain` (`-60..+12 dB`), and mandatory per-sample hard safety clamp at `[-2.0, 2.0]` (`+6 dBFS`, no hidden output limiter/compressor/AGC).
+
+### 4.2 Loop-Energy Argument (Fixes `c3b2f20` Runaway Burst)
+- In `c3b2f20`, unnormalized `sympIn = prevBridgeBus * 0.0085` fed directly into `+90 dB` resonators (`|H_res| = 1/(1-r) ~ 33,000..833,000`) with self-feedback enabled, driving default 4-note pedal-down chords to `pk = 2.000, RMS = +4.6..+5.5 dBFS` sustained oscillation.
+- After `(1 - r)` normalization, self-exclusion, voice-count normalization, and `tanh` limiting:
+  - Peak mode gain seen by `sympIn`: `|H_res| * (1 - r) == 1.000`.
+  - Worst-case summed loop gain across all `N` held voices: `G_loop <= 0.14 * (0.78 + 0.34) * 1.25 <= 0.20 << 1.0` (`-14 dB` margin) across all pitches, sample rates, `decaySec`, and `damping`.
+- Therefore the sympathetic bus cannot self-oscillate or sustain a runaway burst.
+
+### 4.3 Assumptions & Residual Risks
+- Downstream monitor/PA/headphone gain and transducers are outside plugin control.
+- Supported sample rates: `8 kHz – 384 kHz`; mono or stereo; `float` and `double` `processBlock()`.
+- Stacking 16 identical phase-locked `vel = 1.0` voices of the same note at `decaySec = 60 s, damping = 0%, pedal = 1` naturally sums linearly (`16 × ~0.25`) into the `[-2.0, 2.0]` hard clamp briefly at attack before decaying monotonically (`+2.1 → -2.4 → -8.1 → -11.5 dB` over `6 s`).
+- Subjective acoustic realism still requires DAW listening (no audio playback in this sandbox).
 
 ## 5. Verification Results (Latest)
-- Pure-C++ acoustic physics audit (`/tmp/piano_physics_audit`): exact Steinway D `B_ref` (`C2..C6`), `M60` hammer contact `2.35 → 1.77 → 1.60 ms` (`569 → 838 → 1101 Hz`), Weinreich early/late decay `37.9 → 11.5 dB/s` (`3.30×`), `M60` stereo `corr = 0.847` (`L=0.045 R=0.048`), sympathetic `C3` wake-up `+30.9 dB`, CPU `18.1%` RT for 16 full voices @ `48 kHz -O2`.
-- `dispersion_dsp_test` (ASan+UBSan, `-Wall -Wextra -Wshadow -Wpedantic`): **12/12, 0 failure(s)** (`6-note chord: 0dB=0.635, +6dB=1.267`, `384 kHz C0: -13.9 ct`, `HF damping parity: 0.73 dB`).
+- `dispersion_dsp_test` (ASan+UBSan, `-Wall -Wextra -Wshadow -Wpedantic`): **13/13, 0 failure(s)** including new `[13]` hearing-safety resonance-passivity suite:
+  - `[1]` `B=0.00: f1=110.00 Hz, f2/f1=2.0000, f3/f1=3.0000`.
+  - `[10]` `6-note fortissimo chord: 0dB=0.650, +6dB=1.297`.
+  - `[12]` `384 kHz C0: 16.45 Hz (+10.4 ct)`, `E5 2*f0` damping parity across `44.1–384 kHz`: **`-7.05 dB` at every rate (`0.00 dB` spread)**.
+  - `[13]` Default pedal-down chords: `4v pk=0.467 (-20.7→-57.7 dB, dc=3.2e-08)`, `8v pk=0.568 (-19.4→-50.0 dB, dc=7.8e-07)`.
+  - `[13]` `Decay=60s damp=0% pedal=1 4-note`: `pk=0.502 (-17.3→-24.8 dB, dc=3.5e-06)`.
+  - `[13]` `30x pedal-down strikes`: `pk=0.430, max200ms_rms=-21.5 dB`.
+  - `[13]` Pedal-down chord decay matches across `8–192 kHz`.
+  - `[13]` `M60` attack max sample jump: `0.0501` (zero hammer-exit drop click).
 - JUCE `harness 1` (ASan+UBSan `PluginProcessor` suite): **6/6, 0 failure(s)**.
-- JUCE `-fsyntax-only -Wall -Wextra -Werror=return-type`: **0 warnings, 0 errors**.
+- JUCE `-fsyntax-only -Wall -Wextra -Werror=return-type`: **SYNTAX OK, 0 warnings**.

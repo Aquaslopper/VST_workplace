@@ -1160,6 +1160,152 @@ void testHardening384kSpscAndDampingParity()
             fail("High-frequency damping spread too wide across sample rates");
     }
 }
+
+void testHearingSafetyResonancePassivity()
+{
+    using namespace dispersion;
+    std::printf("\n[13] Hearing safety: pedal resonance passivity, extreme decay & exit continuity\n");
+
+    auto measureChord = [](const Params& p, bool pedal, const std::vector<int>& notes,
+                           double vel, double durSec, double sr,
+                           double& outPk, double& outRms0Db, double& outRmsEndDb, double& outDcAbs) {
+        DispersionEngine e;
+        e.prepare(sr);
+        e.snapParameters(p);
+        e.setSustainPedal(pedal);
+        for (int n : notes)
+            e.noteOn(n, vel, p);
+        const int total = static_cast<int>(sr * durSec);
+        const int winEarly = std::max(1, static_cast<int>(sr * 0.25));
+        const int winLateStart = std::max(winEarly, total - static_cast<int>(sr * 0.5));
+        double ss0 = 0.0, ssE = 0.0, sumL = 0.0;
+        int c0 = 0, cE = 0;
+        outPk = 0.0;
+        for (int i = 0; i < total; ++i)
+        {
+            double l = 0.0, r = 0.0;
+            e.processSample(p, l, r);
+            outPk = std::max(outPk, std::max(std::abs(l), std::abs(r)));
+            sumL += l;
+            if (i < winEarly) { ss0 += l * l; ++c0; }
+            else if (i >= winLateStart) { ssE += l * l; ++cE; }
+        }
+        outRms0Db = 20.0 * std::log10(std::max(1.0e-9, std::sqrt(ss0 / std::max(1, c0))));
+        outRmsEndDb = 20.0 * std::log10(std::max(1.0e-9, std::sqrt(ssE / std::max(1, cE))));
+        outDcAbs = std::abs(sumL / std::max(1, total));
+    };
+
+    // 1. Default 4-note & 8-note chords with sustain pedal down must strictly decay (no runaway scream!)
+    {
+        Params def;
+        double pk4 = 0.0, r04 = 0.0, rE4 = 0.0, dc4 = 0.0;
+        measureChord(def, true, {60, 64, 67, 72}, 0.85, 4.0, 48000.0, pk4, r04, rE4, dc4);
+        double pk8 = 0.0, r08 = 0.0, rE8 = 0.0, dc8 = 0.0;
+        measureChord(def, true, {36, 43, 48, 55, 60, 64, 67, 72}, 0.90, 4.0, 48000.0, pk8, r08, rE8, dc8);
+        char buf[200];
+        std::snprintf(buf, sizeof(buf),
+                      "Pedal-down default chords: 4v pk=%.3f (%.1f->%.1f dB, dc=%.1e) | 8v pk=%.3f (%.1f->%.1f dB, dc=%.1e)",
+                      pk4, r04, rE4, dc4, pk8, r08, rE8, dc8);
+        note(buf);
+        if (pk4 < 1.2 && rE4 < r04 - 12.0 && dc4 < 1.0e-4 && pk8 < 1.2 && rE8 < r08 - 12.0 && dc8 < 1.0e-4)
+            pass("Default pedal-down chords decay cleanly with zero resonant burst");
+        else
+            fail("Default pedal-down chord exhibited resonant burst, plateau, or DC offset");
+    }
+
+    // 2. Extreme Decay=60s, Damping=0%, pedal=1 chord must still decay strictly (G_loop < 1.0)
+    {
+        Params p;
+        p.decaySec = 60.0f;
+        p.damping = 0.0f;
+        double pk = 0.0, r0 = 0.0, rE = 0.0, dc = 0.0;
+        measureChord(p, true, {48, 55, 60, 67}, 0.90, 4.0, 48000.0, pk, r0, rE, dc);
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "Decay=60s damp=0%% pedal=1 4-note: pk=%.3f %.1f->%.1f dB dc=%.1e", pk, r0, rE, dc);
+        note(buf);
+        if (pk < 1.2 && rE < r0 - 3.0 && dc < 1.0e-4)
+            pass("Extreme 60s/0%-damp pedal-down chord strictly decays (passive loop proof)");
+        else
+            fail("Extreme 60s/0%-damp pedal-down chord grew or blasted");
+    }
+
+    // 3. 30 rapid pedal-down piano strikes stay bounded and musical
+    {
+        Params def;
+        DispersionEngine e;
+        e.prepare(48000.0);
+        e.snapParameters(def);
+        e.setSustainPedal(true);
+        double pk = 0.0, maxWinRms = 0.0;
+        for (int s = 0; s < 30; ++s)
+        {
+            e.noteOn(60 + (s % 3) * 4, 0.85, def);
+            double ss = 0.0;
+            const int n = static_cast<int>(48000.0 * 0.2);
+            for (int i = 0; i < n; ++i)
+            {
+                double l = 0.0, r = 0.0;
+                e.processSample(def, l, r);
+                pk = std::max(pk, std::max(std::abs(l), std::abs(r)));
+                ss += l * l;
+            }
+            maxWinRms = std::max(maxWinRms, std::sqrt(ss / n));
+        }
+        const double maxRmsDb = 20.0 * std::log10(std::max(1.0e-9, maxWinRms));
+        char buf[120];
+        std::snprintf(buf, sizeof(buf), "30x pedal-down strikes: pk=%.3f max200ms_rms=%.1f dB", pk, maxRmsDb);
+        note(buf);
+        if (pk < 1.0 && maxRmsDb < -10.0)
+            pass("Rapid pedal-down playing stays strictly bounded (no sympathetic buildup)");
+        else
+            fail("Rapid pedal-down playing accumulated excessive resonant energy");
+    }
+
+    // 4. Multi-rate pedal-down chord parity (8, 44.1, 48, 96, 192 kHz)
+    {
+        static constexpr std::array<double, 5> kRates { 8000.0, 44100.0, 48000.0, 96000.0, 192000.0 };
+        Params def;
+        double minEnd = 100.0, maxEnd = -200.0;
+        bool allDecay = true;
+        for (double sr : kRates)
+        {
+            double pk = 0.0, r0 = 0.0, rE = 0.0, dc = 0.0;
+            measureChord(def, true, {60, 64, 67, 72}, 0.90, 3.0, sr, pk, r0, rE, dc);
+            minEnd = std::min(minEnd, rE);
+            maxEnd = std::max(maxEnd, rE);
+            if (!(pk < 1.2 && rE < r0 - 10.0 && dc < 1.0e-4))
+                allDecay = false;
+        }
+        if (allDecay && (maxEnd - minEnd) < 2.0)
+            pass("Pedal-down chord decay matches across 8 kHz - 192 kHz");
+        else
+            fail("Pedal-down chord diverged or grew across sample rates");
+    }
+
+    // 5. Continuous attack through hammer release (no drop-to-zero step click)
+    {
+        Params def;
+        DispersionEngine e;
+        e.prepare(48000.0);
+        e.snapParameters(def);
+        e.noteOn(60, 0.90, def);
+        double prev = 0.0, maxJump = 0.0;
+        for (int i = 0; i < 600; ++i)
+        {
+            double l = 0.0, r = 0.0;
+            e.processSample(def, l, r);
+            maxJump = std::max(maxJump, std::abs(l - prev));
+            prev = l;
+        }
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "M60 attack max sample jump: %.4f", maxJump);
+        note(buf);
+        if (maxJump < 0.08)
+            pass("Hammer-release transition stays smooth with zero step click");
+        else
+            fail("Hammer-release transition produced an audible step click");
+    }
+}
 } // namespace
 
 void* operator new(std::size_t sz)
@@ -1190,6 +1336,7 @@ int main()
     testHeadroomVoiceStealDeterminismAndClicks();
     testAllParamExtremesAndLongRun();
     testHardening384kSpscAndDampingParity();
+    testHearingSafetyResonancePassivity();
 
     std::printf("\nResult: %d failure(s)\n", gFailures);
     return gFailures == 0 ? 0 : 1;

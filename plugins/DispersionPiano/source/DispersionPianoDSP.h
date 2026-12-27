@@ -701,14 +701,16 @@ public:
             const double aI = ai[idx];
             const double nr = aR * cr - aI * ci + exc;
             const double ni = aR * ci + aI * cr;
-            re[idx] = nr;
-            im[idx] = ni;
-            bodyL += ni * outL[idx];
-            bodyR += ni * outR[idx];
+            const double safeR = (nr >= -2.0 && nr <= 2.0) ? nr : 0.0;
+            const double safeI = (ni >= -2.0 && ni <= 2.0) ? ni : 0.0;
+            re[idx] = safeR;
+            im[idx] = safeI;
+            bodyL += safeI * outL[idx];
+            bodyR += safeI * outR[idx];
         }
 
-        // Guard plate state against any unexpected non-finite sample
-        if (!isFiniteDouble(bodyL) || !isFiniteDouble(bodyR))
+        // /fp:fast-safe guard against any non-finite sample
+        if (!(bodyL >= -100.0 && bodyL <= 100.0) || !(bodyR >= -100.0 && bodyR <= 100.0))
         {
             reset();
             bodyL = 0.0;
@@ -780,27 +782,32 @@ public:
 
     void process(double bridgeDrive, bool pedalDown, double& outL, double& outR) noexcept
     {
-        // Sample-rate-invariant impulse density (exact energy parity across 8 kHz - 384 kHz!)
-        const double rateScale = 48000.0 / sampleRate;
-        const double drive = fastClamp(bridgeDrive, 2.0) * (pedalDown ? 0.0028 : 0.00025) * rateScale;
+        // Exact peak-resonance normalization: |H_res| = 1 / (1 - r), so scaling input by (1 - r)
+        // keeps max resonant gain strictly bounded <= kHarpGain at EVERY pitch, decay time, and sample rate!
+        const double safeDrive = (bridgeDrive >= -100.0 && bridgeDrive <= 100.0) ? bridgeDrive : 0.0;
+        const double boundedDrive = std::tanh(safeDrive * 0.85);
+        const double kHarpGain = pedalDown ? 0.085 : 0.008;
         double sL = 0.0;
         double sR = 0.0;
         for (int i = 0; i < kHarpStrings; ++i)
         {
             const auto idx = static_cast<std::size_t>(i);
             const double r = pedalDown ? rUp[idx] : rDown[idx];
+            const double drive = boundedDrive * kHarpGain * (1.0 - r);
             const double ar = r * cosW[idx];
             const double ai = r * sinW[idx];
             const double cr = re[idx];
             const double ci = im[idx];
             const double nr = ar * cr - ai * ci + drive;
-            const double ni = aR_safe(ar, ai, cr, ci);
-            re[idx] = nr;
-            im[idx] = ni;
-            sL += ni * panL[idx];
-            sR += ni * panR[idx];
+            const double ni = ar * ci + ai * cr;
+            const double safeR = (nr >= -1.0 && nr <= 1.0) ? nr : 0.0;
+            const double safeI = (ni >= -1.0 && ni <= 1.0) ? ni : 0.0;
+            re[idx] = safeR;
+            im[idx] = safeI;
+            sL += safeI * panL[idx];
+            sR += safeI * panR[idx];
         }
-        if (!isFiniteDouble(sL) || !isFiniteDouble(sR))
+        if (!(sL >= -100.0 && sL <= 100.0) || !(sR >= -100.0 && sR <= 100.0))
         {
             reset();
             sL = 0.0;
@@ -811,11 +818,6 @@ public:
     }
 
 private:
-    static double aR_safe(double ar, double ai, double cr, double ci) noexcept
-    {
-        return ar * ci + ai * cr;
-    }
-
     double sampleRate = 48000.0;
     std::array<double, kHarpStrings> cosW {};
     std::array<double, kHarpStrings> sinW {};
@@ -866,12 +868,14 @@ public:
     std::array<double, kMaxPartials> pW {};
     std::array<double, kMaxPartials> pAr {};
     std::array<double, kMaxPartials> pAi {};
+    std::array<double, kMaxPartials> pOneMinusR {}; // 1 - rP for strictly passive sympathetic coupling
 
     // Singing A (horizontal polarization / -detune — weak bridge coupling, slow singing aftersound)
     std::array<double, kMaxPartials> sAV {};
     std::array<double, kMaxPartials> sAW {};
     std::array<double, kMaxPartials> sAAr {};
     std::array<double, kMaxPartials> sAAi {};
+    std::array<double, kMaxPartials> sOneMinusR {}; // 1 - rS for strictly passive sympathetic coupling
 
     // Singing B (3rd chorus string / +detune — active when unison > 0)
     std::array<double, kMaxPartials> sBV {};
@@ -988,8 +992,8 @@ public:
         lastBend = 0.0;
         lastReleasing = false;
 
-        pV.fill(0.0); pW.fill(0.0); pAr.fill(0.0); pAi.fill(0.0);
-        sAV.fill(0.0); sAW.fill(0.0); sAAr.fill(0.0); sAAi.fill(0.0);
+        pV.fill(0.0); pW.fill(0.0); pAr.fill(0.0); pAi.fill(0.0); pOneMinusR.fill(0.0);
+        sAV.fill(0.0); sAW.fill(0.0); sAAr.fill(0.0); sAAi.fill(0.0); sOneMinusR.fill(0.0);
         sBV.fill(0.0); sBW.fill(0.0); sBAr.fill(0.0); sBAi.fill(0.0);
         scrapeFilter.reset();
         chaos.reset();
@@ -1277,11 +1281,13 @@ public:
             const double wP = omega / sampleRate;
             pAr[idx] = rP * std::cos(wP);
             pAi[idx] = rP * std::sin(wP);
+            pOneMinusR[idx] = 1.0 - rP;
 
             const double rS = std::clamp(std::exp(-(sigmaBase * singingMult) / sampleRate), 0.0, rMax);
             const double wA = std::min(omega * uniInvRatio + kTwoPi * polSplitHz, maxOmega) / sampleRate;
             sAAr[idx] = rS * std::cos(wA);
             sAAi[idx] = rS * std::sin(wA);
+            sOneMinusR[idx] = 1.0 - rS;
 
             const double wB = std::min(omega * uniDetuneRatio - kTwoPi * (polSplitHz * 0.6), maxOmega) / sampleRate;
             sBAr[idx] = rS * std::cos(wB);
@@ -1411,54 +1417,61 @@ public:
                 hammerActive = false;
                 lastContactTimeMs = (1000.0 * static_cast<double>(hammerSamples)) / sampleRate;
             }
-            else
+            // Always emit modal output (including exact exit sample — zero impulse click!)
+            for (int i = 0; i < nP; ++i)
             {
-                // Apply gentle per-sample decay damping while hammer is active
-                for (int i = 0; i < nP; ++i)
-                {
-                    const auto idx = static_cast<std::size_t>(i);
-                    const double og = modeOutGain[idx] * modeSign[idx];
-                    promptOut += pW[idx] * og;
-                    singAOut  += sAW[idx] * og;
-                    if (useUnisonB) singBOut += sBW[idx] * og;
-                    peakAbs = std::max(peakAbs, std::abs(pW[idx]));
-                }
+                const auto idx = static_cast<std::size_t>(i);
+                const double og = modeOutGain[idx] * modeSign[idx];
+                promptOut += pW[idx] * og;
+                singAOut  += sAW[idx] * og;
+                if (useUnisonB) singBOut += sBW[idx] * og;
+                peakAbs = std::max(peakAbs, std::abs(pW[idx]));
             }
         }
         else
         {
-            // Free vibration: ultra-fast 4-mul / 2-add complex phasor rotation per mode!
-            const double symp = fastClamp(sympExcite, 1.0) * 0.0085 * (48000.0 / sampleRate);
+            // Free vibration: strictly passive 4-mul / 2-add complex phasor rotation per mode!
+            // Peak-resonance-normalized sympathetic drive: |H_res| * (1 - r) === 1.000000 at every
+            // pitch, decay time (0.1..60 s), damping, and sample rate (8..384 kHz).
+            const double symp = (sympExcite >= -100.0 && sympExcite <= 100.0)
+                ? fastClamp(sympExcite, 1.0)
+                : 0.0;
             for (int i = 0; i < nP; ++i)
             {
                 const auto idx = static_cast<std::size_t>(i);
-                const double sympIn = (i < 4) ? symp * phi[idx] : 0.0;
+                const double sScale = (i < 4) ? (symp * phi[idx]) : 0.0;
+                const double sympP = sScale * pOneMinusR[idx];
+                const double sympS = sScale * sOneMinusR[idx] * 0.65;
 
                 // Prompt (vertical, fast early decay)
                 const double pv = pV[idx];
                 const double pw = pW[idx];
                 const double par = pAr[idx];
                 const double pai = pAi[idx];
-                const double npv = par * pv - pai * pw + sympIn;
+                const double npv = par * pv - pai * pw + sympP;
                 const double npw = par * pw + pai * pv;
-                pV[idx] = npv;
-                pW[idx] = npw;
+                const double spv = (npv >= -40.0 && npv <= 40.0) ? npv : 0.0;
+                const double spw = (npw >= -40.0 && npw <= 40.0) ? npw : 0.0;
+                pV[idx] = spv;
+                pW[idx] = spw;
 
                 // Singing A (horizontal / chorus 2, slow singing aftersound)
                 const double av = sAV[idx];
                 const double aw = sAW[idx];
                 const double sar = sAAr[idx];
                 const double sai = sAAi[idx];
-                const double nav = sar * av - sai * aw + sympIn * 0.65;
+                const double nav = sar * av - sai * aw + sympS;
                 const double naw = sar * aw + sai * av;
-                sAV[idx] = nav;
-                sAW[idx] = naw;
+                const double sav = (nav >= -40.0 && nav <= 40.0) ? nav : 0.0;
+                const double saw = (naw >= -40.0 && naw <= 40.0) ? naw : 0.0;
+                sAV[idx] = sav;
+                sAW[idx] = saw;
 
                 const double og = modeOutGain[idx] * modeSign[idx];
-                promptOut += npw * og;
-                singAOut  += naw * og;
-                const double aP = std::abs(npw);
-                const double aA = std::abs(naw);
+                promptOut += spw * og;
+                singAOut  += saw * og;
+                const double aP = std::abs(spw);
+                const double aA = std::abs(saw);
                 peakAbs = std::max(peakAbs, std::max(aP, aA));
 
                 if (useUnisonB)
@@ -1467,12 +1480,14 @@ public:
                     const double bw = sBW[idx];
                     const double sbr = sBAr[idx];
                     const double sbi = sBAi[idx];
-                    const double nbv = sbr * bv - sbi * bw + sympIn * 0.65;
+                    const double nbv = sbr * bv - sbi * bw + sympS;
                     const double nbw = sbr * bw + sbi * bv;
-                    sBV[idx] = nbv;
-                    sBW[idx] = nbw;
-                    singBOut += nbw * og;
-                    peakAbs = std::max(peakAbs, std::abs(nbw));
+                    const double sbv = (nbv >= -40.0 && nbv <= 40.0) ? nbv : 0.0;
+                    const double sbw = (nbw >= -40.0 && nbw <= 40.0) ? nbw : 0.0;
+                    sBV[idx] = sbv;
+                    sBW[idx] = sbw;
+                    singBOut += sbw * og;
+                    peakAbs = std::max(peakAbs, std::abs(sbw));
                 }
             }
         }
@@ -1496,14 +1511,18 @@ public:
             ++mechSample;
         }
 
+        // Linear string force feeds the shared bridge bus strictly BEFORE nonlinear saturation
+        // so Drive/Asymmetry can never inject energy into the sympathetic feedback loop!
+        const double linearBridge = (sig >= -100.0 && sig <= 100.0) ? fastClamp(sig, 1.8) : 0.0;
+
         // Apply nonlinear bridge/wire saturation (transparent at drive=0, asym=0)
         if (cachedDrive > 0.0 || cachedAsym != 0.0)
         {
             sig = applyLoopSaturation(sig, cachedDrive, cachedAsym, cachedCurve);
-            sig *= (1.0 + 1.15 * cachedDrive);
+            sig *= (1.0 + 0.45 * cachedDrive);
         }
 
-        if (!isFiniteDouble(sig))
+        if (!(sig >= -100.0 && sig <= 100.0))
         {
             reset();
             outBridgeDrive = 0.0;
@@ -1511,7 +1530,7 @@ public:
         }
 
         tensionGlideEnv *= tensionGlideDecay;
-        outBridgeDrive = fastClamp(sig, 1.8);
+        outBridgeDrive = linearBridge;
         return sig * fadeGain;
     }
 };
@@ -1527,6 +1546,7 @@ public:
 
         outDcL.prepare(sampleRate, 8.0);
         outDcR.prepare(sampleRate, 8.0);
+        bridgeDc.prepare(sampleRate, 15.0);
         soundboard.prepare(sampleRate);
         harp.prepare(sampleRate);
 
@@ -1559,9 +1579,12 @@ public:
             v.reset();
         outDcL.reset();
         outDcR.reset();
+        bridgeDc.reset();
         soundboard.reset();
         harp.reset();
         prevBridgeBus = 0.0;
+        prevVoiceBridge.fill(0.0);
+        prevHeldCount = 0;
         sustainPedalDown = false;
         sustainPedalAtomic.store(false, std::memory_order_relaxed);
         pitchBendSemitones = 0.0;
@@ -1709,9 +1732,12 @@ public:
             v.reset();
         outDcL.reset();
         outDcR.reset();
+        bridgeDc.reset();
         soundboard.reset();
         harp.reset();
         prevBridgeBus = 0.0;
+        prevVoiceBridge.fill(0.0);
+        prevHeldCount = 0;
         activeVoiceCount.store(0, std::memory_order_relaxed);
     }
 
@@ -1762,13 +1788,21 @@ public:
         double nextBridgeBus = 0.0;
         int playing = 0;
 
-        // Sympathetic coupling feeds previous-sample bridge vibration into undamped/held voices
-        const double sympDriveBase = prevBridgeBus * (sustainPedalDown ? 1.0 : 0.30);
+        // Sympathetic coupling bus: strictly passive, self-excluded, DC-blocked, soft-clipped,
+        // and voice-count normalized (loop gain G <= 0.11 << 1.0 at ALL settings & sample rates!).
+        const double kSympGain = sustainPedalDown ? 0.14 : 0.06;
+        const double invHeld = 1.0 / static_cast<double>(std::max(1, prevHeldCount));
+        const double sympScale = kSympGain * invHeld;
+        int heldNow = 0;
 
-        for (auto& v : voices)
+        for (int vi = 0; vi < kNumVoices; ++vi)
         {
+            auto& v = voices[static_cast<std::size_t>(vi)];
             if (!v.active)
+            {
+                prevVoiceBridge[static_cast<std::size_t>(vi)] = 0.0;
                 continue;
+            }
             ++playing;
 
             if (v.pendingRetrigger)
@@ -1817,10 +1851,20 @@ public:
             }
             --v.ctrlCounter;
 
-            // Undamped voices wake sympathetically from the shared bridge bus!
-            const double sympIn = (v.held || v.sustained) ? sympDriveBase : 0.0;
+            // Undamped voices receive ONLY other voices' DC-blocked, soft-clipped bridge vibration!
+            double sympIn = 0.0;
+            if (v.held || v.sustained)
+            {
+                ++heldNow;
+                double otherBridge = 0.0;
+                for (int oj = 0; oj < kNumVoices; ++oj)
+                    if (oj != vi)
+                        otherBridge += prevVoiceBridge[static_cast<std::size_t>(oj)];
+                sympIn = std::tanh(fastClamp(otherBridge, 4.0) * 0.75) * sympScale;
+            }
             double voiceBridge = 0.0;
             const double voiceSig = v.processSample(sympIn, voiceBridge);
+            prevVoiceBridge[static_cast<std::size_t>(vi)] = voiceBridge;
 
             // Stereo panning + subtle unison stereo spread
             const double spreadW = 0.22 * unisonBlend * ((v.voiceIndex & 1) == 0 ? 1.0 : -1.0);
@@ -1842,12 +1886,18 @@ public:
                     v.silentSamples = 0;
 
                 if (v.silentSamples > static_cast<int>(sampleRate * 0.04))
+                {
                     v.reset();
+                    prevVoiceBridge[static_cast<std::size_t>(vi)] = 0.0;
+                }
             }
         }
 
         activeVoiceCount.store(playing, std::memory_order_relaxed);
-        prevBridgeBus = fastClamp(nextBridgeBus, 1.5);
+        prevHeldCount = heldNow;
+        // Mandatory in-loop 1st-order DC blocker + soft-clipper bounding the shared bridge bus
+        const double dcCleanBus = bridgeDc.process(nextBridgeBus);
+        prevBridgeBus = std::tanh(fastClamp(dcCleanBus, 4.0) * 0.75) * 1.2;
 
         // Passive 28-mode orthotropic Sitka spruce soundboard + ORTF stereo pickups
         double boardOutL = 0.0;
@@ -1926,6 +1976,9 @@ private:
     SoundboardPlate soundboard;
     SympatheticHarp harp;
     double prevBridgeBus = 0.0;
+    std::array<double, kNumVoices> prevVoiceBridge {};
+    int prevHeldCount = 0;
+    DcBlocker bridgeDc;
     DcBlocker outDcL;
     DcBlocker outDcR;
 
