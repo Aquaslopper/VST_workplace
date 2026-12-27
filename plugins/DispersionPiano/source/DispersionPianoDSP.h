@@ -1036,6 +1036,7 @@ public:
         outDcL.reset();
         outDcR.reset();
         sustainPedalDown = false;
+        sustainPedalAtomic.store(false, std::memory_order_relaxed);
         pitchBendSemitones = 0.0;
         noteAgeCounter = 0;
         noteTriggerCounter = 0;
@@ -1123,6 +1124,7 @@ public:
         if (sustainPedalDown == down)
             return;
         sustainPedalDown = down;
+        sustainPedalAtomic.store(down, std::memory_order_relaxed);
         if (!down)
         {
             for (auto& v : voices)
@@ -1143,6 +1145,7 @@ public:
     void allNotesOff() noexcept
     {
         sustainPedalDown = false;
+        sustainPedalAtomic.store(false, std::memory_order_relaxed);
         for (auto& v : voices)
         {
             v.held = false;
@@ -1156,6 +1159,7 @@ public:
     void allSoundOff() noexcept
     {
         sustainPedalDown = false;
+        sustainPedalAtomic.store(false, std::memory_order_relaxed);
         for (auto& v : voices)
             v.reset();
         outDcL.reset();
@@ -1166,6 +1170,11 @@ public:
     int getActiveVoiceCount() const noexcept
     {
         return activeVoiceCount.load(std::memory_order_relaxed);
+    }
+
+    bool isSustainPedalDown() const noexcept
+    {
+        return sustainPedalAtomic.load(std::memory_order_relaxed);
     }
 
     void processSample(const Params& p, double& outL, double& outR) noexcept
@@ -1457,6 +1466,7 @@ private:
     SimpleSmoother smoothGain;
 
     bool sustainPedalDown = false;
+    std::atomic<bool> sustainPedalAtomic { false };
     double pitchBendSemitones = 0.0;
     std::uint64_t noteAgeCounter = 0;
     std::uint32_t noteTriggerCounter = 0;

@@ -946,7 +946,12 @@ DispersionPianoEditor::DispersionPianoEditor(PluginProcessor& processor)
 
 DispersionPianoEditor::~DispersionPianoEditor()
 {
-    // Always dismiss active popup menus BEFORE tearing down LookAndFeel or child controls
+    // Always dismiss active popup menus and CallOutBox BEFORE tearing down LookAndFeel or child controls
+    if (activeCallout != nullptr)
+    {
+        activeCallout->dismiss();
+        activeCallout = nullptr;
+    }
     juce::PopupMenu::dismissAllActiveMenus();
     stopTimer();
     paramControls.clear();
@@ -1106,6 +1111,21 @@ void DispersionPianoEditor::timerCallback()
     if (curveModeBar != nullptr)
         curveModeBar->syncIfDirty();
 
+    const int currentPreset = proc.getLastAppliedPreset();
+    if (currentPreset != lastSyncedPreset)
+    {
+        lastSyncedPreset = currentPreset;
+        refreshPresetLabel();
+    }
+
+    const bool pedalDown = proc.isSustainPedalDown();
+    if (pedalDown != sustainDown)
+    {
+        sustainDown = pedalDown;
+        if (sustainToggle != nullptr)
+            sustainToggle->setToggleState(pedalDown);
+    }
+
     std::array<float, 256> scopeTemp {};
     const int n = proc.readScopeSamples(scopeTemp.data(), static_cast<int>(scopeTemp.size()));
     const int voices = proc.getActiveVoiceCount();
@@ -1129,8 +1149,10 @@ void DispersionPianoEditor::updateHoverStatus(const juce::String& text)
 
 void DispersionPianoEditor::refreshPresetLabel()
 {
+    const int currentPreset = proc.getLastAppliedPreset();
+    lastSyncedPreset = currentPreset;
     if (presetButton != nullptr)
-        presetButton->setCaption(PluginProcessor::getPresetName(proc.getLastAppliedPreset()));
+        presetButton->setCaption(PluginProcessor::getPresetName(currentPreset));
 }
 
 void DispersionPianoEditor::sendSustainState(bool down)
@@ -1281,6 +1303,11 @@ void DispersionPianoEditor::showContextMenuForParameter(juce::RangedAudioParamet
 void DispersionPianoEditor::showExactValueCallout(juce::RangedAudioParameter& param,
                                                   juce::Component& target)
 {
+    if (activeCallout != nullptr)
+    {
+        activeCallout->dismiss();
+        activeCallout = nullptr;
+    }
     const juce::Component::SafePointer<DispersionPianoEditor> safeThis(this);
     auto content = std::make_unique<ExactValueEditor>(*pianoLnf, param, [safeThis]
     {
@@ -1288,7 +1315,7 @@ void DispersionPianoEditor::showExactValueCallout(juce::RangedAudioParameter& pa
             safeThis->repaint();
     });
     const auto localTargetArea = getLocalArea(&target, target.getLocalBounds());
-    juce::CallOutBox::launchAsynchronously(std::move(content), localTargetArea, this);
+    activeCallout = &juce::CallOutBox::launchAsynchronously(std::move(content), localTargetArea, this);
 }
 
 void DispersionPianoEditor::showPresetMenu(juce::Component& target)

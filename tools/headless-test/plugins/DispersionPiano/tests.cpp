@@ -340,13 +340,14 @@ void testMidiSpecAndAllParamSweep()
         m2.addEvent(juce::MidiMessage::noteOff(1, 48), 0);
         renderBlocks(m2, 40);
         const int heldVoices = proc.getActiveVoiceCount();
+        const bool pedalWasDown = proc.isSustainPedalDown();
         juce::MidiBuffer m3;
         m3.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
         renderBlocks(m3, 180);
-        if (heldVoices > 0 && proc.getActiveVoiceCount() == 0)
-            pass("CC 64 Sustain holds note after Note-Off and releases on pedal up");
+        if (heldVoices > 0 && pedalWasDown && !proc.isSustainPedalDown() && proc.getActiveVoiceCount() == 0)
+            pass("CC 64 Sustain holds note after Note-Off, mirrors isSustainPedalDown(), and releases on pedal up");
         else
-            fail("CC 64 Sustain behavior invalid");
+            fail("CC 64 Sustain behavior or atomic mirror invalid");
     }
 
     // 3. CC 123 (All Notes Off) & CC 120 (All Sound Off) silence cleanly

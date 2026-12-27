@@ -82,6 +82,7 @@ public:
     void enqueueUiMidiEvent(const dispersion::MidiEvent& ev) noexcept { uiMidiQueue.push(ev); }
     int readScopeSamples(float* dest, int maxCount) noexcept { return scopeBuffer.popBatch(dest, maxCount); }
     int getActiveVoiceCount() const noexcept { return engine != nullptr ? engine->getActiveVoiceCount() : 0; }
+    bool isSustainPedalDown() const noexcept { return engine != nullptr && engine->isSustainPedalDown(); }
     float getOutputPeakLevel() const noexcept { return outputPeakAtomic.load(std::memory_order_relaxed); }
 
     // Parameter accessors for custom editor

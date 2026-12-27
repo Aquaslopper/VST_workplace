@@ -54,11 +54,13 @@ private:
     std::unique_ptr<LatchControl> octDownButton;
     std::unique_ptr<LatchControl> octUpButton;
     std::unique_ptr<KeyboardDeck> keyboardDeck;
+    juce::Component::SafePointer<juce::CallOutBox> activeCallout;
 
     juce::String hoverText;
     bool sustainDown = false;
     int displayedOctave = 2; // C2 bottom key for immediate bass growl + mid piano access
     int lastVoiceCount = 0;
+    int lastSyncedPreset = -1;
 
     static constexpr int kWidth  = 1080;
     static constexpr int kHeight = 684;
