@@ -494,6 +494,35 @@ Not done, because it is a sound/behaviour decision rather than a fix:
 - Trimming the bus prediction, dropping to one plane, or skipping the board while
   silent all change what the instrument sounds like.
 
+### 8.7 Where the memory and the CPU actually go (measured, not estimated)
+
+`bench_cost.cpp` (sizes + ablation) and `bench_fixed.cpp` (fixed vs per-note cost):
+
+| RAM | |
+|---|---|
+| `sizeof(KeyCoeffs)` | 5112 B x 88 keys = 0.43 MB per coefficient slot |
+| `CoeffSet` | 0.44 MB, x3 slots = **1.33 MB** (three slots are the lock-free triple buffer for the coefficient swap - not removable without breaking RT safety) |
+| string delay lines | **0.24 MB** |
+| `prepare()` + `snapParameters()` total | **3.83 MB** (48 kHz, stiffness 0.50) |
+| of which modal arrays | 92 % of `KeyCoeffs` (`ModalString` 780 B x 6 per key): fixed size so the audio thread never allocates |
+
+| CPU (ms of CPU per second of audio, 48 kHz) | |
+|---|---|
+| idle, nothing played | 32 ms/s (**3.2 %**) |
+| 1 note | 154 ms/s (**15.4 %**) |
+| 25 notes | 286-357 ms/s (**28.6-35.7 %**) |
+| horizontal plane off | -34 % |
+| dispersion stages 8 -> 4 / -> 0 | -11 % / -26 % |
+| 1 unison string instead of 3 | -49 % |
+| room off, board level 0 | no measurable change |
+
+The per-note cost *is* the model: two polarisation planes, three unison strings
+and eight dispersion allpasses per string per plane. There is no allocation, no
+`exp`/`pow` in the per-sample path (`gd = exp(...)` is once per 8-sample chunk),
+no lock, and the coefficient slots are already a triple buffer. Every remaining
+lever (planes, strings, dispersion order, modal table size) changes the sound, so
+each one is an owner decision, not an optimisation a patch should make silently.
+
 ## 9. The sound burst in "Iron Cathedral" (open)
 
 The owner reported a nasty burst when playing the factory preset "Iron
