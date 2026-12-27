@@ -2563,6 +2563,89 @@
       "image": "assets/img/shots/deepverb.png",
       "imageLabel": "Editor screenshot",
       "assetMatch": "DeepVerb.vst3.7z"
+    },
+    {
+      "id": "ghostharp",
+      "name": "GhostHarp",
+      "tagline": "Tuned sympathetic string resonator",
+      "kind": "Effect",
+      "kindBadge": "Effect · Resonator",
+      "blurb": "Eight tuned feedback-comb strings per channel, in a chosen key, are excited by your audio. Claps, kicks, held pads and hum bloom into pitched, plucked ringing that decays like sympathetic harp strings — always in key, whatever the source.",
+      "highlights": [
+        "8 strings per channel (16 total), each a feedback comb tuned to a scale degree — excitation from either channel rings at its own pitches",
+        "Canonical repo feedback order per string: fractional-delay read, 15 Hz DC blocker, in-loop damping filter, 0.5-ceiling soft-clipper on the feedback product, then the write",
+        "Root (C–B), five scales (Major, Minor, Pentatonic Major/Minor, Chromatic) and three registers (Low/Mid/High); delay glide makes key changes pitch-bend instead of clicking",
+        "True T60 Decay knob (100 ms–8 s, skew centre 1.5 s): feedback gain is derived per string from the tuned frequency, so high strings die naturally faster",
+        "Bright controls the in-loop damping — from dark, fundamental-only hum to glassy harmonic shimmer; Spread pans the strings across the field, low left to high right",
+        "Mandatory ±2.0 output safety clamp, hostile-input sanitising, full float + double precision, block-size-invariant rendering"
+      ],
+      "chips": [
+        "8 tuned strings × 2 channels",
+        "5 scales · 12 roots · 3 registers",
+        "T60 decay 100 ms–8 s",
+        "In-loop soft-clipper + DC blocker"
+      ],
+      "sections": [
+        {
+          "title": "Tune",
+          "rows": [
+            [
+              "Root",
+              "C – B · default C",
+              "Key centre of the string bank; adds 0–11 semitones to the register base."
+            ],
+            [
+              "Scale",
+              "Major · Minor · Pentatonic Major · Pentatonic Minor · Chromatic · default Pentatonic Major",
+              "The eight string pitches. Pentatonic defaults guarantee every string is consonant with the root."
+            ],
+            [
+              "Register",
+              "Low · Mid · High · default Mid",
+              "Base pitch of the lowest string (MIDI 36 / 48 / 60)."
+            ]
+          ]
+        },
+        {
+          "title": "Ring",
+          "rows": [
+            [
+              "Decay",
+              "100 ms – 8 s · default 2 s",
+              "T60 ring time. Per-string feedback gain = exp(−6.908 / (f · T60)), clamped to 0.999 — the knob means what it says at every pitch."
+            ],
+            [
+              "Bright",
+              "0–100% · default 70%",
+              "In-loop damping. Low values leave a dark, fundamental-only hum; 100% disables damping for glassy harmonics."
+            ]
+          ]
+        },
+        {
+          "title": "Output",
+          "rows": [
+            [
+              "Spread",
+              "0–200% · default 100%",
+              "Stereo spread of the strings, low to high across the field. 0% centres every string."
+            ],
+            [
+              "Mix",
+              "0–100% · default 50%",
+              "Linear dry/wet sum. 0% is bit-exact dry; the effect is parallel by design, hence the 50% default."
+            ],
+            [
+              "Level",
+              "−24 to +24 dB · default 0 dB",
+              "Wet-path gain only, before the ±2.0 safety clamp."
+            ]
+          ]
+        }
+      ],
+      "sourceUrl": "https://github.com/Aquaslopper/VST_workplace/tree/main/plugins/GhostHarp",
+      "sourceLabel": "Source: plugins/GhostHarp",
+      "imageFallback": "assets/img/art/ghostharp.svg",
+      "assetMatch": "GhostHarp.vst3.7z"
     }
   ]
 }
