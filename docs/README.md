@@ -13,5 +13,6 @@
 | `architecture-layers.md` | Include layers, JUCE-free DSP headers, ODR prevention | New files/classes — **MANDATORY** |
 | `agent-roles.md` | `dsp-engineer` contract + reviewer checklist | DSP PRs — **MANDATORY** |
 | `external-references.md` | Where each rule came from; adopted / adapted / rejected | Questioning a rule |
+| `wirbel.md` | Wirbel design note: rotary topology, parameter record, safety case, test plan | Working on the Wirbel plugin |
 | `pr-199-audit-dispersion-piano.md` | Audit of the rejected PR #199 (safety findings, rule-by-rule evidence, verified JUCE sources) | Re-opening Dispersion Piano DSP work |
 | `PluginModernizePrompt.md` | Archive → `plugins/` modernization task | Modernizing a plugin |

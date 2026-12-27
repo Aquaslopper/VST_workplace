@@ -80,3 +80,6 @@ pluginval_Windows.zip
 
 # headless test harness artifacts
 tools/headless-test/build/
+
+# rendered demo audio (regenerate with tools/headless-test/plugins/Wirbel/render_demo.cpp)
+docs/wirbel-demo.wav
