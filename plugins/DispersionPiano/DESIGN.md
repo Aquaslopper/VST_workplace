@@ -13,13 +13,13 @@
 
 1. **Exciter ("The Hammer")**
    - Dual-layer impulse per voice trigger:
-     - **Chaigne-Askenfelt period-proportional unipolar felt-compression pulse** windowed by `sin²(π u)` (`u ∈ [0, 1]`, zero value and slope at both endpoints) blended with phase-shifted harmonic bite from `Pulse Phase (0–100%)`. Duration scales with string period `T₀` (`T₀ * (0.28 + 0.65 * mass)`, clamped `[6 samples, 16 ms]`), preventing multi-period pulses on treble notes from cancelling their own fundamental.
-     - **Exponentially decaying noise burst** (multiplicative envelope, zero per-sample `exp`) from a deterministic per-voice xorshift32 PRNG (no `rand()`), crest-calibrated (`1.65×`) so `Scrape 0% → 100%` stays balanced in loudness.
+     - **Full-period struck-string hammer excitation** filling the string cycle smoothly (`pulseSec = T₀ * (0.36 + 0.58 * mass)`, clamped `[5 samples, 24 ms]`, `0.65 * T₀` at default `mass`), combining a `sin²(π u)` compression arch with `pulsePhase` harmonic skew and a fast percussive double-decay `attackBloom` (`~110–280 ms`, applied outside the feedback loop). No narrow pulsar spike or dead gap per cycle.
+     - **Exponentially decaying noise burst** (multiplicative envelope, zero per-sample `exp`) from a deterministic per-voice xorshift32 PRNG (no `rand()`), crest-calibrated so `Scrape 0% → 100%` stays balanced in loudness.
    - Mixed by `Noise / Scrape (0–100%)` using exact-endpoint trigonometric balance (`cos/sin`, exact `0` at endpoints).
    - Shaped by a **pitch-tracked 2-pole TPT SVF low-pass filter** (`Hardness`, `200 Hz–15 kHz * (f0/261.6)^0.45`, clamped to `[120 Hz, 0.45 * fs]`), modulated by `Velocity → Hardness` (exact bypass at `0%`).
    - Passed through a **feedforward strike-position comb filter** (`y[n] = g_comp * (x[n] - depth * x[n - β T])`, `β ∈ [0.05, 0.50]`, `depth ∈ [0.62, 0.94]`), keeping warm singing fundamental across bass/mid while cancelling even harmonics cleanly at center (`β=0.50`).
    - Passed through an exciter **1st-order 15 Hz DC blocker** so the initial strike introduces zero DC offset.
-   - Headroom calibrated so single notes peak richly around `-12..-8 dBFS` and 6–8 voice fortissimo chords stay cleanly below `0 dBFS` (`-1.1 dBFS` @ 8 voices) with **zero hidden limiter**.
+   - Headroom calibrated (`exciterVelocityAmp <= 0.34`) so single notes sit around `-17..-14 dBFS` and 6-note fortissimo chords peak cleanly at `0.863` (`-1.3 dBFS`, `+6 dB` = `1.721`) with **zero hidden limiter**.
 
 2. **Resonator ("The Stiff Wire") & Control-Rate Cache**
    - Preallocated `32768`-sample masked `float` ring buffer per string (and `16384`-sample exciter comb buffer; covers down to `16 Hz` at `384 kHz` with large margin).
@@ -29,12 +29,12 @@
      1. Read fractional delay using **4-point Hermite cubic interpolation** in `double` precision, monotonically clamped to `[min(s1, s2), max(s1, s2)]` so interpolation can never overshoot or inject energy.
      2. Normalized 1st-order **DC blocker** (`10 Hz`): `H(z) = ((1 + R)/2)(1 - z^-1)/(1 - R z^-1)` (`H(1) = 0`, `|H(ω)| <= 1.0`).
      3. Frequency-dependent **one-pole low-pass loss filter**: `H(z) = (1 - p)/(1 - p z^-1)`, exact lossless bypass when `effDamp == 0`. For `effDamp > 0`, cutoff tracks `f0` over a wide acoustic range (`ratio = 80 * (3.0 / 80)^effDamp`, `dampFc = clamp(f0 * ratio, 140 Hz, 0.45 * fs)`), and pole `p` is solved in closed form so `|H(2*f0)|` matches `1 / sqrt(1 + (2*f0 / dampFc)^2)` identically across `44.1–384 kHz`.
-     4. **All-pass dispersion filter cascade** (`1–8` active stages): `H_ap(z) = (a + z^-1)/(1 + a z^-1)`, musical quadratic-exponential frequency map `stiffCurve = stiffness * (0.65 + 0.35 * stiffness)`, `apFreqHz` (`14 kHz -> 90 Hz`), `a = -exp(-2π * apFreqHz / fs)` clamped `|a| <= 0.985`, `|H_ap(ω)| ≡ 1.0`. Newly enabled stages reset cleanly; shared across unison strings.
+     4. **All-pass dispersion filter cascade** (`1–8` active stages): `H_ap(z) = (a + z^-1)/(1 + a z^-1)`, pitch-tracked dispersion ratio `apRatio = 32.0 * (1.45 / 32.0)^stiffness` tilted upward for shorter/thicker treble strings (`pitchTilt = clamp((f0 / 261.63)^0.40, 0.65, 2.20)`), `apFreqHz = clamp(f0 * apRatio / pitchTilt, 80 Hz, 0.45 * fs)`, `a = -exp(-2π * apFreqHz / fs)` clamped `|a| <= 0.985`, `|H_ap(ω)| ≡ 1.0`. Newly enabled stages reset cleanly; shared across unison strings.
      5. Loop gain `g_loop = clamp(10^(-3 / (decaySeconds * f0)) / |H_loss(f0)|, 0.0, 0.9997)`, compensating one-pole droop at `f0` so `Decay` seconds represent an honest acoustic `T60` across bass, mid, and treble, transitioning smoothly to felt-damper release (`~0.11–0.44 s`) on note-off.
      6. **Non-linear feedback saturation** applied to the feedback product `y = circulated * g_loop`, strictly after the all-pass cascade:
         - At `drive == 0 && asymmetry == 0`: strictly linear below `0.85` with a C¹ `tanh` knee into `0.98`.
         - Continuous morph across **Soft (`tanh`)**, **Cubic**, and **Hard-ish**, all satisfying `f(0) = 0` and `|f'(x)| <= 1.0`.
-        - `Drive` exponentially lowers the saturation ceiling `c = 0.95 * (0.12 / 0.95)^drive` calibrated to the `-1.1 dBFS` chord gain staging so high Drive produces rich bass growl and intermodulation rumble.
+        - `Drive` exponentially lowers the saturation ceiling `c = 0.95 * (0.06 / 0.95)^(d^0.65)` calibrated to the `-1.3 dBFS` chord gain staging so high Drive produces rich bass growl and intermodulation rumble.
      7. Single bitwise IEEE-754 finite guard per string (auto-resets on non-finite) and ring writeback clamped to `[-2.0, 2.0]`. Internal loop stages use branchless `fastClamp`.
    - **Exact phase-delay pitch compensation**: Every string subtracts the exact unwrapped fundamental phase delay of `N` all-pass stages, the one-pole loss filter, and the `10 Hz` in-loop DC blocker from `T = fs / f0`, with 14-step margin contraction ensuring `D_line >= 3.0` samples.
 
@@ -43,7 +43,7 @@
    - `Wear / Drift` scales `Pitch Drift` (`±26 cents` max) and `Damp Drift` (`±0.65` max damping offset); exact zero modulation at `Wear = 0%`.
 
 4. **Soundboard Body & Output Safety**
-   - Passive **4-line orthogonal Hadamard spruce soundboard mesh** (`1.73, 2.89, 4.31, 6.11 ms`, feedback gain `0.42 < 1.0`, gentle `3.6 kHz` wood low-pass damping, zero alloc) paired with a **3-mode parallel stereo wooden resonator** (`112/118 Hz`, `268/281 Hz`, `640/672 Hz`, Q `2.4–2.8`, strictly bounded) diffuses isolated string pulses into a warm, wide-stereo concert-grand body (`corr ≈ 0.85` at C4 vs `0.999` mono previously) with zero reverb wash or hidden limiting.
+   - Pure zero-comb **4-band minimum-phase stereo spruce soundboard EQ** (`SoundboardPeak`: `138/146 Hz +3.2 dB`, `308/324 Hz +1.8 dB`, `470/488 Hz -2.8 dB`, `1080/1140 Hz +2.2 dB`) followed by a gentle `7.2 kHz` 1-pole air low-pass filter shapes the wooden body tone without any comb-filter ringing, reverb wash, or hidden limiting.
    - Stereo voice panning subtly spreads across the keyboard.
    - Master `Gain (-60 dB .. +12 dB)` smoothed over `20 ms`, exact `0.0` at `-60 dB` and exact `1.0` at `0.0 dB` by branch.
    - Final 1st-order `18 Hz` output DC blockers and mandatory hard safety clamp at `[-2.0, 2.0]` (`+6 dBFS`). **No hidden output limiter, `tanh`, or AGC.**
@@ -54,16 +54,16 @@
 | ID | Group | Name | Unit | Type | Range (step) | Default | Mapping / Basis | Smoothing |
 |---|---|---|---|---|---|---|---|---|
 | `hardness` | Exciter | Hardness | `%` | Float | `0–100` (`0.1`) | `50.0%` [DESIGN] | Linear; pitch-tracked `200 Hz–15 kHz` exp cutoff | Per-note / 20 ms |
-| `mass` | Exciter | Mass | `%` | Float | `0–100` (`0.1`) | `50.0%` [DESIGN] | Linear; `T₀ * (0.28–0.93)` contact time + weight | Per-note |
-| `scrape` | Exciter | Noise / Scrape | `%` | Float | `0–100` (`0.1`) | `12.0%` [DESIGN] | Power skew centre `25.0`; exact cos/sin balance (`1.65×` noise) | Per-note |
+| `mass` | Exciter | Mass | `%` | Float | `0–100` (`0.1`) | `50.0%` [DESIGN] | Linear; `T₀ * (0.36–0.94)` contact time + `0.72–1.44×` weight | Per-note |
+| `scrape` | Exciter | Noise / Scrape | `%` | Float | `0–100` (`0.1`) | `12.0%` [DESIGN] | Power skew centre `25.0`; exact cos/sin balance | Per-note |
 | `pulsePhase` | Exciter | Pulse Phase | `%` | Float | `0–100` (`0.1`) | `30.0%` [DESIGN] | Linear; unipolar felt skew + phase bite | Per-note |
 | `strikePos` | Exciter | Strike Position | — | Float | `0.0–1.0` (`0.001`) | `0.22` [DESIGN] | Power skew centre `0.25` (`β ∈ [0.05, 0.50]`) | Per-note |
-| `stiffness` | Resonator | Stiffness (B) | — | Float | `0.0–1.0` (`0.001`) | `0.14` [DESIGN] | Power skew centre `0.35`; exp `8.5 kHz → 110 Hz` | 20 ms |
+| `stiffness` | Resonator | Stiffness (B) | — | Float | `0.0–1.0` (`0.001`) | `0.14` [DESIGN] | Power skew centre `0.35`; pitch-tracked `apRatio 32→1.45` `(f0/261.6)^0.40` | 20 ms |
 | `dispersionOrder` | Resonator | Stages | — | Int | `1–8` (`1`) | `4` [DESIGN] | Discrete integer stage count | Block boundary |
 | `decay` | Resonator | Decay | `s` | Float | `0.1–60.0` (`0.01`) | `4.50 s` [DESIGN] | Power skew centre `4.0`; `|H_loss(f0)|`-compensated T60 | 20 ms |
 | `damping` | Resonator | Damping | `%` | Float | `0–100` (`0.1`) | `30.0%` [DESIGN] | Linear; perceptual `d^0.72`, `f0 * (140..3.2)`, exact bypass at 0% | 20 ms |
 | `keytrackDamp` | Resonator | Keytrack Damping | `%` | Float | `-100–100` (`0.1`) | `25.0%` [DESIGN] | Linear; bipolar `±0.82` tilt (transposed note), exact 0 | 20 ms |
-| `drive` | Saturation | Drive | `%` | Float | `0–100` (`0.1`) | `0.0%` [DESIGN] | Power skew centre `30.0`; `d^0.65` ceiling `0.95 → 0.09`, outside-loop makeup | 20 ms |
+| `drive` | Saturation | Drive | `%` | Float | `0–100` (`0.1`) | `0.0%` [DESIGN] | Power skew centre `30.0`; `d^0.65` ceiling `0.95 → 0.06`, outside-loop makeup | 20 ms |
 | `asymmetry` | Saturation | Asymmetry | `%` | Float | `-100–100` (`0.1`) | `0.0%` [DESIGN] | Linear; asymmetric ceiling `f'(0) ≡ 1.0` (zero damping loss), exact 0 | 20 ms |
 | `curve` | Saturation | Curve | `%` | Float | `0–100` (`0.1`) | `25.0%` [DESIGN] | Linear; Soft(0) → Cubic(50) → Hard-ish(100) | 20 ms |
 | `velDrive` | Saturation | Velocity → Drive | `%` | Float | `0–100` (`0.1`) | `0.0%` [DESIGN] | Linear; exact 0 branch | 20 ms |

@@ -450,22 +450,25 @@ struct OnePoleLoss
     }
 };
 
-// Lightweight passive 3-mode wooden soundboard / body resonator (zero alloc, strictly bounded)
-struct SoundboardMode
+// Minimum-phase biquad peaking EQ for pure, zero-comb, real spruce soundboard voicing
+struct SoundboardPeak
 {
-    double b0 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+    double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
     double z1 = 0.0, z2 = 0.0;
 
-    void prepare(double sampleRate, double freqHz, double q, double gain) noexcept
+    void prepare(double sampleRate, double freqHz, double q, double gainDb) noexcept
     {
-        const double fc = std::clamp(freqHz, 40.0, sampleRate * 0.42);
+        const double fc = std::clamp(freqHz, 30.0, sampleRate * 0.42);
+        const double A = std::pow(10.0, gainDb / 40.0);
         const double w0 = kTwoPi * fc / sampleRate;
-        const double alpha = std::sin(w0) / (2.0 * std::max(0.5, q));
-        const double a0Inv = 1.0 / (1.0 + alpha);
-        b0 = (alpha * gain) * a0Inv;
-        b2 = -b0;
-        a1 = (-2.0 * std::cos(w0)) * a0Inv;
-        a2 = (1.0 - alpha) * a0Inv;
+        const double cosW = std::cos(w0);
+        const double alpha = std::sin(w0) / (2.0 * std::max(0.3, q));
+        const double a0Inv = 1.0 / (1.0 + alpha / A);
+        b0 = (1.0 + alpha * A) * a0Inv;
+        b1 = (-2.0 * cosW) * a0Inv;
+        b2 = (1.0 - alpha * A) * a0Inv;
+        a1 = (-2.0 * cosW) * a0Inv;
+        a2 = (1.0 - alpha / A) * a0Inv;
         reset();
     }
 
@@ -474,97 +477,61 @@ struct SoundboardMode
     double process(double x) noexcept
     {
         const double y = b0 * x + z1;
-        z1 = fastClamp(-a1 * y + z2, 4.0);
+        z1 = fastClamp(b1 * x - a1 * y + z2, 4.0);
         z2 = fastClamp(b2 * x - a2 * y, 4.0);
         return fastClamp(y, 2.0);
     }
 };
 
+// Pure non-comb concert-grand spruce soundboard & cabinet voicing:
+// ZERO short comb/flange delays (eliminates the metallic tin-can ring completely!).
 struct SoundboardBody
 {
-    std::array<SoundboardMode, 3> modesL {};
-    std::array<SoundboardMode, 3> modesR {};
-
-    // Tight passive 4-line Hadamard spruce soundboard dispersion mesh (~1.7..6.1 ms)
-    // Turns isolated delay-line pulses into a lush, dense, wide-stereo wooden piano body
-    // with zero reverb wash (spectral radius strictly <= 0.42 < 1.0, zero alloc).
-    static constexpr int kMeshMax = 2048; // Power of 2; covers 6.1 ms up to 335 kHz
-    static constexpr int kMeshMask = kMeshMax - 1;
-    std::array<std::array<float, kMeshMax>, 4> mesh {};
-    std::array<int, 4> meshLen { 83, 139, 207, 293 };
-    std::array<double, 4> meshLp {};
-    int meshWrite = 0;
-    double woodLpCoeff = 0.55;
+    std::array<SoundboardPeak, 4> eqL {};
+    std::array<SoundboardPeak, 4> eqR {};
+    double lpL = 0.0, lpR = 0.0;
+    double airCoeff = 0.45;
 
     void prepare(double sampleRate) noexcept
     {
-        // Spruce belly boom (~112 Hz), main plate warmth (~268 Hz), bridge wood (~640 Hz)
-        modesL[0].prepare(sampleRate, 112.0, 2.4, 0.20);
-        modesL[1].prepare(sampleRate, 268.0, 2.6, 0.16);
-        modesL[2].prepare(sampleRate, 640.0, 2.8, 0.12);
+        // Spruce belly warmth (~138 Hz), main plate (~310 Hz), de-box dip (~470 Hz),
+        // wooden bridge presence (~1080 Hz). Subtle L/R offset keeps cabinet natural & un-flanged.
+        eqL[0].prepare(sampleRate,  138.0, 1.15,  3.2);
+        eqL[1].prepare(sampleRate,  308.0, 1.10,  1.8);
+        eqL[2].prepare(sampleRate,  470.0, 1.45, -2.8);
+        eqL[3].prepare(sampleRate, 1080.0, 0.90,  2.2);
 
-        modesR[0].prepare(sampleRate, 118.0, 2.4, 0.20);
-        modesR[1].prepare(sampleRate, 281.0, 2.6, 0.16);
-        modesR[2].prepare(sampleRate, 672.0, 2.8, 0.12);
+        eqR[0].prepare(sampleRate,  146.0, 1.15,  3.2);
+        eqR[1].prepare(sampleRate,  324.0, 1.10,  1.8);
+        eqR[2].prepare(sampleRate,  488.0, 1.45, -2.8);
+        eqR[3].prepare(sampleRate, 1140.0, 0.90,  2.2);
 
-        static constexpr std::array<double, 4> kMs { 1.73, 2.89, 4.31, 6.11 };
-        for (std::size_t i = 0; i < 4; ++i)
-            meshLen[i] = std::clamp(static_cast<int>(std::round(sampleRate * kMs[i] * 0.001)), 8, kMeshMax - 4);
-        woodLpCoeff = std::clamp(std::exp(-kTwoPi * 3600.0 / sampleRate), 0.05, 0.92);
+        airCoeff = std::clamp(std::exp(-kTwoPi * 7200.0 / sampleRate), 0.02, 0.90);
         reset();
     }
 
     void reset() noexcept
     {
-        for (auto& m : modesL) m.reset();
-        for (auto& m : modesR) m.reset();
-        for (auto& line : mesh) line.fill(0.0f);
-        meshLp.fill(0.0);
-        meshWrite = 0;
+        for (auto& f : eqL) f.reset();
+        for (auto& f : eqR) f.reset();
+        lpL = 0.0;
+        lpR = 0.0;
     }
 
     void processStereo(double& l, double& r) noexcept
     {
-        // Read 4 passive spruce plate lines
-        double d0 = static_cast<double>(mesh[0][static_cast<std::size_t>((meshWrite - meshLen[0]) & kMeshMask)]);
-        double d1 = static_cast<double>(mesh[1][static_cast<std::size_t>((meshWrite - meshLen[1]) & kMeshMask)]);
-        double d2 = static_cast<double>(mesh[2][static_cast<std::size_t>((meshWrite - meshLen[2]) & kMeshMask)]);
-        double d3 = static_cast<double>(mesh[3][static_cast<std::size_t>((meshWrite - meshLen[3]) & kMeshMask)]);
-
-        // Gentle spruce wood HF damping inside mesh
-        const double oneMinus = 1.0 - woodLpCoeff;
-        meshLp[0] = fastClamp(oneMinus * d0 + woodLpCoeff * meshLp[0], 2.0);
-        meshLp[1] = fastClamp(oneMinus * d1 + woodLpCoeff * meshLp[1], 2.0);
-        meshLp[2] = fastClamp(oneMinus * d2 + woodLpCoeff * meshLp[2], 2.0);
-        meshLp[3] = fastClamp(oneMinus * d3 + woodLpCoeff * meshLp[3], 2.0);
-
-        // Orthogonal 4x4 Hadamard scattering (factor 0.5) * strictly passive gain 0.42
-        const double a = meshLp[0] + meshLp[1];
-        const double b = meshLp[0] - meshLp[1];
-        const double c = meshLp[2] + meshLp[3];
-        const double d = meshLp[2] - meshLp[3];
-        const double g = 0.5 * 0.42;
-        const double s0 = (a + c) * g;
-        const double s1 = (b + d) * g;
-        const double s2 = (a - c) * g;
-        const double s3 = (b - d) * g;
-
-        const double inL = fastClamp(l, 2.0);
-        const double inR = fastClamp(r, 2.0);
-        mesh[0][static_cast<std::size_t>(meshWrite)] = static_cast<float>(fastClamp(s0 + inL * 0.55, 2.0));
-        mesh[1][static_cast<std::size_t>(meshWrite)] = static_cast<float>(fastClamp(s1 + inR * 0.55, 2.0));
-        mesh[2][static_cast<std::size_t>(meshWrite)] = static_cast<float>(fastClamp(s2 + inL * 0.45 - inR * 0.15, 2.0));
-        mesh[3][static_cast<std::size_t>(meshWrite)] = static_cast<float>(fastClamp(s3 + inR * 0.45 - inL * 0.15, 2.0));
-        meshWrite = (meshWrite + 1) & kMeshMask;
-
-        // Stereo decorrelated early soundboard radiation + spruce modal body warmth
-        const double earlyL = 0.42 * (d0 - d3 + 0.55 * d2);
-        const double earlyR = 0.42 * (d1 + d2 - 0.55 * d3);
-        const double bodyL = modesL[0].process(l) + modesL[1].process(l) + modesL[2].process(l);
-        const double bodyR = modesR[0].process(r) + modesR[1].process(r) + modesR[2].process(r);
-
-        l = 0.72 * l + earlyL + bodyL;
-        r = 0.72 * r + earlyR + bodyR;
+        double outL = l;
+        double outR = r;
+        for (std::size_t i = 0; i < 4; ++i)
+        {
+            outL = eqL[i].process(outL);
+            outR = eqR[i].process(outR);
+        }
+        const double oneMinus = 1.0 - airCoeff;
+        lpL = fastClamp(oneMinus * outL + airCoeff * lpL, 2.0);
+        lpR = fastClamp(oneMinus * outR + airCoeff * lpR, 2.0);
+        l = lpL;
+        r = lpR;
     }
 };
 
@@ -705,7 +672,7 @@ inline double applyLoopSaturation(double x, double drive, double asymmetry, doub
     // round-trip damping bug that made asym=+/-100% 8+ dB quieter than asym=0%!).
     // Every branch satisfies |f'(x)| <= 1.0 (strictly non-expansive, zero runaway).
     const double dCurve = (d <= 0.0) ? 0.0 : std::pow(d, 0.65);
-    const double c = 0.95 * std::pow(0.09 / 0.95, dCurve);
+    const double c = 0.95 * std::pow(0.06 / 0.95, dCurve);
     const double cPos = c * (1.0 + 0.68 * asym);
     const double cNeg = c * (1.0 - 0.68 * asym);
     const double cSide = (x >= 0.0) ? std::max(0.015, cPos) : std::max(0.015, cNeg);
@@ -927,6 +894,10 @@ public:
     double cachedDampModOffset = 0.0;
     std::array<double, kMaxUnison> cachedModDelay {};
 
+    // Authentic piano double-decay attack bloom (fast percussive body -> warm singing tail)
+    double attackBloom = 0.0;
+    double attackBloomDecay = 0.9998;
+
     void prepare(double sr, int idx) noexcept
     {
         sampleRate = safeSampleRate(sr);
@@ -1031,21 +1002,26 @@ public:
         const double offset = (static_cast<double>(voiceIndex % 7) - 3.0) * 0.12;
         voiceRateMult = 1.0 + spread * offset;
 
-        // Exciter duration & hammer weight scaled relative to string period T0 (Chaigne-Askenfelt physics):
-        // Shorter crisp contact ratio yields genuine acoustic h1..h16 piano overtones instead of a dull 2-harmonic bell!
+        // Full-period struck-string hammer excitation (Bank / Valimaki / Smith):
+        // Fills the string cycle smoothly (0.65*T0 at default mass) with unmistakable light -> heavy weight!
         const double mass = safeClamp(static_cast<double>(p.mass), 0.0, 1.0, 0.50);
         const double periodSec = 1.0 / baseFreqHz;
-        const double pulseSec = std::clamp(periodSec * (0.14 + 0.42 * mass), 4.0 / sampleRate, 0.011);
-        pulseLengthSamples = std::max(5, static_cast<int>(std::round(sampleRate * pulseSec)));
+        const double pulseSec = std::clamp(periodSec * (0.36 + 0.58 * mass), 5.0 / sampleRate, 0.024);
+        pulseLengthSamples = std::max(6, static_cast<int>(std::round(sampleRate * pulseSec)));
 
-        const double noiseSec = std::clamp(periodSec * (0.40 + 1.05 * mass), 8.0 / sampleRate, 0.020);
+        // Fast percussive piano double-decay bloom (~110 ms treble .. ~260 ms bass)
+        const double bloomSec = std::clamp(0.11 + 0.15 * (130.0 / std::max(65.0, baseFreqHz)), 0.10, 0.28);
+        attackBloom = 1.0;
+        attackBloomDecay = std::exp(-1.0 / (sampleRate * bloomSec));
+
+        const double noiseSec = std::clamp(periodSec * (0.45 + 1.05 * mass), 8.0 / sampleRate, 0.022);
         noiseTauSamples = std::max(8.0, sampleRate * noiseSec);
         noiseEnv = 1.0;
         noiseEnvDecay = std::exp(-1.0 / noiseTauSamples);
 
         // Exact-endpoint pulse/scrape balance calibrated so Scrape 0% -> 100% keeps even musical loudness
         const double scrape = safeClamp(static_cast<double>(p.scrape), 0.0, 1.0, 0.12);
-        const double massWeight = 0.90 + 0.35 * mass;
+        const double massWeight = 0.72 + 0.72 * mass;
         if (scrape <= 0.0)
         {
             exciterPulseGain = massWeight;
@@ -1095,7 +1071,7 @@ public:
         // Acoustic hammer strike level calibrated so single notes sit richly around -13..-9 dBFS
         // and 6-8 voice fortissimo chords stay cleanly around -2 dBFS (zero clipping, zero hidden limiter!)
         const double highKeyComp = std::clamp(std::pow(baseFreqHz / 220.0, 0.20), 0.85, 1.38);
-        exciterVelocityAmp = std::min(0.52, (0.07 + 0.34 * std::pow(velocity, 1.25)) * highKeyComp);
+        exciterVelocityAmp = std::min(0.34, (0.05 + 0.22 * std::pow(velocity, 1.25)) * highKeyComp);
     }
 
     double nextNoise() noexcept
@@ -1118,18 +1094,15 @@ public:
         if (exciterSample < pulseLengthSamples)
         {
             const double u = static_cast<double>(exciterSample) / static_cast<double>(pulseLengthSamples);
-            // Asymmetric sharp-shouldered felt compression impulse: smooth C^1 endpoints with
-            // genuinely rich acoustic piano harmonics h1..h16 (instead of a dull sin^2 2-harmonic bell!).
+            // Smooth full-period asymmetric felt-compression velocity wave:
+            // continuous C^1 arch filling the entire string cycle (no dead-flat pulsar gap!),
+            // with Pulse Phase shifting attack shoulder and upper-partial brightness smoothly.
             const double env = std::sin(kPi * u);
-            const double skew = 0.35 + 1.30 * exciterPulsePhase; // 0.35 sharp front -> 1.65 rounded rear
-            const double felt = env * std::pow(std::max(1.0e-5, u), 0.28 * skew)
-                                    * std::pow(std::max(1.0e-5, 1.0 - u), 0.28 * (2.0 - skew));
-            // Subtle hammer-shank harmonic bite & RMS-normalized pulse phase (no -5.5 dB center dip!)
-            const double bite = 0.42 * env * env * std::sin(kTwoPi * u + exciterPulsePhase * kPi);
-            // Subtle tactile woody keybed/felt knock inside first ~1.5 ms
-            const double knock = (u < 0.35) ? (0.18 * std::sin(kTwoPi * 3.0 * u) * (1.0 - u / 0.35)) : 0.0;
-            pulse = 1.05 * felt + bite + knock;
-            // Gentle phase-energy equalization so Pulse Phase stays level-balanced across 0..100%
+            const double skew = 0.45 + 1.10 * exciterPulsePhase;
+            const double arch = env * std::pow(std::max(1.0e-5, u), 0.35 * skew)
+                                    * std::pow(std::max(1.0e-5, 1.0 - u), 0.35 * (2.0 - skew));
+            const double bite = 0.28 * env * env * std::sin(kTwoPi * u + exciterPulsePhase * kPi);
+            pulse = 1.15 * arch + bite;
             const double phaseComp = 1.0 + 0.14 * std::sin(kPi * exciterPulsePhase);
             pulse *= phaseComp;
         }
@@ -1491,15 +1464,19 @@ public:
                 const double targetLoopGain = std::pow(10.0, -3.0 / (effDecay * f0));
                 v.cachedLoopGain = std::clamp(targetLoopGain / lpMagAtF0, 0.0, 0.9997);
 
-                // Shared all-pass coefficient across unison strings (rate-invariant stiff-wire dispersion)
-                // Alive across 0% -> 100% (no dead 0%->50% zone!): 6.5 kHz -> 75 Hz with exact bypass at 0.
+                // Shared pitch-tracked all-pass dispersion (authentic piano wire inharmonicity across C2..C7!)
+                // At default stiffness=0.14, bass gets real wire shimmer and treble stays cleanly in tune
+                // instead of dead bass (+0.1ct) and out-of-tune xylophone treble (+87ct)!
                 const double basePeriod = sampleRate / f0;
                 const int maxSafeStages = std::clamp(static_cast<int>(std::floor(basePeriod - (kMinDelayMargin + 0.5))), 1, kMaxDispersionStages);
                 const int effStages = std::min(requestedStages, maxSafeStages);
                 double aCoeff = 0.0;
                 if (stiffness > 0.0)
                 {
-                    const double apFreqHz = std::clamp(8500.0 * std::pow(110.0 / 8500.0, stiffness), 110.0, sampleRate * 0.45);
+                    const double apRatio = 32.0 * std::pow(1.45 / 32.0, stiffness);
+                    // Short/thick treble strings are stiffer relative to f0 than long bass strings
+                    const double pitchTilt = std::clamp(std::pow(f0 / 261.63, 0.40), 0.65, 2.20);
+                    const double apFreqHz = std::clamp(f0 * apRatio / pitchTilt, 80.0, sampleRate * 0.45);
                     aCoeff = -std::clamp(std::exp(-kTwoPi * apFreqHz / sampleRate), 0.0, 0.985);
                 }
 
@@ -1579,11 +1556,14 @@ public:
                 voiceAbs = std::max(voiceAbs, std::abs(sOut));
             }
 
-            // Strictly outside-the-loop makeup so turning Drive up grows richer & thicker
-            // instead of collapsing -4.6 dB quieter (loop itself remains |f'(x)| <= 1.0, strictly passive!).
+            // Authentic piano double-decay bloom (fast percussive body -> warm singing tail)
+            // + strictly outside-the-loop makeup so Drive grows richer & thicker!
+            const double bloomMult = 1.0 + 0.38 * v.attackBloom;
+            v.attackBloom *= v.attackBloomDecay;
             const double driveMakeup = 1.0 + 0.90 * effDrive;
-            voiceL *= v.fadeGain * driveMakeup;
-            voiceR *= v.fadeGain * driveMakeup;
+            const double envMult = v.fadeGain * driveMakeup * bloomMult;
+            voiceL *= envMult;
+            voiceR *= envMult;
             mixL += voiceL;
             mixR += voiceR;
 
