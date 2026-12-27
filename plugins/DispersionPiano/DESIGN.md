@@ -273,5 +273,93 @@ vendored core's parameter ranges. Retained from the reviewed work: the
 and the `allNotesOff()` pending-note-on cancellation. The full CMake/VST3 build
 and editor render remain unverified in the headless sandbox for the reasons above.
 
-## 6. Third-Party Attribution
+## 6. Loop-safety devices — soft-clippers and state bounds
+
+Design note (written before the code, `docs/agent-workflow.md` §5). Scope: every
+feedback path in the engine gets a static, level-transparent bound plus a
+magnitude clamp on its recursive state. No parameter, range, default, skew, XML
+tag, preset or UI item changes.
+
+### 6.1 Loop inventory (topology / gain map)
+
+| # | Loop | Where the energy is stored | Device |
+|---|---|---|---|
+| 1 | String waveguide, vertical plane | `Chorus::buf[i]` delay line, closed at the bridge junction (`vJ`) | `softClipLoop()` on the write-back `vJ - vplus[i]` |
+| 2 | String waveguide, horizontal plane | `Chorus::bufH[i]` | `softClipLoop()` on `vH - hplus[i]` |
+| 3 | Modal string, vertical | `q1/q2[i][j]` mode recursion | `sanitizeState()` on `q1`; `vJ1/vJ2` sanitised |
+| 4 | Modal string, horizontal | `q1H/q2H[i][j]`, `vH1/vH2` | same |
+| 5 | Rear duplex segment | `dq1/dq2[j]`, force returned into `frk[s][0]` | `sanitizeState()` on `dq1` |
+| 6 | Soundboard modal bank | `boardS1_/boardS2_[k]`, velocity `v` → `vbRing_` → string junction `vb` | `sanitizeState()` on both states, `softClipLoop()` on `v` |
+| 7 | Room FDN | `fdn_[i]` lines, absorption `fdnAbs_[i]` | `softClipLoop()` + 12 Hz in-loop DC blocker on the write, `sanitizeState()` on `fdnAbs_` |
+| 8 | Output EQ (IIR state) | `eqS_[ch][section][2]` | `sanitizeState()` on both delays |
+
+Loops 3–6 are coupled back into the strings (`Engine.inc` `duplexStep()` →
+`frk[s][0]`, board `v` → `vb[]` → `vJ`), so 1–6 form one coupled network; every
+node in it is now bounded.
+
+### 6.2 The shaper
+
+`aether/include/aether/Safety.h`, header-only, branch-light, allocation-free:
+
+- `softClipLoop(x)`: bitwise non-finite test → `0` (`/fp:fast`-safe, `AGENTS.md`
+  §7); below `6.0` it returns `x` **unchanged**; above, `6 + 2·tanh((|x|-6)/2)`,
+  odd-symmetric, asymptote `8.0`, C¹ at the knee.
+- `sanitizeState(v)`: `(v >= -100 && v <= 100) ? v : 0` — the exact form
+  `AGENTS.md` §7 prescribes for biquad/filter state.
+
+**Basis for `6.0 / 8.0`** (`docs/parameter-rules.md` §7 requires a basis per
+value): `8.0` is the core's existing blow-up sanitiser (`Engine.inc`, samples
+outside `±8.0` are written as `0`), which this file already documents as
+"beyond any musical level". The knee is placed 2 dB-group below it, so the
+shaper is an exact identity for every level the engine currently plays and can
+only engage inside the region the core already treats as a fault. `100.0` is the
+value `AGENTS.md` §7 names for state clamping.
+
+### 6.3 Loop-energy argument (`docs/audio-safety.md` §1.3)
+
+- Every delay-line loop (`buf`, `bufH`, `fdn_`) now has bounded storage:
+  `|written| < 8.0` at every sample, so the circulating energy cannot exceed
+  `N · 64` for a line of length `N` regardless of coefficients.
+- Loop gains stay below unity independently: the waveguide loss filter satisfies
+  `|H(e^{jω})| ≤ 0.999995` for all ω by the passivity invariant in
+  `applyRealtimeCoreParams`, the junction factor is `1/(1 + yR·sumZ) ≤ 1` with
+  `yR ≥ 0`, and the dispersion cascade is allpass. Modal, duplex and board poles
+  are `|r| < 1`. The clamps are therefore a *fault* bound, not part of normal
+  operation.
+- The shaper is odd, so it injects no DC; every loop's DC gain is `< 1`
+  (waveguide `g0 ≤ 0.999999`, modal/board pole radii `< 1`), so a DC offset
+  cannot integrate.
+
+**Accepted deviation, stated explicitly:** `docs/DSP_RULES.md` §1/§3 ask for a
+1st-order 10–20 Hz highpass *inside* every feedback loop. In the tuned loops
+(waveguide, modal, duplex, board) that filter's phase is not negligible: at
+27.5 Hz a 10 Hz one-pole HP contributes ≈ −70°, which would retune the bass
+strings — i.e. it would change the instrument's sound, which
+`docs/agent-workflow.md` §4 forbids outside a sound issue. It is therefore
+applied only where it is phase-safe (the room FDN, a 12 Hz in-loop HP) and the
+DC requirement is met in the tuned loops by construction: odd shaper (no DC
+generated) + `|H(1)| < 1` (any DC present decays) + bounded state (any offset
+stays bounded). If the user wants a literal in-loop HP on the tuned loops, that
+is a sound change and needs their decision.
+
+### 6.4 Real-time safety (`AGENTS.md` §3)
+
+No allocation, locks, I/O or exceptions. New state is fixed-size arrays
+(`fdnDcX_/fdnDcY_[kMaxFdnLines]`, coefficients in `prepare()`), zeroed in
+`reset()`. Cost is one bit test + one compare per loop write on the common path.
+
+### 6.5 Test plan — pass criteria fixed *before* running (`audio-safety.md` §2.5)
+
+The headless harness is **not run** for this change (user instruction). Criteria
+for whoever runs it, unchanged by results:
+1. peak `≤ 2.0` and no `±8` zeroing in 30 s renders at every parameter endpoint;
+2. no sample of a default-patch render differs from `main` (the shaper must be
+   inert at musical levels — bit-identical is the acceptance test);
+3. decay gate: post-excitation energy falls monotonically, no plateau;
+4. state clamps never fire on a default-patch render (count them; must be 0).
+
+Any criterion that fails is a DSP defect, not a threshold to move
+(`docs/DSP_RULES.md` §6).
+
+## 7. Third-Party Attribution
 - `plugins/DispersionPiano/source/aether/` is derived from **`p-schulz/AETHERHAMMER`** (`https://github.com/p-schulz/AETHERHAMMER`), **MIT License**, `Copyright (c) 2026 Patrick Schulz`. See `plugins/DispersionPiano/source/aether/LICENSE-AETHERHAMMER-MIT.txt`.
