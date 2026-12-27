@@ -419,7 +419,7 @@ AETHER_INLINE std::array<double, kNumKeys> computeTuning(const InstrumentDesc& d
     return f;
 }
 
-AETHER_INLINE bool designAll(const InstrumentDesc& d, const DesignParams& p, CoeffSet& out, DesignCache* cache, const std::atomic<bool>* abortFlag) {
+AETHER_INLINE void designAll(const InstrumentDesc& d, const DesignParams& p, CoeffSet& out, DesignCache* cache) {
     out.fs = p.fs;
     out.quality = p.quality;
     const double fs = p.fs;
@@ -428,11 +428,6 @@ AETHER_INLINE bool designAll(const InstrumentDesc& d, const DesignParams& p, Coe
     const int nfitMax = dispFitPartialsFor(p.quality);
 
     for (int k = 0; k < kNumKeys; ++k) {
-        // Cooperative cancellation (host prepare path): abandon the
-        // half-designed set before starting another key. The caller must
-        // not publish 'out' when this returns false.
-        if (abortFlag != nullptr && abortFlag->load(std::memory_order_relaxed))
-            return false;
         const KeySpec& ks = d.keys[k];
         KeyCoeffs& kc = out.keys[k];
         const int ns = std::clamp(ks.numStrings, 1, kMaxStringsPerKey);
@@ -681,6 +676,5 @@ AETHER_INLINE bool designAll(const InstrumentDesc& d, const DesignParams& p, Coe
     designOutput(d, op, out.out);
     // the case is driven by the board velocity: same normalisation as the low band
     out.out.caseFromBoard *= float(b.modalMass / kRefModalMass);
-    return true;
 }
 

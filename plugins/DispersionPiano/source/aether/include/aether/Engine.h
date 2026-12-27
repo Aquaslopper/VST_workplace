@@ -75,13 +75,6 @@ public:
     // Control thread. Returns true if a new set was published.
     bool updateCoefficients();
 
-    // Cooperative cancellation for an in-flight updateCoefficients() design
-    // (checked per key inside designAll). prepare() raises this so it can
-    // replace the CoeffSet slots without freeing the set a control-thread
-    // design is currently writing through; clear it once design has stopped.
-    void requestDesignAbort() noexcept { designAbort_.store(true, std::memory_order_relaxed); }
-    void clearDesignAbort() noexcept { designAbort_.store(false, std::memory_order_relaxed); }
-
     // State (versioned JSON). paramValues (kNumParams entries) overrides the
     // stored values, e.g. to save requested rather than device-capped values.
     std::string getState(const float* paramValues = nullptr) const;
@@ -210,7 +203,6 @@ private:
     // parameters
     std::atomic<float> params_[kNumParams];
     std::atomic<bool> dirty_{true};
-    std::atomic<bool> designAbort_{false};
 
     // coefficients (triple buffer)
     std::unique_ptr<CoeffSet> slots_[3];

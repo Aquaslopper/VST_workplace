@@ -1,6 +1,5 @@
 #include "PluginProcessor.h"
 #include "DispersionPianoEditor.h"
-#include <juce_dsp/juce_dsp.h>
 
 #include <algorithm>
 #include <cmath>
@@ -347,8 +346,6 @@ PluginProcessor::~PluginProcessor()
 
 void PluginProcessor::timerCallback()
 {
-    if (stiffnessParam == nullptr)
-        return;
     const float v = stiffnessParam->get();
     if (std::abs(v - lastSentStiffness) > 0.005f)
     {
@@ -394,7 +391,7 @@ const juce::String PluginProcessor::getName() const { return JucePlugin_Name; }
 bool PluginProcessor::acceptsMidi() const { return true; }
 bool PluginProcessor::producesMidi() const { return false; }
 bool PluginProcessor::isMidiEffect() const { return false; }
-double PluginProcessor::getTailLengthSeconds() const { return 60.0; } // covers max Decay (60 s): no truncated host bounces
+double PluginProcessor::getTailLengthSeconds() const { return 12.0; }
 
 int PluginProcessor::getNumPrograms() { return 1; }
 int PluginProcessor::getCurrentProgram() { return 0; }
@@ -411,18 +408,10 @@ void PluginProcessor::changeProgramName(int index, const juce::String& newName)
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    juce::ignoreUnused(samplesPerBlock);
     const double safeSr = std::clamp(dispersion::isFiniteDouble(sampleRate) ? sampleRate : 48000.0,
                                      dispersion::kMinSampleRate, dispersion::kMaxSampleRate);
-    engine->prepare(safeSr, std::max(1, samplesPerBlock));
-    // prepare() rebuilt the calibrated-grand default stiffness; if the
-    // Stiffness parameter sits elsewhere, redesign it on the worker thread
-    // (rebuildStiffness early-outs when already at the built value).
-    if (stiffnessParam != nullptr)
-    {
-        const float v = stiffnessParam->get();
-        lastSentStiffness = v;
-        requestStiffnessRebuild(v);
-    }
+    engine->prepare(safeSr);
     engine->snapParameters(readParamsSnapshot());
     uiMidiQueue.requestClear();
     scopeBuffer.requestClear();
@@ -518,10 +507,6 @@ void PluginProcessor::handleMidiMessage(const juce::MidiMessage& msg, const disp
         const double bend = (static_cast<double>(msg.getPitchWheelValue()) - 8192.0) / 8192.0;
         engine->setPitchBend(bend);
     }
-    else if (msg.isResetAllControllers())
-    {
-        engine->resetAllControllers();
-    }
     else if (msg.isAllNotesOff())
     {
         engine->allNotesOff();
@@ -565,15 +550,7 @@ void PluginProcessor::processAudio(juce::AudioBuffer<Sample>& buffer, juce::Midi
 
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0)
-    {
-        // Hosts may preroll/offline-render with empty blocks while still
-        // delivering MIDI: dispatch it now (engine events flush with the
-        // next rendered chunk) instead of silently swallowing notes.
-        const dispersion::Params p = readParamsSnapshot();
-        for (auto it = midiMessages.cbegin(); it != midiMessages.cend(); ++it)
-            handleMidiMessage((*it).getMessage(), p);
         return;
-    }
 
     auto* outBus = getBus(false, 0);
     if (outBus == nullptr || !outBus->isEnabled())
@@ -685,8 +662,6 @@ void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 
     for (auto* p : getParameters())
     {
-        if (p == nullptr)
-            continue;
         if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(p))
             xml->setAttribute(withId->paramID, static_cast<double>(withId->getValue()));
     }
@@ -704,8 +679,6 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
 
     for (auto* p : getParameters())
     {
-        if (p == nullptr)
-            continue;
         if (auto* withId = dynamic_cast<juce::AudioProcessorParameterWithID*>(p))
         {
             if (xmlState->hasAttribute(withId->paramID))

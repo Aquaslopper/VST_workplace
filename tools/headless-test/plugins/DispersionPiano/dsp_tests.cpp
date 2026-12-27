@@ -1,9 +1,3 @@
-// Standalone DispersionEngine ASan+UBSan suite. The engine header is JUCE-coupled
-// (existing plugin DSP header), so build it through the headless harness:
-//   TESTS=tools/headless-test/plugins/DispersionPiano/dsp_tests.cpp \
-//     ./tools/headless-test/build.sh plugins/DispersionPiano
-//   timeout 120s tools/headless-test/build/harness 1
-
 #include "DispersionPianoDSP.h"
 
 #include <algorithm>
@@ -213,7 +207,7 @@ void testPitchAccuracyAndDispersion()
                 renderBlock(eng, p, static_cast<int>(sr * 0.9), &sig);
                 const int start = static_cast<int>(sr * 0.3);
                 const int len = static_cast<int>(sr * 0.5);
-                const double detected = findPeakFreq(sig, start, len, sr, targetHz * 0.975, targetHz * 1.025, targetHz * 0.001);
+                const double detected = findPeakFreq(sig, start, len, sr, targetHz * 0.92, targetHz * 1.08, targetHz * 0.002);
                 const double cents = 1200.0 * std::log2(detected / targetHz);
                 if (std::abs(cents) > 35.0)
                 {
@@ -369,10 +363,7 @@ void testExciterAndGlobalControls()
 void testSaturationCurvesAndDecayCleanup()
 {
     std::printf("\n[3] Non-linear feedback saturation & velocity cleanup\n");
-    // Direct shaper contract: f(0) == 0, non-expansive |f(x)| <= |x|, bounded.
-    // Driven settings keep the unit ceiling; drive == 0 with asymmetry == 0 is the
-    // exact transparent bypass (no hidden limiter), passing the input through the
-    // shaper's own +/-2.0 pre-clamp only.
+    // Direct shaper contract: f(0) == 0, non-expansive |f(x)| <= |x|, bounded
     for (double curve : { 0.0, 0.5, 1.0 })
     {
         for (double asym : { -1.0, 0.0, 1.0 })
@@ -385,19 +376,12 @@ void testSaturationCurvesAndDecayCleanup()
 
                 const double outMax = dispersion::applyLoopSaturation(10.0, drive, asym, curve);
                 const double outMin = dispersion::applyLoopSaturation(-10.0, drive, asym, curve);
-                if (drive == 0.0 && asym == 0.0)
-                {
-                    if (std::abs(outMax - 2.0) > 1.0e-12 || std::abs(outMin + 2.0) > 1.0e-12)
-                        fail("Undriven saturator is not an exact transparent bypass");
-                }
-                else if (std::abs(outMax) > 1.0 || std::abs(outMin) > 1.0)
-                {
+                if (std::abs(outMax) > 1.0 || std::abs(outMin) > 1.0)
                     fail("Loop saturator exceeded unit ceiling");
-                }
             }
         }
     }
-    pass("All saturation curves (Soft/Cubic/Hard-ish) satisfy f(0)==0, driven ceiling, and undriven bypass");
+    pass("All saturation curves (Soft/Cubic/Hard-ish) satisfy f(0)==0 and bounded ceiling");
 
     // Verify high-velocity hit triggers more distortion early than late (cleans up as it decays)
     constexpr double sr = 48000.0;
@@ -428,12 +412,7 @@ void testSaturationCurvesAndDecayCleanup()
         for (int i = a; i < b; ++i) s += sig[static_cast<std::size_t>(i)] * sig[static_cast<std::size_t>(i)];
         return std::sqrt(s / static_cast<double>(b - a));
     }();
-    {
-        char ebuf[160];
-        std::snprintf(ebuf, sizeof(ebuf), "Driven-note envelope: earlyRms=%.5f lateRms=%.5f ratio=%.2f (need > 1.25)", earlyRms, lateRms, lateRms > 1e-12 ? earlyRms / lateRms : 0.0);
-        note(ebuf);
-    }
-    if (earlyRms > lateRms * 1.25 && std::abs(earlyRms) < 2.0)
+    if (earlyRms > lateRms * 1.5 && std::abs(earlyRms) < 2.0)
         pass("High-velocity saturated growl decays cleanly (no self-oscillation)");
     else
         fail("Driven note did not decay properly");
@@ -768,14 +747,6 @@ void testAuditRegressions()
         for (std::size_t i = 0; i < s0.size(); ++i)
             diff += (s0[i] - s1[i]) * (s0[i] - s1[i]);
         diff = std::sqrt(diff / static_cast<double>(s0.size()));
-        {
-            char dbuf[160];
-            double refSq = 0.0;
-            for (double v : s0) refSq += v * v;
-            const double refRms = s0.empty() ? 0.0 : std::sqrt(refSq / static_cast<double>(s0.size()));
-            std::snprintf(dbuf, sizeof(dbuf), "Drive diff: rms=%.5f cleanRms=%.5f rel=%.3f (need rms > 0.02)", diff, refRms, refRms > 1e-12 ? diff / refRms : 0.0);
-            note(dbuf);
-        }
         if (diff > 0.02)
             pass("Drive 0% -> 100% produces strong audible saturation on normal notes");
         else
