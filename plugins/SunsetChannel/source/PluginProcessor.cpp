@@ -2,7 +2,9 @@
 #include "SunsetChannelEditor.h"
 #include <juce_dsp/juce_dsp.h>
 #include <cmath>
+#include <functional>
 #include <memory>
+#include <type_traits>
 
 namespace
 {
