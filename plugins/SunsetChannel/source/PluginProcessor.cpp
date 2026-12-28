@@ -474,3 +474,9 @@ void PluginProcessor::setStateInformation(const void* data, int bytes)
 }
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor() { return new Editor(*this); }
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new PluginProcessor();
+}
+
