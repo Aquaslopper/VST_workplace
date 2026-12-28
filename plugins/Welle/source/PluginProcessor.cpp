@@ -11,24 +11,19 @@ namespace
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kButterworthQ = 0.7071067811865476;
-// Gain staging (full map in design/welle/welle-design.md). Every value here
-// is a fixed, documented trim -- no hidden limiter, no level detector, no
-// makeup that depends on the signal. A single default-patch voice peaks
-// near -11 dBFS per channel after the default master gain; an 8-voice
-// chord stays clear of the final +-2.0 safety guard.
-constexpr double kVoiceGain = 0.55;     // per-voice VCA gain after the filter
-constexpr double kSubTrim = 1.5;        // sub sine mixer trim (level 1.0 = 1.5x peak)
+constexpr double kVoiceGain = 0.55;     
+constexpr double kSubTrim = 1.5;        
 constexpr double kChorusFeedback = 0.35;
-constexpr double kChorusWetGain = 0.8;  // chorus knob 100% -> modulated tap added at 0.8x its own level ([DESIGN])
+constexpr double kChorusWetGain = 0.8;  
 constexpr double kReverbInputGain = 0.25;
-constexpr double kReverbWetGain = 2.0;  // reverb knob 100% -> wet near dry level (measured)
-constexpr double kLoopSoftClipCeiling = 0.5; // DSP_RULES rule 2 feedback-product ceiling
-constexpr double kResonancePeakGain = 2.0;   // static Q compensation caps the peak at +6 dB
-constexpr double kMaxCutoffRatio = 0.44; // strictly below Nyquist (AGENTS.md section 7)
+constexpr double kReverbWetGain = 2.0;  
+constexpr double kLoopSoftClipCeiling = 0.5; 
+constexpr double kResonancePeakGain = 2.0;   
+constexpr double kMaxCutoffRatio = 0.44;
 
 bool finiteValue(double x) noexcept
 {
-    // Bitwise exponent test: std::isnan/isinf are unreliable under /fp:fast.
+   
     return (std::bit_cast<uint64_t>(x) & 0x7ff0000000000000ull) != 0x7ff0000000000000ull;
 }
 
@@ -42,12 +37,9 @@ double sanitizeVal(double x, double lo, double hi, double fallback) noexcept
     return finiteValue(x) ? std::clamp(x, lo, hi) : fallback;
 }
 
-// Volume parameter domain: the automatable parameter is in dB (linear
-// taper in the dB domain, parameter-rules sections 4/6); DSP consumes
-// linear gain. Range endpoints preserve the old gain range exactly:
-// +20*log10(1.25) dB at the top, -60 dB (gain ~0.001) at the bottom.
+
 constexpr float kVolumeMinDb = -60.0f;
-constexpr float kVolumeMaxDb = 1.9382003f; // 20*log10(1.25)
+constexpr float kVolumeMaxDb = 1.9382003f; 
 
 double volumeDbToGain(float db) noexcept
 {
@@ -63,7 +55,7 @@ float volumeGainToDb(float gain) noexcept
     return std::clamp(20.0f * std::log10(gain), kVolumeMinDb, kVolumeMaxDb);
 }
 
-// Returns 0.0 for non-finite input, otherwise wraps into [0, 1).
+
 double wrap01(double x) noexcept
 {
     if (!finiteValue(x))
@@ -94,9 +86,7 @@ double sanitizeOsc(double x) noexcept
     return finiteValue(x) ? std::clamp(x, -1.5, 1.5) : 0.0;
 }
 
-// Soft-clipper for feedback products inside delay loops (DSP_RULES rule 2):
-// unity small-signal gain, bounded to +-kLoopSoftClipCeiling, so the loop
-// gain of a product fb*x through this clipper never exceeds fb.
+
 double softClipProduct(double x) noexcept
 {
     if (!finiteValue(x))
@@ -152,8 +142,7 @@ double evalOsc(int wave, double phase, double step, double pulseWidth, uint32_t&
     }
 }
 
-// Modified Bessel function I0 (series expansion), used by the Kaiser window
-// for the half-band decimator coefficients computed in prepareToPlay.
+
 double besselI0(double x) noexcept
 {
     double sum = 1.0;
@@ -167,12 +156,10 @@ double besselI0(double x) noexcept
     return sum;
 }
 
-// 63-tap windowed-sinc half-band lowpass for 2:1 decimation at the voice-core
-// rate. Cutoff 0.21 * fs_os (passband to ~84% of host Nyquist), Kaiser beta
-// 8.6, normalised to unity DC gain. Symmetric, linear phase.
+
 std::array<double, 63> makeDecimatorCoeffs()
 {
-    constexpr int kTaps = 63; // matches Voice::HalfbandDecimator::kTaps
+    constexpr int kTaps = 63; 
     constexpr int kCentre = kTaps / 2;
     constexpr double kCutoff = 0.21;
     constexpr double kBeta = 8.6;
@@ -208,7 +195,7 @@ double evalLfo(int wave, double phase) noexcept
         case 2:
             out = 2.0 * t - 1.0;
             break;
-        case 3: // soft square: bounded, no click into modulation targets
+        case 3: 
             out = std::tanh(4.0 * std::sin(kTwoPi * t));
             break;
         case 0:
@@ -231,7 +218,7 @@ double clampHz(double freq, double sampleRate) noexcept
     return sanitizeVal(freq, 1.0, maxHz, 440.0);
 }
 
-// 1-LSB TPDF dither for single-precision output (Keks pattern).
+
 template <typename T>
 double ditherOut(double x, uint32_t& seed) noexcept
 {
@@ -248,8 +235,7 @@ double ditherOut(double x, uint32_t& seed) noexcept
     return x + (u1 + u2 - 1.0) * lsb;
 }
 
-// Mandatory final safety guard (AGENTS.md section 7): finite-check plus a
-// hard clamp at +/-2.0. Applied after dither so the bound is exact.
+
 template <typename T>
 T applyOutputGuard(double sample) noexcept
 {
@@ -260,9 +246,6 @@ T applyOutputGuard(double sample) noexcept
 
 } // namespace
 
-// =============================================================================
-// Envelope (linear attack, exponential decay/release — J8X pattern)
-// =============================================================================
 
 double PluginProcessor::Env::process(double dt, double aSec, double dSec, double sLevel, double rSec) noexcept
 {
@@ -328,9 +311,7 @@ double PluginProcessor::Env::process(double dt, double aSec, double dSec, double
     return std::clamp(out, 0.0, 1.0);
 }
 
-// =============================================================================
-// Construction: grouped parameters, no APVTS (AGENTS.md sections 4-5)
-// =============================================================================
+
 
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true))
@@ -365,8 +346,6 @@ PluginProcessor::PluginProcessor()
         [](float v, int) { return juce::String(juce::roundToInt(v)) + " st"; });
     auto qAttrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
         [](float v, int) { return "Q " + juce::String(v, 2); });
-    // Raw parameter value IS dB here (not display-only): string functions
-    // format/parse the same domain the DSP converts from (see helpers above).
     auto volumeAttrs = juce::AudioParameterFloatAttributes()
         .withLabel("dB")
         .withStringFromValueFunction(
@@ -402,8 +381,6 @@ PluginProcessor::PluginProcessor()
         chcParams[static_cast<size_t>(p)] = param.get();
         g.addChild(std::move(param));
     };
-    // Power-law skew (setSkewForCentre), NOT a logarithmic taper --
-    // JUCE skew is a power law in normalised space (parameter-rules 3.1).
     auto addSkewedHz = [&](Group& g, Param p, const char* id, const char* name, float lo, float hi, float init,
                         juce::AudioParameterFloatAttributes attrs)
     {
@@ -415,9 +392,7 @@ PluginProcessor::PluginProcessor()
     };
     auto addTime = [&](Group& g, Param p, const char* id, const char* name, float lo, float hi, float init)
     {
-        // Keks makeTimeParam pattern: zero-based times (glide) get a fixed
-        // 0.4 power skew so short times keep knob resolution; positive
-        // ranges place the knob centre at 1.4x the geometric centre.
+
         juce::NormalisableRange<float> range(lo, hi, 0.0005f, lo > 0.0f ? 1.0f : 0.4f);
         if (lo > 0.0f)
             range.setSkewForCentre(std::sqrt(lo * hi) * 1.4f);
@@ -532,9 +507,6 @@ PluginProcessor::PluginProcessor()
     // 9. MASTER
     {
         auto g = std::make_unique<Group>("master", "Master", "|");
-        // dB-domain range, linear taper, 0.01 dB steps. Version hint 2:
-        // v1 was a linear-gain parameter (0..1.25, skew 0.5) with dB only
-        // in the display functions; setStateInformation migrates v1 state.
         juce::NormalisableRange<float> volRange(kVolumeMinDb, kVolumeMaxDb, 0.01f);
         auto volParam = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("volume", 2), "Volume", volRange, volumeGainToDb(def.volume), volumeAttrs);
@@ -548,9 +520,7 @@ PluginProcessor::PluginProcessor()
     }
 }
 
-// =============================================================================
-// Parameter access / sanitisation
-// =============================================================================
+
 
 float PluginProcessor::readFlt(Param p) const noexcept
 {
@@ -701,7 +671,7 @@ welle::SoundParams PluginProcessor::readSoundParams() const noexcept
     p.unisonDetuneCents = readFlt(unisonDetune);
     p.spread = readFlt(spread);
 
-    p.volume = volumeDbToGain(readFlt(volume)); // parameter is dB; SoundParams stays linear gain
+    p.volume = volumeDbToGain(readFlt(volume)); 
     p.chorus = readFlt(chorus);
     p.reverb = readFlt(reverb);
     p.reverbTimeSec = readFlt(reverbTime);
@@ -786,7 +756,7 @@ void PluginProcessor::applySoundParams(const welle::SoundParams& raw)
     setFlt(unisonDetune, p.unisonDetuneCents);
     setFlt(spread, p.spread);
 
-    // Volume raw domain is dB; SoundParams carries linear gain.
+ 
     if (auto* volPtr = fltParams[static_cast<size_t>(volume)])
         volPtr->setValueNotifyingHost(volPtr->convertTo0to1(volumeGainToDb(p.volume)));
     setFlt(chorus, p.chorus);
@@ -799,9 +769,7 @@ void PluginProcessor::applySoundParams(const welle::SoundParams& raw)
     setChc(arpMode, p.arpMode);
 }
 
-// =============================================================================
-// Factory presets (each starts from the init patch, then applies a delta)
-// =============================================================================
+
 
 const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactoryPresets()
 {
@@ -964,7 +932,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
         }
 
         {
-            // Hard sync + cross-mod: OSC 2 slaves OSC 1 and FM-sweeps it.
+
             auto p = base;
             p.osc1Wave = welle::kWaveSaw;
             p.osc1Level = 0.8f;
@@ -986,7 +954,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
         }
 
         {
-            // Slow PWM sweep through the pulse width.
+    
             auto p = base;
             p.osc1Wave = welle::kWavePulse;
             p.osc1Pw = 0.35f;
@@ -1014,7 +982,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
         }
 
         {
-            // Fast arpeggiated glass notes.
+    
             auto p = base;
             p.osc1Wave = welle::kWaveSine;
             p.osc1Oct = 1.0f;
@@ -1041,7 +1009,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
         }
 
         {
-            // Tight resonant sub pulse.
+   
             auto p = base;
             p.osc1Wave = welle::kWaveSquare;
             p.osc1Oct = -1.0f;
@@ -1106,9 +1074,7 @@ const juce::String PluginProcessor::getProgramName(int index)
     return getFactoryPresetName(index);
 }
 
-// =============================================================================
-// GUI keyboard queue (bounded lock-free SPSC, Keks pattern)
-// =============================================================================
+
 
 void PluginProcessor::queueKeyboardNoteOn(int note, float velocity) noexcept
 {
@@ -1160,9 +1126,7 @@ void PluginProcessor::copyOscilloscope(std::array<float, welle::kScopeSize>& des
     }
 }
 
-// =============================================================================
-// Preparation / reset (allocation lives here, never in processBlock)
-// =============================================================================
+
 
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
@@ -1174,16 +1138,16 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     dcCoeff = 1.0 - std::exp(-kTwoPi * 10.0 * dt);
     acCoeff = 1.0 - std::exp(-kTwoPi * 5.0 * dt);
     acCoeffOs = 1.0 - std::exp(-kTwoPi * 5.0 * dt * 0.5);
-    controllerCoeff = 1.0 - std::exp(-1.0 / (0.005 * sr)); // ~5 ms controller smoothing
-    voiceGainCoeff = 1.0 - std::exp(-1.0 / (0.003 * sr)); // ~3 ms voice-count gain smoothing
+    controllerCoeff = 1.0 - std::exp(-1.0 / (0.005 * sr)); 
+    voiceGainCoeff = 1.0 - std::exp(-1.0 / (0.003 * sr)); 
     if (!finiteValue(voiceGainCoeff) || voiceGainCoeff <= 0.0 || voiceGainCoeff >= 1.0)
         voiceGainCoeff = 0.01;
-    loopHpCoeff = 1.0 - std::exp(-kTwoPi * 15.0 * dt); // in-loop DC blockers
+    loopHpCoeff = 1.0 - std::exp(-kTwoPi * 15.0 * dt);
     if (!finiteValue(loopHpCoeff) || loopHpCoeff <= 0.0 || loopHpCoeff >= 1.0)
         loopHpCoeff = 0.0022;
 
     const juce::dsp::ProcessSpec monoSpec { sr, maxBlock, 1 };
-    const juce::dsp::ProcessSpec osMonoSpec { sr * 2.0, maxBlock, 1 }; // 2x voice core
+    const juce::dsp::ProcessSpec osMonoSpec { sr * 2.0, maxBlock, 1 }; 
     const juce::dsp::ProcessSpec stereoSpec { sr, maxBlock, 2 };
 
     const double maxCutoffOs = kMaxCutoffRatio * sr * 2.0;
@@ -1206,8 +1170,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     chorusDelay.setMaximumDelayInSamples(chorusMaxSamples);
     chorusDelay.prepare(stereoSpec);
 
-    // Freeverb comb lengths (samples at 44.1 kHz) expressed in ms so the
-    // tuning is sample-rate independent; right channel offset by 23 samples.
+
     constexpr std::array<double, kNumReverbCombs> combMs {
         1116.0 / 44.1, 1188.0 / 44.1, 1277.0 / 44.1, 1356.0 / 44.1,
         1422.0 / 44.1, 1491.0 / 44.1, 1557.0 / 44.1, 1617.0 / 44.1
@@ -1259,8 +1222,7 @@ void PluginProcessor::releaseResources()
 
 void PluginProcessor::reset()
 {
-    // Hosts may call reset() off the audio thread; voices are only ever
-    // touched by processBlock, which consumes this flag (Keks pattern).
+
     pendingDspReset.store(true, std::memory_order_release);
 }
 
@@ -1326,9 +1288,7 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
         || mainOut == juce::AudioChannelSet::stereo();
 }
 
-// =============================================================================
-// Note handling
-// =============================================================================
+
 
 void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::SoundParams& p) noexcept
 {
@@ -1351,7 +1311,7 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
     }
     if (chosen == nullptr)
     {
-        // Prefer the oldest voice already in release.
+      
         uint64_t oldestAge = std::numeric_limits<uint64_t>::max();
         for (auto& v : voices)
             if (v.active && v.ampEnv.isRelease() && v.age < oldestAge)
@@ -1376,8 +1336,7 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
     auto& v = *chosen;
     if (!v.active)
     {
-        // Fresh voice: snap pitch (no glide from silence/stale state),
-        // clear filter and coupling state so nothing stale can burst.
+    
         v.glideSemi = static_cast<double>(note) + static_cast<double>(p.transposeSt);
         v.stage1.reset();
         v.stage2.reset();
@@ -1483,8 +1442,7 @@ void PluginProcessor::syncArpMode(const welle::SoundParams& p) noexcept
         return;
     if (arpCurrentNote >= 0)
         triggerNoteOff(arpCurrentNote);
-    // Release every voice on a mode switch so a note started in one mode can
-    // never stick when its note-off arrives in the other mode (J8X pattern).
+
     for (auto& v : voices)
     {
         v.held = false;
@@ -1639,14 +1597,12 @@ void PluginProcessor::handleMidi(const juce::MidiMessage& msg, const welle::Soun
     }
 }
 
-// =============================================================================
-// Voice rendering
-// =============================================================================
+
 
 void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const VoiceMod& mod,
                                   double cutoffSm, double resoSm, double& outL, double& outR) noexcept
 {
-    // Per-voice pressure smoothing (host rate), zipper suppression.
+   
     const double coeff = (controllerCoeff > 0.0 && finiteValue(controllerCoeff)) ? controllerCoeff : 1.0;
     v.pressureSmooth += (v.pressureTarget - v.pressureSmooth) * coeff;
     if (!finiteValue(v.pressureSmooth))
@@ -1662,7 +1618,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         wheelDepth = std::clamp(wheelDepth + pressureAmt, 0.0, 1.5);
     const double lfoOut = mod.lfoOut;
 
-    // Waveform switch handling: crossfade over 64 host samples (128 substeps).
+  
     if (p.osc1Wave != v.osc1Wave)
     {
         v.osc1PrevWave = v.osc1Wave;
@@ -1678,9 +1634,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     const double blend1 = v.osc1Blend;
     const double blend2 = v.osc2Blend;
 
-    // Pan and tremolo are host-rate (they multiply the decimated output).
-    // Keyboard spread: full pan at +-2 octaves from centre (note 60 stays
-    // centred at any spread setting, by definition).
+
     double pan = std::clamp((static_cast<double>(v.note) - 60.0) / 24.0, -1.0, 1.0)
                * static_cast<double>(p.spread);
     if (p.lfoDest == welle::kLfoDestPan)
@@ -1688,12 +1642,11 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     if (p.modDest == welle::kModDestPan)
         pan += (wheelDepth - 0.5) * 0.7;
     pan = std::clamp(finiteValue(pan) ? pan : 0.0, -1.0, 1.0);
-    const double panAngle = (pan + 1.0) * 0.25 * kPi; // constant-power law
+    const double panAngle = (pan + 1.0) * 0.25 * kPi; 
     const double panL = std::cos(panAngle);
     const double panR = std::sin(panAngle);
 
-    // Tremolo depth: at amount 100% the gain dips to 0.4 (-8 dB) at the
-    // LFO trough; the clamp below is the safety bound at depth > 1.
+
     double tremoloGain = 1.0;
     if (p.lfoDest == welle::kLfoDestTremolo)
         tremoloGain *= 1.0 - 0.6 * lfoDepth * (0.5 - 0.5 * lfoOut);
@@ -1717,7 +1670,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     double hostOut = 0.0;
     for (int sub = 0; sub < 2; ++sub)
     {
-        // Glide smoothing in the log domain at the oversampled rate.
+   
         if (glideCoeff >= 1.0)
             v.glideSemi = targetSemi;
         else
@@ -1737,24 +1690,21 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         const double step2 = freq2 * subDt;
         const double stepSub = freqSub * subDt;
 
-        // Apply a hard-sync reset owed from the previous substep's master
-        // wrap (fractional timing, below). OSC 2 is the slave: it resets
-        // when OSC 1 wraps, at the position OSC 1 actually reached.
+
         if (v.syncSlavePhase >= 0.0)
         {
             if (p.osc2Sync)
                 v.phase2 = v.syncSlavePhase;
             v.syncSlavePhase = -1.0;
         }
-        // Cross-mod: true exponential FM of OSC 1 by the previous OSC 2
-        // sample -- +-2 octaves at 100% (frequency factor 0.25..4.0).
+    
         const double fmFactor = std::exp2(static_cast<double>(p.crossMod)
                                           * std::clamp(v.prevOsc2, -1.0, 1.0) * 2.0);
         const double freq1 = clampHz(freq1Base * fmFactor, osRate);
         const double step1 = freq1 * subDt;
         const double phase1Before = v.phase1;
 
-        // Envelopes at substep rate (filter env first: PW and cutoff follow).
+     
         const double filEnvOut = v.filEnv.process(subDt, p.filAttack, p.filDecay, p.filSustain, p.filRelease);
         const double ampEnvOut = v.ampEnv.process(subDt, p.ampAttack, p.ampDecay, p.ampSustain, p.ampRelease);
         if (v.ampEnv.isIdle())
@@ -1822,12 +1772,6 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         v.phase1 = wrap01(phase1Before + step1);
         v.phase2 = wrap01(v.phase2 + step2);
         v.phaseSub = wrap01(v.phaseSub + stepSub);
-
-        // Hard-sync detection on the pitch OSC 1 actually advanced by
-        // (including cross-mod FM). The wrap falls frac through this
-        // substep, so the slave phase owed at the next substep is the
-        // distance it travels in the remainder: step2 * (1 - frac).
-        // A noise master has no periodic wrap to sync to.
         v.syncSlavePhase = -1.0;
         if (p.osc2Sync && v.osc1Wave != welle::kWaveNoise && step1 > 0.0
             && phase1Before + step1 >= 1.0)
@@ -1839,48 +1783,19 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
             v.osc1Blend = std::min(1.0, v.osc1Blend + 1.0 / 128.0);
         if (v.osc2Blend < 1.0)
             v.osc2Blend = std::min(1.0, v.osc2Blend + 1.0 / 128.0);
-
-        // Mixer sum: unity summing, sub sine trimmed up (kSubTrim) so it
-        // balances the saw stack at equal knob settings. Bound by
-        // construction: |osc1|<=1.5 and |osc2|<=1.5 (sanitizeOsc),
-        // |sub|<=1.5 (sine peak 1 x trim 1.5), |noise|<1, levels <=1,
-        // so |mix| <= 5.5 with no clamp needed. Only the finite check
-        // remains, as defence against corrupted oscillator state (the
-        // sanitised sources above keep mix finite in normal operation).
         double mix = osc1Stack * p.osc1Level + osc2Out * p.osc2Level
                    + subOut * p.subLevel * kSubTrim + noiseOut * p.noiseLevel;
         mix = finiteValue(mix) ? mix : 0.0;
 
-        // 5 Hz AC coupling at the oversampled rate, before the saturator.
         v.hpState = finiteValue(v.hpState) ? std::clamp(v.hpState, -8.0, 8.0) : 0.0;
         const double hpOut = mix - v.hpState;
         v.hpState += acCoeffOs * (mix - v.hpState);
 
-        // Drive saturator (explicit sound control): pregain into tanh,
-        // referenced so a full-scale (1.0) mixer peak maps to 1.0 at every
-        // setting while small-signal gain rises with drive (shape s =
-        // 5*drive, gain s/tanh(s), up to +14 dB at 100%). By concavity of
-        // tanh on [0,inf): for |x|<1 the output magnitude exceeds |x|
-        // (gain > 1), at |x|=1 the output is exactly 1, and for |x|>1
-        // the gain is below 1 (smooth compression above the reference;
-        // output bounded by 1/tanh(s)). So drive adds harmonics and RMS
-        // at normal levels -- unlike the old tanh(g*x)/g law, whose
-        // ceiling fell as 1/(1+3d) and stole level. 0% is exactly linear
-        // by branch (parameter-rules: a neutral point must be exact).
-        // The +-3 clamp is a hard bound at the filter input: it engages
-        // only for drive < ~7% with a stacked-maximum mixer signal
-        // (|hpOut| > ~3, bound 5.5 by construction); for larger drive
-        // the 1/tanh(s) ceiling sits below 3. It is part of this law's
-        // stated contract, not a normal-patch limiter.
         const double driveAmt = std::clamp(finiteValue(p.drive) ? static_cast<double>(p.drive) : 0.0, 0.0, 1.0);
         double driven = 0.0;
         if (driveAmt <= 0.0)
         {
-            // Exactly linear: no clamp here (hpOut is a difference of the
-            // bounded mixer sum and the sanitised HP state, finite by
-            // construction). A clamp at this neutral point would make
-            // "0 % = clean" false for large signals and discontinuous
-            // against tiny drive values.
+
             driven = finiteValue(hpOut) ? hpOut : 0.0;
         }
         else
@@ -1890,10 +1805,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
             driven = finiteValue(driven) ? std::clamp(driven, -3.0, 3.0) : 0.0;
         }
 
-        // Two serial TPT lowpasses (24 dB/oct; first stage alone is 12 dB/oct).
-        // Cutoff is clamped strictly below the oversampled Nyquist after
-        // key-track + filter-env + LFO/wheel modulation. Stage 2 always runs
-        // so slope switching cannot resurrect stale state.
+
         double octaves = filEnvOut * static_cast<double>(p.filterEnvAmt) * 7.0;
         if (p.lfoDest == welle::kLfoDestFilter)
             octaves += lfoOut * lfoDepth * 3.5;
@@ -1911,13 +1823,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         v.stage1.setResonance(std::clamp(resoSm, 0.5, 12.0));
         v.stage2.setCutoffFrequency(voiceCutoff);
 
-        // Static resonance compensation (depends only on the Q knob, no
-        // detector): a 2-pole lowpass peaks at ~Q x passband at cutoff, so
-        // above Q = kResonancePeakGain the stage-1 input is scaled by
-        // peakGain/Q, capping the resonant peak at +6 dB over passband.
-        // The compensation is exactly 1.0 at the default Q 0.9
-        // (min(1, 2/Q_sm)) and engages only above Q = 2; passband level
-        // falls at extreme Q by the same factor (ladder-like).
+
         const double resoComp = std::min(1.0, kResonancePeakGain
                                          / std::clamp(resoSm, 0.5, 12.0));
         const double stage1Out = v.stage1.processSample(0, driven * resoComp);
@@ -1926,21 +1832,13 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         if (!finiteValue(stage1Out) || !finiteValue(stage2Out)
             || std::abs(stage1Out) > 16.0 || std::abs(stage2Out) > 16.0)
         {
-            // State-reset guard: a poisoned stage is cleared, not propagated.
-            // In the else path y is already within +-16 (both stages were
-            // checked), so no rim clamp is needed here.
+
             v.stage1.reset();
             v.stage2.reset();
             y = 0.0;
         }
 
         const double voiceMono = y * ampEnvOut * velGain * tremoloGain * kVoiceGain;
-        // Stated hard bound at the decimator input: voiceMono inherits
-        // the +-16 bound on y from the state-reset guard above
-        // (x kVoiceGain 0.55 = 8.8), so this engages only at the
-        // extreme of that bound -- reachable at 0%
-        // drive with a stacked patch (driven = hpOut, up to ~13 by
-        // construction), not in ordinary patches.
         const double monoGuarded = finiteValue(voiceMono) ? std::clamp(voiceMono, -8.0, 8.0) : 0.0;
         const double decimated = v.decimator.push(monoGuarded);
         if (sub == 1)
@@ -1959,13 +1857,11 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     outR += hostOut * panR;
 }
 
-// =============================================================================
-// Master chain: DC blockers, chorus and comb reverb (saturated loops)
-// =============================================================================
+
 
 void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, double& outR) noexcept
 {
-    // Smoothed parameters advance exactly once per sample.
+
     const double cutoffSm = smCutoff.getNextValue();
     const double resoSm = smReso.getNextValue();
     const double masterSm = smMaster.getNextValue();
@@ -1974,7 +1870,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     const double reverbTimeSm = smReverbTime.getNextValue();
     const double widthSm = smWidth.getNextValue();
 
-    // Smoothed controllers: 7-bit wheel steps and bend steps never zipper.
+ 
     const double ctrlCoeff = (controllerCoeff > 0.0 && finiteValue(controllerCoeff)) ? controllerCoeff : 1.0;
     bendSmooth += (pitchBend - bendSmooth) * ctrlCoeff;
     wheelSmooth += (modWheel - wheelSmooth) * ctrlCoeff;
@@ -1999,10 +1895,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
         ? 0.0
         : std::clamp(wheelSmooth * static_cast<double>(p.modAmt), 0.0, 1.5);
 
-    // Voice-sum power normalisation: sqrt(2/count) for count > 2 (1.0 for
-    // one or two voices, 0.5 at eight). This is the polyphony headroom law
-    // that lets a single voice sit near -10 dBFS peak while an 8-voice
-    // chord stays clear of the safety guard without any level detector.
+
     int activeCount = 0;
     for (auto& v : voices)
         if (v.active)
@@ -2024,8 +1917,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     sumL *= voiceSumGain;
     sumR *= voiceSumGain;
 
-    // 10 Hz DC blockers, states clamped (DSP_RULES feedback-loop order:
-    // blocker before the saturating feedback writes below).
+
     dcStateL = finiteValue(dcStateL) ? std::clamp(dcStateL, -8.0, 8.0) : 0.0;
     dcStateR = finiteValue(dcStateR) ? std::clamp(dcStateR, -8.0, 8.0) : 0.0;
     const double dryL = sumL - dcStateL;
@@ -2033,7 +1925,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     dcStateL += dcCoeff * (sumL - dcStateL);
     dcStateR += dcCoeff * (sumR - dcStateR);
 
-    // Stereo modulated chorus (1.9% base delay +-0.4% at 0.23 Hz, R offset 90%).
+
     chorusPhase = wrap01(chorusPhase + 0.23 * dt);
     const double modL = 0.019 + 0.004 * std::sin(kTwoPi * chorusPhase);
     const double modR = 0.019 + 0.004 * std::sin(kTwoPi * wrap01(chorusPhase + 0.25));
@@ -2042,33 +1934,19 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     const double delayR = std::clamp(modR * currentSampleRate, 1.0, maxDelay);
     double tapL = chorusDelay.popSample(0, delayL, true);
     double tapR = chorusDelay.popSample(1, delayR, true);
-    // Buffer writes are |in|<=8 plus the +-0.5 feedback clip, and the
-    // interpolation is convex, so |tap|<=8.5 by construction; only the
-    // finite (poison) check remains -- no asymmetric wet-only limiter.
+
     tapL = finiteValue(tapL) ? tapL : 0.0;
     tapR = finiteValue(tapR) ? tapR : 0.0;
-    // Effects inputs hard-bounded at +-8: engages only when the dry sum
-    // itself exceeds +-8 (measured default-patch output peaks are far
-    // below: single note 0.29, 8-voice chord 1.59). The dry path into
-    // the mix below is bounded separately at the fx sum clamp.
+
     const double inL = finiteValue(dryL) ? std::clamp(dryL, -8.0, 8.0) : 0.0;
     const double inR = finiteValue(dryR) ? std::clamp(dryR, -8.0, 8.0) : 0.0;
-    // Canonical loop order (DSP_RULES rules 1-3): HP the circulating tap,
-    // one-pole damp it, soft-clip the feedback product only, sum with the
-    // (unprocessed) input and write. The dry input is never passed through
-    // a saturator. Effective loop gain <= 0.35 * |softClip'| * |damp| *
-    // |interp| <= 0.35 < 1 at every setting (the chorus mix knob is
-    // outside the loop).
-    // HP states are one-poles toward the tap (|tap|<=8.5 by
-    // construction), so |state|<=8.5; finite check only.
+
     chorusLoopHpL = finiteValue(chorusLoopHpL) ? chorusLoopHpL : 0.0;
     chorusLoopHpR = finiteValue(chorusLoopHpR) ? chorusLoopHpR : 0.0;
     double tapHpL = tapL - chorusLoopHpL;
     double tapHpR = tapR - chorusLoopHpR;
     chorusLoopHpL += loopHpCoeff * (tapL - chorusLoopHpL);
     chorusLoopHpR += loopHpCoeff * (tapR - chorusLoopHpR);
-    // |tapHp| <= |tap| + |hpState| <= 17 by construction, and the
-    // damping one-poles stay within that bound; finite checks only.
     tapHpL = finiteValue(tapHpL) ? tapHpL : 0.0;
     tapHpR = finiteValue(tapHpR) ? tapHpR : 0.0;
     chorusDampL += 0.35 * (tapHpL - chorusDampL);
@@ -2078,26 +1956,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     chorusDelay.pushSample(0, inL + softClipProduct(kChorusFeedback * chorusDampL));
     chorusDelay.pushSample(1, inR + softClipProduct(kChorusFeedback * chorusDampR));
 
-    // Stereo eight-comb reverb (Freeverb topology) with two series
-    // allpass diffusers per channel. Canonical loop order per comb
-    // (DSP_RULES rules 1-3): read -> in-loop HP DC blocker -> one-pole
-    // damping -> soft-clip the feedback product (fb * damped) -> sum with
-    // the scaled input -> write. Loop gain per comb is at most
-    // fb * |softClip'| * |damp| * |HP| <= 0.985 < 1 for every RT60, delay
-    // length and sample rate, and DC loop gain is zero (the HP runs
-    // inside): that proves every comb decays -- it says nothing about
-    // level. The level bound comes from staging: the effects input is
-    // clamped to +-8 and scaled by kReverbInputGain (0.25) plus a
-    // +-0.5 clipped feedback term, so every comb write is within +-2.5
-    // and the 8-comb mean within +-2.5; each allpass has |H| = 1, so
-    // sustained wet is within +-2.5 before the <= 2.0 wet send. The
-    // state checks below are finite (poison) checks only, except the
-    // final allpass output bound: its adversarial transient bound
-    // (delay-periodic alignment, 22.5) exceeds the +-16 clamp, while
-    // sustained content stays within +-2.5. Measured default-patch
-    // output peaks: single note 0.29, 8-voice chord 1.59; the +-8
-    // fx-sum clamp and the +-2.0 final guard engage only in contrived
-    // all-gains-maximum patches.
+
     constexpr double dampingAlpha = 0.3;
     constexpr double allpassGain = 0.5;
     const double rt60 = std::clamp(finiteValue(reverbTimeSm) ? reverbTimeSm : 1.8, 0.1, 10.0);
@@ -2114,8 +1973,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
                 continue;
             auto& line = reverbLines[static_cast<size_t>(ch)][static_cast<size_t>(i)];
             double delayed = line.popSample(0, static_cast<double>(length), true);
-            // Past writes are within +-2.5 (see header comment); the
-            // one-pole HP/damp states stay within |delayedHp| <= 5.
+
             delayed = finiteValue(delayed) ? delayed : 0.0;
             reverbSum += delayed;
 
@@ -2137,15 +1995,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
 
         double wet = reverbSum * (1.0 / static_cast<double>(kNumReverbCombs));
 
-        // Schroeder allpasses in series (Freeverb form): buf = x + g*delayed,
-        // y = delayed - x. The delay-loop gain is g = 0.5 < 1 for every
-        // frequency and |H| = 1. Stored samples obey |buf| <= |x|/(1-g):
-        // stage 1 input within +-2.5 (buf <= 5), stage 2 input is stage
-        // 1's output (<= 7.5 adversarial, ~2.5 sustained), so all buf
-        // values stay below +-16 by construction -- finite checks only
-        // there. The output clamp below is the one reachable bound:
-        // stage 2's adversarial output bound is 22.5, so +-16 engages
-        // only under delay-periodic adversarial alignment.
+
         for (int ap = 0; ap < 2; ++ap)
         {
             const int apLength = reverbAllpassLengths[static_cast<size_t>(ch)][static_cast<size_t>(ap)];
@@ -2166,19 +2016,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
             revWetR = wet;
     }
 
-    // Chorus balance law ([DESIGN], parallel): dry always passes at
-    // unity; the knob scales the modulated delay tap from 0 (dry only,
-    // exact) to kChorusWetGain = 0.8 at 100%. The tap is the delayed
-    // input plus the loop's bounded feedback term, so for sustained
-    // material its level tracks the input level (it is not a copy of
-    // the instantaneous dry sample). For decorrelated content the wet
-    // sum's RMS is sqrt(1 + 0.8^2) = 1.28x dry at 100% -- chorus adds
-    // level, as parallel chorus does; no dry level is removed at any
-    // setting. Reverb is a wet-level send over the same sum. The +-8
-    // clamp on the sum is a stated hard bound before width/master: it
-    // engages only with a near-maximal dry sum plus chorus and reverb
-    // at maximum (measured default-patch peaks: single note 0.29,
-    // 8-voice chord 1.59 at the output).
+
     const double chorusWet = kChorusWetGain
                            * std::clamp(finiteValue(chorusSm) ? chorusSm : 0.0, 0.0, 1.0);
     const double reverbWet = kReverbWetGain
@@ -2188,7 +2026,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     fxL = finiteValue(fxL) ? std::clamp(fxL, -8.0, 8.0) : 0.0;
     fxR = finiteValue(fxR) ? std::clamp(fxR, -8.0, 8.0) : 0.0;
 
-    // Stereo width (mid/side scaling) before the master gain.
+
     const double widthScale = finiteValue(widthSm) ? std::clamp(widthSm, 0.0, 2.0) : 1.0;
     const double mid = 0.5 * (fxL + fxR);
     const double side = 0.5 * (fxL - fxR);
@@ -2198,7 +2036,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     outL = fxL * masterSm;
     outR = fxR * masterSm;
 
-    // Decimated oscilloscope ring update (every 4 samples).
+  
     if ((scopeDecim++ & 3u) == 0u)
     {
         const uint32_t idx = scopeWriteIndex.load(std::memory_order_relaxed);
@@ -2207,9 +2045,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     }
 }
 
-// =============================================================================
-// Block processing
-// =============================================================================
+
 
 template <typename T>
 void PluginProcessor::processBlockInternal(juce::AudioBuffer<T>& buffer, juce::MidiBuffer& midiMessages)
@@ -2243,8 +2079,7 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<T>& buffer, juce::M
     smReverbTime.setTargetValue(params.reverbTimeSec);
     smWidth.setTargetValue(params.width);
 
-    // GUI keyboard notes arrive through the lock-free queue, never through
-    // MidiKeyboardState (which takes a lock in processNextMidiBuffer).
+
     if (keyboardOverflow.exchange(false, std::memory_order_acq_rel))
         allNotesOff();
 
@@ -2292,7 +2127,7 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<T>& buffer, juce::M
         }
     }
 
-    // Events stamped at or beyond the block end still update note state.
+
     while (midiIt != midiEnd)
     {
         handleMidi((*midiIt).getMessage(), params);
@@ -2325,14 +2160,12 @@ void PluginProcessor::processBlock(juce::AudioBuffer<double>& buffer, juce::Midi
     processBlockInternal(buffer, midiMessages);
 }
 
-// =============================================================================
-// State (XML root tag "welle" — frozen once shipped)
-// =============================================================================
+
 
 void PluginProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     juce::XmlElement xml("welle");
-    xml.setAttribute("state_version", 2); // v2: volume parameter is dB-domain (v1: linear gain)
+    xml.setAttribute("state_version", 2); 
     xml.setAttribute("program", currentProgramIndex);
     for (auto* p : getParameters())
         if (auto* pid = dynamic_cast<juce::AudioProcessorParameterWithID*>(p))
@@ -2347,10 +2180,7 @@ void PluginProcessor::setStateInformation(const void* data, int sizeInBytes)
     const auto xml = getXmlFromBinary(data, sizeInBytes);
     if (!xml || !xml->hasTagName("welle"))
         return;
-    // State without state_version is v1: its "volume" normalised value
-    // addressed the old linear-gain range (0..1.25, skew 0.5, i.e.
-    // gain = 1.25 * norm^2). Migrate that one parameter to the dB domain
-    // so old sessions load at the same gain; everything else is unchanged.
+
     const bool legacyVolume = !xml->hasAttribute("state_version");
     for (auto* p : getParameters())
     {
