@@ -22,8 +22,9 @@ instrument is built against.
   and channel/poly pressure; glide, pitch bend (smoothed), velocity
   sensitivity, master tune/transpose.
 - Sample-accurate arpeggiator (up/down/up-down/random, 1–4 octaves).
-- Stereo chorus with damped feedback and a four-comb-per-channel reverb
-  behind a mid/side stereo width control.
+- Stereo chorus with damped feedback and an eight-comb-per-channel
+  reverb (Freeverb topology, series allpass diffusion) behind a mid/side
+  stereo width control.
 - Twelve factory presets; bespoke editor on `BasePluginEditor` custom
   panel for parameter plumbing only, with every visible surface drawn by
   Welle's own standalone look-and-feel (tidal panel/rails, tide-dial
@@ -78,64 +79,104 @@ Per voice, at 2× the host rate (two substeps per output sample), in order:
 1. **Oscillators** — PolyBLEP saw/pulse/square (same published formulation
    as `archive/J8X`), naive triangle/sine, seeded noise. Every oscillator
    output is finite-checked (bitwise exponent test, safe under `/fp:fast`
-   — never `std::isnan`) and clamped to ±1.5. Hard sync resets OSC 2 when
-   OSC 1 wraps; cross-mod applies exponential FM to OSC 1 from the previous
-   OSC 2 sample (factor clamped 0.05..2.0). Waveform switches are
+   — never `std::isnan`) and clamped to ±1.5. Hard sync: OSC 2 (the slave)
+   resets when OSC 1 wraps, detected on the pitch OSC 1 actually advanced
+   by (cross-mod included) and applied at the next substep at the
+   fractional slave phase `step2 * (1 - frac)`; a noise master never
+   triggers sync. Cross-mod is true exponential FM of OSC 1 from the
+   previous OSC 2 sample: frequency factor `2^(crossMod * prev * 2)`,
+   ±2 octaves at 100 %. Waveform switches are
    crossfaded over 64 host samples so a switch mid-note cannot click.
    Unison copies are detuned ±`unison_detune` cents and scaled by 1/√count.
    Frequencies are clamped to [1 Hz, 0.45·fs_os]; the pitch stack is
    `note + transpose + glide + bend + LFO/wheel pitch mod`, computed in the
    log domain. Bend, wheel and pressure controllers are smoothed (~5 ms)
    before use.
-2. **Mixer** — levels are 0..1 each; the sum is finite-checked and clamped
-   to ±8 (approximately 2× the theoretical maximum of 4 sources × 1.5
-   clamp, never reached in normal operation).
+2. **Mixer** — levels are 0..1 each, summed at unity; the sub sine carries
+   a documented +3.5 dB mixer trim (`kSubTrim = 1.5`, level 100 % = 1.5×
+   peak) so it balances the saw stack at equal knob settings instead of
+   sitting under it. The sum is finite-checked and clamped to ±8, above
+   the theoretical maximum (≈5.5 with the oscillator clamp), a blowup
+   guard never reached in normal operation.
 3. **DC blocker (5 Hz, one-pole HP at the 2× rate)** before any
    nonlinearity (DSP_RULES §7 order), state clamped to ±8.
-4. **Drive saturator** — normalised `tanh((1+3·drive)·x)/(1+3·drive)`
-   for drive > 0 (unity small-signal gain at every setting, filter input
-   bounded to ±1), and **exactly linear by branch at drive = 0** — a
-   neutral point that is exact, per parameter-rules §2.1/§4.
+4. **Drive saturator** — pregain into tanh, referenced to a 1.0 mixer
+   peak: `tanh(s·x)/tanh(s)` with shape `s = 5·drive` [DESIGN]. A 1.0-peak
+   input maps to 1.0 at every setting (peaks are preserved, not scaled
+   down), small-signal gain rises with drive as `s/tanh(s)` (up to +14 dB
+   at 100 %), and harmonics/RMS rise monotonically — measured saw RMS
+   −15.6 dBFS at 0 % → −11.8 dBFS at 100 % with peak held (the previous
+   `tanh(g·x)/g` law *attenuated* with drive and is gone). The limit
+   `s → 0` is exact identity; **0 % is exactly linear by branch** —
+   a neutral point that is exact, per parameter-rules §2.1/§4. Output is
+   bounded by `1/tanh(s)`; a ±3 clamp at the filter input is a blowup
+   guard (≈3× a one-oscillator patch peak, unreachable normally).
 5. **Filter** — two serial `StateVariableTPTFilter` lowpasses at the 2×
    rate. Stage 1 alone is the 12 dB/oct slope; stage 2 always runs (so
    slope switching cannot resurrect stale state) and is mixed in for
    24 dB/oct. Stage 1 carries the user Q (clamped 0.5..12), stage 2 is
    Butterworth. Cutoff after key-track + filter-envelope + LFO/wheel
-   modulation is clamped to [16 Hz, 0.44·fs_os] every substep. No hidden
-   makeup gain at high Q (DSP_RULES §7.3). If either stage output is ever
+   modulation is clamped to [16 Hz, 0.44·fs_os] every substep. Static
+   resonance compensation (depends only on the Q knob — no detector):
+   above Q = 2 the stage-1 input is scaled by 2/Q, capping the resonant
+   peak (~Q × passband for a 2-pole lowpass) at +6 dB over passband;
+   passband level falls at extreme Q (ladder-like), and Q ≤ 2 — including
+   the default 0.9 — is unaffected (factor 1.0). If either stage output is ever
    non-finite or beyond ±16, both stages reset and the substep is zeroed
    (state-reset guard).
 6. **VCA + decimation** — amp envelope (linear attack, exponential
    decay/release, levels clamped 0..1) × velocity curve × tremolo × fixed
-   0.35 voice trim (fixed gain staging, disclosed here and in code; not a
-   limiter) is clamped to ±4 (blowup guard, ~4× normal peaks), pushed
-   through the 63-tap half-band FIR decimator, and the host-rate result is
-   finite-checked and constant-power panned (note-tracked spread ± LFO /
-   wheel pan modulation). A non-finite decimated value resets the voice
+   voice gain 0.55 (`kVoiceGain`, fixed gain staging disclosed here and in
+   code; not a limiter) is clamped to ±8 (blowup guard, never reached in
+   normal patches), pushed through the 63-tap half-band FIR decimator,
+   and the host-rate result is finite-checked and constant-power panned
+   (note-tracked spread, full pan at ±2 octaves from centre, ± LFO/wheel
+   pan modulation). A non-finite decimated value resets the voice
    filter/decimator state.
-7. **Voice sum → 10 Hz DC blocker per channel** (states clamped) →
-   chorus/reverb/width → × master gain (SmoothedValue).
+7. **Voice sum** — active-voice-count power normalisation ×1.0 (1–2
+   voices), ×0.71 (4), ×0.5 (8): `sqrt(2/count)`, smoothed ~3 ms. The gain
+   depends only on how many voices are sounding, never on signal level —
+   it is the polyphony headroom law, not a limiter/AGC, and it is what
+   lets one voice sit near −11 dBFS peak while an 8-voice default chord
+   peaks at 1.6 (measured both-channel, guard at 2.0). Then 10 Hz DC
+   blocker per channel (states clamped) → chorus/reverb/width → × master
+   gain (SmoothedValue).
    - **Chorus feedback loop** (canonical DSP_RULES order): read tap →
-     15 Hz in-loop DC blocker → one-pole damping → `tanh(dry + 0.12·damped)`
-     write (J8X pattern). Effective loop gain ≤ 0.12·|tanh′|·|damp|·interp
-     ≤ 0.12 < 1. **Balance law (recorded):** parallel by design; the knob
-     sweeps a linear crossfade from 100 % dry / 0 % wet at 0 % to an even
-     50/50 blend at 100 %. Dry is never removed and correlated dry+wet
-     never exceeds unity — no level jump as the knob turns.
-   - **Reverb**: four combs per channel in canonical order (read → 15 Hz
-     in-loop DC blocker → damping → write), every write
-     `tanh(input·0.25 + fb·damped)` with `fb ≤ 0.985` derived from the
-     requested RT60 (J8X pattern), one RT60 ≤ 10 s. Effective loop gain
-     ≤ 0.985·|tanh′| ≤ 0.985 < 1 in every comb; wet level is a send over
-     the dry/chorus result.
+     15 Hz in-loop DC blocker → one-pole damping → soft-clip the feedback
+     product only (`0.5·tanh(0.35·damped/0.5)`, ceiling 0.5) → sum with the
+     **unprocessed** input → write. The dry input never passes through a
+     saturator. Effective loop gain ≤ 0.35·|softClip′|·|damp|·|interp|
+     ≤ 0.35 < 1. **Balance law (recorded):** parallel by design; dry always
+     passes at unity (exact at chorus 0 %), the knob sets wet tap level
+     0 → 0.8× dry at 100 %. Turning chorus up adds the modulated tap and
+     never removes dry level (measured long-window RMS at 100 % is above
+     dry, where the old 50/50 crossfade averaged −3 dB).
+   - **Reverb** (Freeverb topology): eight combs per channel (25.3–36.7 ms,
+     stereo offset 23 samples) in canonical order (read → 15 Hz in-loop DC
+     blocker → one-pole damping α=0.3 → soft-clip the feedback product
+     `0.5·tanh(fb·damped/0.5)` → sum with `input·0.25` → write), `fb ≤ 0.985`
+     derived from the requested RT60 ≤ 10 s, then two series allpass
+     diffusers per channel (12.6 ms / 10.0 ms, delay-loop gain 0.5).
+     Effective loop gain per comb ≤ 0.985·|softClip′|·|damp|·|HP| ≤ 0.985
+     < 1 (DC loop gain zero via the in-loop HP); internal ±16 clamps are
+     blowup guards only. Wet gain tuned by measurement: a sustained saw at
+     reverb 100 % / RT60 10 s measures 1.19× dry RMS held and a tail at
+     26 % of held RMS 0.56 s after release (previously ≈0.5 % / −50 dB
+     class). Wet level is a send over the dry/chorus result; the knob is
+     outside every loop.
    - **Width**: mid/side scaling, smoothed, before master gain.
 8. **Final guard** — per sample, finite-check then hard clamp to
    **[−2.0, +2.0]** (the mandated §7 currency; no master tanh/limiter).
-   Honest bound: in the contrived worst case (8 voices stacked, sustain 1,
-   Q 12 at resonance peak, full wet), peaks can reach the clamp. That is
-   disclosed, not hidden: states stay bounded and finite in all cases, the
-   clamp is the last line, exactly as in J8X, and normal gain staging
-   (trim 0.35, master default 0.8, typical Q ≤ 4) stays well below it.
+   Honest bound: measured defaults stay clear of the clamp (single note
+   peak 0.28, 8-voice chord peak 1.60 both-channel, one voice at Q12 /
+   cutoff = fundamental peak 0.26). In the contrived worst case (all
+   parameters maxed simultaneously, 8 sustained voices, full wet) peaks
+   can still reach the clamp. That is disclosed, not hidden: states stay
+   bounded and finite in all cases and the clamp is the last line,
+   exactly as in J8X; normal gain staging (voice gain 0.55, voice-count
+   normalisation, master default 0.8, resonance compensation) stays
+   well below it. The clamp is a safety guard, not a limiter — no
+   programme material at defaults engages it.
 
 Envelopes and glide use clamped time constants and exponential coefficients
 recomputed per substep from sanitised block parameters; a non-finite
@@ -248,6 +289,28 @@ interactions: right-click any knob for the parameter context menu
 (host automation items where offered, plus Reset to Default);
 double-click a knob returns it to its default.
 
+### Level laws (power audit revision)
+
+No parameter ID, range, default, skew or choice order changed in this
+revision — saved state is untouched; only the DSP interpretation of the
+raw values changed (the sound change is the point of the issue,
+DSP_RULES §8). Recorded [DESIGN] level laws: drive shape `s = 5·drive`
+referenced to a 1.0 mixer peak, exactly linear at 0 % (above); sub mixer
+trim ×1.5; voice gain 0.55; voice-count normalisation `sqrt(2/count)`
+(count > 2), smoothed ~3 ms; static resonance compensation capped at
++6 dB peak above Q = 2; chorus parallel wet 0 → 0.8× dry with feedback
+0.35 through the feedback-product soft-clipper (ceiling 0.5); reverb
+input gain 0.25, wet gain ×2.0 at knob 100 % (measured against a sustained
+saw: wet RMS ≈ dry RMS class), feedback-product soft-clipper ceiling 0.5;
+cross-mod ±2 octaves exponential; spread full pan at ±2 octaves; tremolo
+dip to 0.4× at amount 100 %. Before → after (default patch, note 60,
+velocity 0.9, measured headless): peak −19.5 → −11.1 dBFS, RMS −25.9 →
+−17.5 dBFS; drive saw RMS falls −19.6 → −28.0 dBFS across the knob before,
+rises −15.6 → −11.8 dBFS after; sine reverb RT60 1.8 s tail 1 s after
+release −73.8 → −52.8 dBFS RMS (RT60 10 s: −46.3 → −29.6 dBFS); sub
+55 Hz component in the default stack (note 45, sub 25 %) 0.027 → 0.075
+amplitude.
+
 State impact: none of the above changes any parameter ID, range,
 default or choice order. The one mapping correction in this revision
 (glide gained the zero-based-time 0.4 power skew, Keks `makeTimeParam`
@@ -284,7 +347,12 @@ geometry.
 ## Test plan
 
 `tools/headless-test/plugins/Welle/tests.cpp` (host harness, XenoKoi
-template adapted): golden note probe (defaults + held note must be
+template adapted): gain-staging measurements (default single-note and
+8-voice chord peak/RMS windows with both-channel guard margin, drive
+RMS + sine-harmonic rise, default-sub LF amplitude, reverb held/tail
+energy at RT60 10 s, long-window chorus level, sync slave-fundamental
+collapse with cross-mod engaged, Q12 peak bound); golden note probe
+(defaults + held note must be
 audible, finite, ≤ ±2.0) in float and double; every parameter swept to
 both extremes under a held note; all-params-max/min stress; voice
 stealing (20+ rapid notes); sustain pedal, pitch bend, mod wheel,

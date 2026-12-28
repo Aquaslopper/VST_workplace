@@ -211,6 +211,7 @@ private:
         TptFilter stage2;
         uint32_t noiseSeed = 0x9e3779b9u;
         double prevOsc2 = 0.0; // previous OSC 2 sample (cross-mod / sync ordering)
+        double syncSlavePhase = -1.0; // fractional hard-sync slave phase owed to the next substep (<0 = none)
         double pressureTarget = 0.0;
         double pressureSmooth = 0.0;
 
@@ -265,6 +266,7 @@ private:
             stage1.reset();
             stage2.reset();
             prevOsc2 = 0.0;
+            syncSlavePhase = -1.0;
             pressureTarget = 0.0;
             pressureSmooth = 0.0;
             decimator.reset();
@@ -317,6 +319,12 @@ private:
     double wheelSmooth = 0.0;
     double pressureSmooth = 0.0;
     double controllerCoeff = 0.0;
+    // Active-voice-count power normalisation (documented gain staging, not
+    // a limiter: the gain depends only on how many voices are sounding,
+    // never on signal level). Smoothed over ~3 ms so adding a voice to a
+    // sustained chord does not step the level.
+    double voiceSumGain = 1.0;
+    double voiceGainCoeff = 0.01;
     bool sustainDown = false;
     double lfoPhase = 0.0;
 
@@ -342,11 +350,16 @@ private:
     double chorusLoopHpL = 0.0;
     double chorusLoopHpR = 0.0;
 
-    // Stereo four-comb reverb network (tanh-saturated writes, J8X pattern).
-    std::array<std::array<LinearDelay, 4>, 2> reverbLines;
-    std::array<std::array<int, 4>, 2> reverbLineLengths {};
-    std::array<std::array<double, 4>, 2> reverbDampState {};
-    std::array<std::array<double, 4>, 2> reverbLoopHpState {};
+    // Stereo eight-comb reverb network plus two series allpass diffusers
+    // per channel (Freeverb topology). Feedback writes follow DSP_RULES
+    // rule 2: only the feedback product is soft-clipped, input is summed dry.
+    static constexpr int kNumReverbCombs = 8;
+    std::array<std::array<LinearDelay, kNumReverbCombs>, 2> reverbLines;
+    std::array<std::array<int, kNumReverbCombs>, 2> reverbLineLengths {};
+    std::array<std::array<double, kNumReverbCombs>, 2> reverbDampState {};
+    std::array<std::array<double, kNumReverbCombs>, 2> reverbLoopHpState {};
+    std::array<std::array<LinearDelay, 2>, 2> reverbAllpassLines;
+    std::array<std::array<int, 2>, 2> reverbAllpassLengths {};
 
     double dcStateL = 0.0;
     double dcStateR = 0.0;
