@@ -11,7 +11,11 @@ namespace
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kButterworthQ = 0.7071067811865476;
-constexpr double kVoiceGain = 0.55;     
+// Fixed per-voice trim (honest gain staging, docs/audio-safety.md §1.2):
+// sized so a worst-case full-polyphony default-patch chord stays clear of
+// the +/-2.0 safety guard. Constant by design — loudness grows with note
+// count like a conventional polysynth; there is no dynamic bus gain riding.
+constexpr double kVoiceGain = 0.28;
 constexpr double kSubTrim = 1.5;        
 constexpr double kChorusFeedback = 0.35;
 constexpr double kChorusWetGain = 0.8;  
@@ -1231,10 +1235,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     dcCoeff = 1.0 - std::exp(-kTwoPi * 10.0 * dt);
     acCoeff = 1.0 - std::exp(-kTwoPi * 5.0 * dt);
     acCoeffOs = 1.0 - std::exp(-kTwoPi * 5.0 * dt * 0.5);
-    controllerCoeff = 1.0 - std::exp(-1.0 / (0.005 * sr)); 
-    voiceGainCoeff = 1.0 - std::exp(-1.0 / (0.003 * sr)); 
-    if (!finiteValue(voiceGainCoeff) || voiceGainCoeff <= 0.0 || voiceGainCoeff >= 1.0)
-        voiceGainCoeff = 0.01;
+    controllerCoeff = 1.0 - std::exp(-1.0 / (0.005 * sr));
     loopHpCoeff = 1.0 - std::exp(-kTwoPi * 15.0 * dt);
     if (!finiteValue(loopHpCoeff) || loopHpCoeff <= 0.0 || loopHpCoeff >= 1.0)
         loopHpCoeff = 0.0022;
@@ -1366,7 +1367,6 @@ void PluginProcessor::resetEngineState() noexcept
     bendSmooth = 0.0;
     wheelSmooth = 0.0;
     pressureSmooth = 0.0;
-    voiceSumGain = 1.0;
     sustainDown = false;
     lfoPhase = 0.0;
     arpHeldSize = 0;
@@ -2041,17 +2041,6 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
         : std::clamp(wheelSmooth * static_cast<double>(sp.modAmt), 0.0, 1.5);
 
 
-    int activeCount = 0;
-    for (auto& v : voices)
-        if (v.active)
-            ++activeCount;
-    const double sumGainTarget = std::sqrt(2.0 / static_cast<double>(std::max(2, activeCount)));
-    const double gainCoeff = (voiceGainCoeff > 0.0 && finiteValue(voiceGainCoeff)) ? voiceGainCoeff : 1.0;
-    voiceSumGain += (sumGainTarget - voiceSumGain) * gainCoeff;
-    if (!finiteValue(voiceSumGain))
-        voiceSumGain = sumGainTarget;
-    voiceSumGain = std::clamp(voiceSumGain, 0.25, 1.0);
-
     double sumL = 0.0;
     double sumR = 0.0;
     for (auto& v : voices)
@@ -2059,8 +2048,6 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
         if (v.active)
             renderVoice(v, sp, mod, cutoffSm, resoSm, sumL, sumR);
     }
-    sumL *= voiceSumGain;
-    sumR *= voiceSumGain;
 
 
     dcStateL = finiteValue(dcStateL) ? std::clamp(dcStateL, -8.0, 8.0) : 0.0;

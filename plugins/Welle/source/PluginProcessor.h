@@ -304,8 +304,6 @@ private:
     double wheelSmooth = 0.0;
     double pressureSmooth = 0.0;
     double controllerCoeff = 0.0;
-    double voiceSumGain = 1.0;
-    double voiceGainCoeff = 0.01;
     bool sustainDown = false;
     double lfoPhase = 0.0;
 
