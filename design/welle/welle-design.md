@@ -95,9 +95,10 @@ Per voice, at 2× the host rate (two substeps per output sample), in order:
 2. **Mixer** — levels are 0..1 each, summed at unity; the sub sine carries
    a documented +3.5 dB mixer trim (`kSubTrim = 1.5`, level 100 % = 1.5×
    peak) so it balances the saw stack at equal knob settings instead of
-   sitting under it. The sum is finite-checked and clamped to ±8, above
-   the theoretical maximum (≈5.5 with the oscillator clamp), a blowup
-   guard never reached in normal operation.
+   sitting under it. The sum needs no clamp: every source is bounded by
+   construction (|osc1|, |osc2| ≤ 1.5 after sanitizeOsc, |sub| ≤ 1.5 with
+   the trim, |noise| ≤ 0.8), so |mix| ≤ 5.5 at unity levels; only a
+   finite (poison) check remains.
 3. **DC blocker (5 Hz, one-pole HP at the 2× rate)** before any
    nonlinearity (DSP_RULES §7 order), state clamped to ±8.
 4. **Drive saturator** — pregain into tanh, referenced to a 1.0 mixer
@@ -127,8 +128,10 @@ Per voice, at 2× the host rate (two substeps per output sample), in order:
 6. **VCA + decimation** — amp envelope (linear attack, exponential
    decay/release, levels clamped 0..1) × velocity curve × tremolo × fixed
    voice gain 0.55 (`kVoiceGain`, fixed gain staging disclosed here and in
-   code; not a limiter) is clamped to ±8 (blowup guard, never reached in
-   normal patches), pushed through the 63-tap half-band FIR decimator,
+   code; not a limiter) passes a stated ±8 hard bound at the decimator
+   input -- it engages only near the ±16 filter-state bound (high-Q
+   resonance with a stacked patch at 0 % drive) -- then the 63-tap
+   half-band FIR decimator,
    and the host-rate result is finite-checked and constant-power panned
    (note-tracked spread, full pan at ±2 octaves from centre, ± LFO/wheel
    pan modulation). A non-finite decimated value resets the voice
@@ -147,10 +150,14 @@ Per voice, at 2× the host rate (two substeps per output sample), in order:
      **unprocessed** input → write. The dry input never passes through a
      saturator. Effective loop gain ≤ 0.35·|softClip′|·|damp|·|interp|
      ≤ 0.35 < 1. **Balance law (recorded):** parallel by design; dry always
-     passes at unity (exact at chorus 0 %), the knob sets wet tap level
-     0 → 0.8× dry at 100 %. Turning chorus up adds the modulated tap and
-     never removes dry level (measured long-window RMS at 100 % is above
-     dry, where the old 50/50 crossfade averaged −3 dB).
+     passes at unity (exact at chorus 0 %); the knob scales the modulated
+     tap from 0 to 0.8× tap level at 100 % (the tap is the delayed input plus
+     the bounded feedback term, so its level tracks the input -- it is
+     not a copy of the instantaneous dry sample). Turning chorus up
+     adds the modulated tap and never removes dry level; for
+     decorrelated content the wet RMS at 100 % is √(1 + 0.8^2)
+     ≈ 1.28× dry (the old 50/50 crossfade law gave √(0.5^2 + 0.5^2)
+     = −3 dB on the same decorrelated basis).
    - **Reverb** (Freeverb topology): eight combs per channel (25.3–36.7 ms,
      stereo offset 23 samples) in canonical order (read → 15 Hz in-loop DC
      blocker → one-pole damping α=0.3 → soft-clip the feedback product
@@ -158,8 +165,12 @@ Per voice, at 2× the host rate (two substeps per output sample), in order:
      derived from the requested RT60 ≤ 10 s, then two series allpass
      diffusers per channel (12.6 ms / 10.0 ms, delay-loop gain 0.5).
      Effective loop gain per comb ≤ 0.985·|softClip′|·|damp|·|HP| ≤ 0.985
-     < 1 (DC loop gain zero via the in-loop HP); internal ±16 clamps are
-     blowup guards only. Wet gain tuned by measurement: a sustained saw at
+     < 1 (DC loop gain zero via the in-loop HP) -- that proves decay,
+     not level. Level comes from staging: input ±8 × 0.25 plus the
+     ±0.5 clipped feedback bounds every comb write to ±2.5 (sustained wet
+     within ±2.5 after the gain-1 allpasses); state checks are finite-only
+     there, and the final allpass output carries a stated ±16 bound
+     (adversarial transient bound 22.5; sustained content far below). Wet gain tuned by measurement: a sustained saw at
      reverb 100 % / RT60 10 s measures 1.19× dry RMS held and a tail at
      26 % of held RMS 0.56 s after release (previously ≈0.5 % / −50 dB
      class). Wet level is a send over the dry/chorus result; the knob is
@@ -168,15 +179,15 @@ Per voice, at 2× the host rate (two substeps per output sample), in order:
 8. **Final guard** — per sample, finite-check then hard clamp to
    **[−2.0, +2.0]** (the mandated §7 currency; no master tanh/limiter).
    Honest bound: measured defaults stay clear of the clamp (single note
-   peak 0.28, 8-voice chord peak 1.60 both-channel, one voice at Q12 /
+   peak 0.29, 8-voice chord peak 1.59 both-channel, one voice at Q12 /
    cutoff = fundamental peak 0.26). In the contrived worst case (all
    parameters maxed simultaneously, 8 sustained voices, full wet) peaks
    can still reach the clamp. That is disclosed, not hidden: states stay
-   bounded and finite in all cases and the clamp is the last line,
-   exactly as in J8X; normal gain staging (voice gain 0.55, voice-count
-   normalisation, master default 0.8, resonance compensation) stays
-   well below it. The clamp is a safety guard, not a limiter — no
-   programme material at defaults engages it.
+   bounded and finite in all cases and the clamp is the last line of
+   defence. At default settings no measured programme material
+   engages it (peaks above); engaging it requires gains far from
+   defaults, and when it engages it hard-clips. It is the mandated
+   safety guard, stated plainly rather than dressed as inaudible.
 
 Envelopes and glide use clamped time constants and exponential coefficients
 recomputed per substep from sanitised block parameters; a non-finite
@@ -221,7 +232,7 @@ direct value), no taper can shift them.
 | `osc2_sync` | Osc 2 Sync | choice Off/On | Off | [S] |
 | `sub_level` | Sub Level | 0..100 % | 25 % | [N] |
 | `noise_level` | Noise Level | 0..100 % | 0 % | [N] |
-| `cutoff` | Cutoff | 20 Hz..20 kHz, log | 2800 Hz | [P] |
+| `cutoff` | Cutoff | 20 Hz..20 kHz, power skew | 2800 Hz | [P] |
 | `resonance` | Resonance | Q 0.5..12 | Q 0.9 | [P] |
 | `drive` | Drive | 0..100 % | 15 % | [N] |
 | `key_track` | Key Track | 0..100 % | 40 % | [N] |
@@ -231,7 +242,7 @@ direct value), no taper can shift them.
 | `amp_attack`/`decay`/`release` | — | 1 ms..2 s / 5 ms..8 s | 4 ms / 350 ms / 450 ms | [P] |
 | `amp_sustain` | — | 0..100 % | 75 % | [N] |
 | `filter_*` (a/d/s/r) | — | same ranges | 8 ms / 400 ms / 30 % / 600 ms | [P]/[N] |
-| `lfo_rate` | LFO Rate | 0.05..40 Hz, log | 3.5 Hz | [P] |
+| `lfo_rate` | LFO Rate | 0.05..40 Hz, power skew | 3.5 Hz | [P] |
 | `lfo_wave` | LFO Wave | choice Sine/Tri/Saw/Square | Sine | [S] |
 | `lfo_amt` | LFO Amount | 0..100 % | 0 % | [N] |
 | `lfo_dest` | LFO Dest | choice Filter/Pitch/Pan/Tremolo/PWM | Filter | [S] |
@@ -247,10 +258,10 @@ direct value), no taper can shift them.
 | `unison_detune` | Unison Detune | 0..50 ct | 12 ct | [P] |
 | `spread` | Spread | 0..100 % | 50 % | [N] |
 | `arp_on` | Arp On | choice Off/On | Off | [S] |
-| `arp_rate` | Arp Rate | 1..20 Hz, log | 8 Hz | [P] |
+| `arp_rate` | Arp Rate | 1..20 Hz, power skew | 8 Hz | [P] |
 | `arp_range` | Arp Range | choice 1/2/3/4 octaves | 2 | [S] |
 | `arp_mode` | Arp Mode | choice Up/Down/UpDown/Random | Up | [S] |
-| `volume` | Volume | −∞ dB..+1.9 dB (gain 0..1.25) | −1.9 dB (0.8) | [P] display |
+| `volume` | Volume | −60..+1.94 dB raw (gain 0..1.25) | −1.94 dB (0.8) | [P] raw dB, hint 2 |
 | `chorus` | Chorus | 0..100 % | 0 % | [N] |
 | `reverb` | Reverb | 0..100 % | 18 % | [N] |
 | `reverb_time` | Reverb Time | 0.2..10 s (RT60) | 1.8 s | [P] |
@@ -274,12 +285,12 @@ curves (verified at implementation):
 | `reverb_time` | centre 1.98 | skew 0.406 | 0.5233 | 1.98 | 5.028 |
 | `lfo_rate` | centre 3 | skew 0.266 | 0.2678 | 3 | 13.6 |
 | `glide` | skew 0.40 | skew 0.400 | 0.04688 | 0.2652 | 0.7307 |
-| `volume` | skew 0.50 | skew 0.500 | 0.07812 | 0.3125 | 0.7031 |
+| `volume` | linear in dB, −60..+1.94 | — | −44.5 dB | −29.0 dB | −13.5 dB |
 
 All other continuous parameters are linear. Steps (interval): stepped
 pitch/detune/bend parameters 1.0 (whole semitone/cent — exact neutrals
 stay exact); time parameters 0.0005 s; `lfo_rate` 0.001 Hz; `volume`
-0.001 gain. Smoothing: cutoff, resonance, master, chorus, reverb,
+0.01 dB. Smoothing: cutoff, resonance, master, chorus, reverb,
 reverb time and width ramp per sample (`SmoothedValue<double>`, linear,
 20–50 ms); bend/wheel/pressure controllers are one-pole smoothed
 (~5 ms); envelope and glide coefficients track sanitised block values
@@ -298,7 +309,7 @@ DSP_RULES §8). Recorded [DESIGN] level laws: drive shape `s = 5·drive`
 referenced to a 1.0 mixer peak, exactly linear at 0 % (above); sub mixer
 trim ×1.5; voice gain 0.55; voice-count normalisation `sqrt(2/count)`
 (count > 2), smoothed ~3 ms; static resonance compensation capped at
-+6 dB peak above Q = 2; chorus parallel wet 0 → 0.8× dry with feedback
++6 dB peak above Q = 2; chorus parallel wet 0 → 0.8× tap level with feedback
 0.35 through the feedback-product soft-clipper (ceiling 0.5); reverb
 input gain 0.25, wet gain ×2.0 at knob 100 % (measured against a sustained
 saw: wet RMS ≈ dry RMS class), feedback-product soft-clipper ceiling 0.5;

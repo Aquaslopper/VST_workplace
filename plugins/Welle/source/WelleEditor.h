@@ -6,10 +6,16 @@
 #include <array>
 
 // Welle editor. BasePluginEditor supplies the parameter plumbing (bindings,
-// context menus, preset utility); every visible Welle surface — panel,
-// header, module boxes, tide dials, program bank, keyboard, scope, ADSR
-// traces, lamps and meters — is drawn by the standalone WelleLookAndFeel
-// in WelleLookAndFeel.{h,cpp}. No shared look-and-feel drawing is used.
+// context menus, preset utility) and the shared preset bar: its constructor
+// builds a visible PresetBar with the shared HardwareLookAndFeel member,
+// and BasePluginEditor::resized() (called from WelleEditor::resized())
+// places it in the header whenever the width allows. WelleEditor's
+// setLookAndFeel(&welleLookAndFeel) retargets this editor's own drawing
+// only; the preset-bar child keeps the HardwareLookAndFeel reference it
+// was constructed with. Every other Welle surface -- panel, header, module
+// boxes, tide dials, program bank, keyboard, scope, ADSR traces, lamps and
+// meters -- is drawn by the standalone WelleLookAndFeel in
+// WelleLookAndFeel.{h,cpp}.
 class WelleEditor final : public BasePluginEditor
 {
 public:

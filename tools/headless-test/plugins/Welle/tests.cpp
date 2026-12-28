@@ -245,7 +245,7 @@ struct Host
         setVal("chorus", 0.5f);
         setVal("reverb", 0.5f);
         setVal("reverb_time", 2.5f);
-        setVal("volume", 1.0f);
+        setVal("volume", 0.0f); // dB-domain parameter: 0.0 = unity gain
         pending.clear();
         noteOn(60, 0.9f);
     }
@@ -1499,6 +1499,100 @@ void testGainStagingAndEffects()
         if (!(peakOf(hot) < 1.7))
             fail("resonance: Q12 single-voice peak reaches the safety guard (peak="
                  + std::to_string(peakOf(hot)) + ")");
+    }
+
+    // 8. Volume is a true dB-domain parameter (raw/automation value in dB,
+    //    linear taper, -60..+1.94 dB = gain 0..1.25): range endpoints,
+    //    measured gain ratios, -60 dB silence, text round-trip, and v1
+    //    state migration (old linear-gain normalised value -> same gain).
+    {
+        auto volIt = h.byId.find("volume");
+        if (volIt == h.byId.end())
+        {
+            fail("volume: param missing");
+        }
+        else if (auto* vol = dynamic_cast<juce::AudioParameterFloat*>(volIt->second))
+        {
+            // getText/getValueForText are private on AudioParameterFloat in
+            // this JUCE build; go through the public base-class interface.
+            juce::AudioProcessorParameter* volBase = volIt->second;
+            const float loDb = vol->convertFrom0to1(0.0f);
+            const float hiDb = vol->convertFrom0to1(1.0f);
+            std::printf("  [measure] volume range %.3f..%.4f dB interval %.4f\n",
+                        loDb, hiDb, vol->getNormalisableRange().interval);
+            if (std::abs(loDb + 60.0f) > 0.01f || std::abs(hiDb - 1.9382003f) > 0.001f)
+                fail("volume: raw range is not -60..+1.9382 dB");
+            if (std::abs(vol->getNormalisableRange().interval - 0.01f) > 1.0e-6f)
+                fail("volume: raw step is not 0.01 dB");
+            if (!volBase->getText(vol->convertFrom0to1(0.0f), 0).contains("-inf")
+                || !volBase->getText(-6.0f, 0).contains("dB"))
+                fail("volume: display text is not dB-domain");
+            // getValueForText returns the normalised value; compare in
+            // normalised space against the dB-domain conversion.
+            if (std::abs(volBase->getValueForText("-6.0 dB") - vol->convertTo0to1(-6.0f)) > 0.001f
+                || std::abs(volBase->getValueForText("-inf dB")) > 0.001f)
+                fail("volume: text parse is not dB-domain");
+        }
+        else
+        {
+            fail("volume: not an AudioParameterFloat");
+        }
+
+        auto volMeasure = [&](float rawDb) -> double
+        {
+            const auto s = measure([&] { sinePatch(); h.setVal("volume", rawDb); }, { 60 });
+            return rmsOf(s);
+        };
+        const double r0 = volMeasure(0.0f);
+        const double rHalf = volMeasure(-6.0206f);
+        const double rMax = volMeasure(1.9382f);
+        const double rMin = volMeasure(-60.0f);
+        std::printf("  [measure] volume rms 0dB=%.4f -6.02dB=%.4f +1.94dB=%.4f -60dB=%.6f\n",
+                    r0, rHalf, rMax, rMin);
+        if (!(r0 > 0.01))
+            fail("volume: 0 dB reference is silent");
+        if (r0 > 0 && std::abs(rHalf / r0 - 0.5) > 0.03)
+            fail("volume: -6.02 dB does not measure as half gain (ratio="
+                 + std::to_string(rHalf / r0) + ")");
+        if (r0 > 0 && std::abs(rMax / r0 - 1.25) > 0.04)
+            fail("volume: +1.94 dB does not measure as 1.25x gain (ratio="
+                 + std::to_string(rMax / r0) + ")");
+        if (!(rMin < 1.0e-3))
+            fail("volume: -60 dB is not silence (rms=" + std::to_string(rMin) + ")");
+
+        // v1 migration: legacy XML has no state_version; its normalised
+        // volume addressed gain = 1.25 * norm^2. norm 0.8 -> gain 0.8 ->
+        // -1.9382 dB in the new domain.
+        {
+            juce::XmlElement legacy("welle");
+            legacy.setAttribute("volume", 0.8);
+            juce::MemoryBlock block;
+            juce::AudioProcessor::copyXmlToBinary(legacy, block);
+            h.proc.setStateInformation(block.getData(), (int) block.getSize());
+            auto volIt2 = h.byId.find("volume");
+            if (volIt2 != h.byId.end())
+            {
+                if (auto* vol2 = dynamic_cast<juce::AudioParameterFloat*>(volIt2->second))
+                {
+                    const float migrated = vol2->convertFrom0to1(volIt2->second->getValue());
+                    std::printf("  [measure] volume v1 migration norm0.8 -> %.4f dB\n", migrated);
+                    if (std::abs(migrated + 1.9382f) > 0.02f)
+                        fail("volume: v1 state did not migrate to -1.94 dB (got "
+                             + std::to_string(migrated) + ")");
+                }
+            }
+        }
+        // v2 round-trip: current-domain state loads unchanged.
+        {
+            h.setVal("volume", -12.34f);
+            juce::MemoryBlock block;
+            h.proc.getStateInformation(block);
+            const float before = h.norm("volume");
+            h.setVal("volume", 0.0f);
+            h.proc.setStateInformation(block.getData(), (int) block.getSize());
+            if (std::abs(h.norm("volume") - before) > 1.0e-4f)
+                fail("volume: v2 state round-trip changed the value");
+        }
     }
 
     h.setGolden();
