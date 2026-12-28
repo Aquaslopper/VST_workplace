@@ -180,6 +180,12 @@ public:
     {
         if (allowTailOff)
         {
+            // Release applies at key-up (industry convention): refresh the
+            // captured envelope's release time from the live parameter
+            // snapshot so knob moves reach already-held notes.
+            juce::ADSR::Parameters env = adsr.getParameters();
+            env.release = juce::jmax(0.001f, snapshot->releaseMs * 0.001f);
+            adsr.setParameters(env);
             adsr.noteOff();
         }
         else

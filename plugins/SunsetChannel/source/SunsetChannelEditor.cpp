@@ -20,7 +20,7 @@ const juce::Colour lcdAmber { 0xFFFFAE34 };
 
 SunsetLookAndFeel::SunsetLookAndFeel(HardwareLookAndFeel& hardwareToUse)
     : hardware(hardwareToUse),
-      knob(juce::ImageCache::getFromBinaryData(SunsetChannelAssets::knob_face_128_png,
+      knob(juce::ImageCache::getFromMemory(SunsetChannelAssets::knob_face_128_png,
                                                SunsetChannelAssets::knob_face_128_pngSize))
 {
 }
@@ -34,7 +34,7 @@ void SunsetLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wi
     const float side = juce::jmin(bounds.getWidth(), bounds.getHeight());
     const auto box = bounds.withSizeKeepingCentre(side, side);
     if (knob.isValid())
-        g.drawImage(knob, box, juce::Rectangle<float>(knob.getBounds()), juce::Graphics::mediumResamplingQuality);
+        g.drawImage(knob, box); // JUCE 8: drawImage(image, Rectangle<float>) — whole image, default placement
 
     const auto centre = box.getCentre();
     const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
@@ -71,9 +71,9 @@ PluginProcessor::Editor::Editor(PluginProcessor& owner)
     setSize(1520, 880);
     setLookAndFeel(&sunsetLaf);
 
-    tvSprite = scaled(juce::ImageCache::getFromBinaryData(SunsetChannelAssets::tv_sprite_png,
+    tvSprite = scaled(juce::ImageCache::getFromMemory(SunsetChannelAssets::tv_sprite_png,
                                                           SunsetChannelAssets::tv_sprite_pngSize), 1136, 800);
-    screenPixel = scaled(juce::ImageCache::getFromBinaryData(SunsetChannelAssets::screen_pixel_png,
+    screenPixel = scaled(juce::ImageCache::getFromMemory(SunsetChannelAssets::screen_pixel_png,
                                                              SunsetChannelAssets::screen_pixel_pngSize), glassW, glassH);
 
     keyboard.setAvailableRange(48, 84);
@@ -124,7 +124,8 @@ PluginProcessor::Editor::Editor(PluginProcessor& owner)
 PluginProcessor::Editor::~Editor()
 {
     keyState.removeListener(this);
-    stationButtons.fill(nullptr);
+    for (auto& button : stationButtons)
+            button.reset();
     setLookAndFeel(nullptr);
 }
 
@@ -207,7 +208,7 @@ void PluginProcessor::Editor::paint(juce::Graphics& g)
     g.drawText("CH 84", lcdX, lcdY + 2, lcdW, 34, juce::Justification::centred);
     g.setFont(theme.makeBoldFont(12.0f));
     g.setColour(lcdAmber.withAlpha(0.85f));
-    g.drawText(stationNames[stationIndex()].toUpperCase(), lcdX, lcdY + 36, lcdW, 20, juce::Justification::centred);
+    g.drawText(juce::String(stationNames[stationIndex()]).toUpperCase(), lcdX, lcdY + 36, lcdW, 20, juce::Justification::centred);
 
     // Channel bug in the screen's lower right, clear of the title card.
     g.setColour(juce::Colour(0x90000000u));
@@ -261,7 +262,7 @@ void PluginProcessor::Editor::refreshMeters()
         if (isOn)
             keyState.noteOn(1, note, 1.0f);
         else
-            keyState.noteOff(1, note);
+            keyState.noteOff(1, note, 1.0f);
     }
     injectingHost = false;
 
