@@ -11,39 +11,29 @@ namespace welle
 
 inline constexpr int kNumVoices = 8;
 inline constexpr int kScopeSize = 128;
-
-// Waveform indices shared by OSC 1 / OSC 2 choice parameters.
 inline constexpr int kWaveSine = 0;
 inline constexpr int kWaveTriangle = 1;
 inline constexpr int kWaveSaw = 2;
 inline constexpr int kWavePulse = 3;
 inline constexpr int kWaveSquare = 4;
 inline constexpr int kWaveNoise = 5;
-
-// Modulation destination indices (shared shape for LFO and mod wheel).
 inline constexpr int kLfoDestFilter = 0;
 inline constexpr int kLfoDestPitch = 1;
 inline constexpr int kLfoDestPan = 2;
 inline constexpr int kLfoDestTremolo = 3;
 inline constexpr int kDestPwm = 4;
-
-// Mod-wheel destination indices (None means the wheel augments the LFO).
 inline constexpr int kModDestNone = 0;
 inline constexpr int kModDestFilter = 1;
 inline constexpr int kModDestPitch = 2;
 inline constexpr int kModDestPan = 3;
 inline constexpr int kModDestTremolo = 4;
 inline constexpr int kModDestPwm = 5;
-
-// Arpeggiator mode indices.
 inline constexpr int kArpUp = 0;
 inline constexpr int kArpDown = 1;
 inline constexpr int kArpUpDown = 2;
 inline constexpr int kArpRandom = 3;
 
-// Actual (un-normalised) parameter values. Defaults here are the single
-// source of truth for the init patch; the processor mirrors them into its
-// JUCE parameters and sanitiseSoundParams() clamps every field to range.
+
 struct SoundParams
 {
     int osc1Wave = kWaveSaw;
@@ -57,8 +47,8 @@ struct SoundParams
     float osc2Fine = 6.0f;
     float osc2Pw = 0.5f;
     float osc2Level = 0.60f;
-    bool osc2Sync = false;  // OSC 2 phase resets when OSC 1 wraps (J8X pattern)
-    float crossMod = 0.0f;  // 0..1 exponential FM from OSC 2 into OSC 1
+    bool osc2Sync = false;  
+    float crossMod = 0.0f; 
 
     float subLevel = 0.25f;
     float noiseLevel = 0.0f;
@@ -68,8 +58,8 @@ struct SoundParams
     float drive = 0.15f;
     float keyTrack = 0.4f;
     float filterEnvAmt = 0.35f;
-    int filterSlope = 1; // 0 = 12 dB/oct, 1 = 24 dB/oct
-    float pwEnvAmt = 0.0f; // filter envelope -> pulse width, -1..+1
+    int filterSlope = 1;
+    float pwEnvAmt = 0.0f; 
 
     float ampAttack = 0.004f;
     float ampDecay = 0.35f;
@@ -82,7 +72,7 @@ struct SoundParams
     float filRelease = 0.6f;
 
     float lfoRateHz = 3.5f;
-    int lfoWave = 0; // 0 sine, 1 triangle, 2 saw, 3 square
+    int lfoWave = 0; 
     float lfoAmt = 0.0f;
     int lfoDest = kLfoDestFilter;
     float modAmt = 0.5f;
@@ -95,19 +85,19 @@ struct SoundParams
     float transposeSt = 0.0f;
     float tuneCents = 0.0f;
 
-    int unison = 1; // 1, 2 or 3 voices
+    int unison = 1; 
     float unisonDetuneCents = 12.0f;
     float spread = 0.5f;
 
-    float volume = 0.8f; // linear gain 0..1.25
+    float volume = 0.8f;
     float chorus = 0.0f;
     float reverb = 0.18f;
-    float reverbTimeSec = 1.8f; // RT60
-    float width = 1.0f; // stereo width scaling, 0 = mono, 2 = wide
+    float reverbTimeSec = 1.8f; 
+    float width = 1.0f; 
 
     bool arpOn = false;
     float arpRateHz = 8.0f;
-    int arpRange = 2; // octaves, 1..4
+    int arpRange = 2;
     int arpMode = kArpUp;
 };
 
@@ -151,8 +141,6 @@ public:
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
-    // GUI mini-keyboard entry points: bounded lock-free SPSC queue, the
-    // audio thread never touches MidiKeyboardState under a lock.
     void queueKeyboardNoteOn(int note, float velocity) noexcept;
     void queueKeyboardNoteOff(int note) noexcept;
 
@@ -192,7 +180,7 @@ private:
         double velocity = 1.0;
         uint64_t age = 0;
 
-        double glideSemi = 60.0; // log-domain pitch state (note + transpose)
+        double glideSemi = 60.0; 
         double phase1 = 0.0;
         double phase1a = 0.0;
         double phase1b = 0.0;
@@ -201,24 +189,20 @@ private:
 
         int osc1Wave = welle::kWaveSaw;
         int osc1PrevWave = welle::kWaveSaw;
-        double osc1Blend = 1.0; // 0..1 crossfade progress after a waveform switch
+        double osc1Blend = 1.0; 
         int osc2Wave = welle::kWaveSaw;
         int osc2PrevWave = welle::kWaveSaw;
         double osc2Blend = 1.0;
 
-        double hpState = 0.0; // 5 Hz AC-coupling state before the drive saturator
+        double hpState = 0.0; 
         TptFilter stage1;
         TptFilter stage2;
         uint32_t noiseSeed = 0x9e3779b9u;
-        double prevOsc2 = 0.0; // previous OSC 2 sample (cross-mod / sync ordering)
-        double syncSlavePhase = -1.0; // fractional hard-sync slave phase owed to the next substep (<0 = none)
+        double prevOsc2 = 0.0; 
+        double syncSlavePhase = -1.0; 
         double pressureTarget = 0.0;
         double pressureSmooth = 0.0;
 
-        // 63-tap FIR half-band decimator (2x voice core -> host rate).
-        // Coefficients are computed once in prepareToPlay; history is zeroed
-        // on reset. Plain ring buffer + convolution: no allocation or JUCE
-        // FIR dependency in the audio path.
         struct HalfbandDecimator
         {
             static constexpr int kTaps = 63;
@@ -312,23 +296,19 @@ private:
 
     std::array<Voice, maxVoices> voices {};
     uint64_t noteAge = 0;
-    double pitchBend = 0.0;   // target, -1..+1
-    double modWheel = 0.0;    // target, 0..1
-    double pressure = 0.0;    // channel-pressure target, 0..1
-    double bendSmooth = 0.0;  // smoothed controller states (zipper suppression)
+    double pitchBend = 0.0;   
+    double modWheel = 0.0;    
+    double pressure = 0.0;    
+    double bendSmooth = 0.0;  
     double wheelSmooth = 0.0;
     double pressureSmooth = 0.0;
     double controllerCoeff = 0.0;
-    // Active-voice-count power normalisation (documented gain staging, not
-    // a limiter: the gain depends only on how many voices are sounding,
-    // never on signal level). Smoothed over ~3 ms so adding a voice to a
-    // sustained chord does not step the level.
     double voiceSumGain = 1.0;
     double voiceGainCoeff = 0.01;
     bool sustainDown = false;
     double lfoPhase = 0.0;
 
-    // Arpeggiator state (sorted held-note stack, J8X pattern).
+    
     static constexpr int maxArpHeld = 16;
     std::array<int, maxArpHeld> arpHeld {};
     std::array<double, maxArpHeld> arpVelocities {};
@@ -345,14 +325,9 @@ private:
     double chorusPhase = 0.0;
     double chorusDampL = 0.0;
     double chorusDampR = 0.0;
-    // In-loop DC-blocker states (DSP_RULES rule 1/3 order: read tap, HP the
-    // circulating signal, damp, soft-clip the feedback product, write).
     double chorusLoopHpL = 0.0;
     double chorusLoopHpR = 0.0;
 
-    // Stereo eight-comb reverb network plus two series allpass diffusers
-    // per channel (Freeverb topology). Feedback writes follow DSP_RULES
-    // rule 2: only the feedback product is soft-clipped, input is summed dry.
     static constexpr int kNumReverbCombs = 8;
     std::array<std::array<LinearDelay, kNumReverbCombs>, 2> reverbLines;
     std::array<std::array<int, kNumReverbCombs>, 2> reverbLineLengths {};
@@ -363,12 +338,12 @@ private:
 
     double dcStateL = 0.0;
     double dcStateR = 0.0;
-    double dcCoeff = 0.0;  // 10 Hz one-pole HP coefficient for the master DC blockers
-    double acCoeff = 0.0;  // 5 Hz (host rate) per-voice AC coupling
-    double acCoeffOs = 0.0; // 5 Hz at the 2x voice-core rate
-    double loopHpCoeff = 0.0; // 15 Hz in-loop DC blockers (chorus + combs)
+    double dcCoeff = 0.0;  
+    double acCoeff = 0.0;  
+    double acCoeffOs = 0.0; 
+    double loopHpCoeff = 0.0; 
 
-    // Oscilloscope ring written by the audio thread, read by the editor.
+
     mutable std::array<std::atomic<float>, welle::kScopeSize> scopeRing {};
     mutable std::atomic<uint32_t> scopeWriteIndex { 0 };
     uint32_t scopeDecim = 0;
@@ -387,7 +362,6 @@ private:
     bool dspPrepared = false;
     double currentSampleRate = 44100.0;
     double dt = 1.0 / 44100.0;
-    // Fixed noise seeds for the TPDF output dither (never reseeded).
     uint32_t fpdL = 0x783ad71bu;
     uint32_t fpdR = 0xb67026d3u;
 
@@ -413,9 +387,9 @@ private:
     struct VoiceMod
     {
         double lfoOut = 0.0;
-        double lfoDepth = 0.0;  // LFO amount incl. wheel share when modDest is None
-        double wheelDepth = 0.0; // wheel share routed to modDest (0 when None)
-        double bendSemi = 0.0;  // smoothed pitch bend in semitones
+        double lfoDepth = 0.0;  
+        double wheelDepth = 0.0; 
+        double bendSemi = 0.0;  
     };
 
     void handleMidi(const juce::MidiMessage& msg, const welle::SoundParams& p) noexcept;
