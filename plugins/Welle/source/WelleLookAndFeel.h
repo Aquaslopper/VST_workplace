@@ -7,10 +7,13 @@
 // WelleLookAndFeel — Welle's own, standalone look-and-feel.
 //
 // This is deliberately NOT a wrapper around either shared look-and-feel:
-// every visible Welle surface is drawn here — the tidal
+// the Welle editor surfaces are drawn here -- the tidal
 // panel and header, module boxes, rotary "tide dials", linear tracks,
 // toggle/button/combo chrome, the 12-pad program bank, the mini keyboard,
 // the oscilloscope glass, the ADSR trace, indicator lamps and level cells.
+// One visible surface is NOT drawn here: the preset bar in the header is
+// built and placed by BasePluginEditor with the shared
+// HardwareLookAndFeel (see the note in WelleEditor.h).
 //
 // Visual language ("tidal laboratory"): deep lagoon ink panels, bone-pale
 // legends, a cyan wave-line accent and signal coral reserved for active

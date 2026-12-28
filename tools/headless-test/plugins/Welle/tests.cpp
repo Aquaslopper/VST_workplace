@@ -245,7 +245,7 @@ struct Host
         setVal("chorus", 0.5f);
         setVal("reverb", 0.5f);
         setVal("reverb_time", 2.5f);
-        setVal("volume", 1.0f);
+        setVal("volume", 0.0f); // dB-domain parameter: 0.0 = unity gain
         pending.clear();
         noteOn(60, 0.9f);
     }
@@ -705,6 +705,10 @@ void testKeyboardQueue()
     h.configure(44100.0, 512);
     h.setAllDefaults();
     h.setVal("amp_release", 0.05f);
+    // The release check below measures the voice tail only; keep the
+    // (intentionally audible) reverb/chorus tails out of it.
+    h.setVal("reverb", 0.0f);
+    h.setVal("chorus", 0.0f);
 
     h.proc.queueKeyboardNoteOn(60, 0.9f);
     bool heard = false;
@@ -1238,6 +1242,364 @@ void testKnobSensitivity()
         fail("knob sensitivity: dead at end");
 }
 
+// Gain-staging / effects-power measurements (regression suite for the
+// "thin, no power" audit). Targets are decided here, before the DSP fix:
+// a single default-patch note must sit near -10 dBFS peak, drive must add
+// level + harmonics (never attenuate), the default sub setting must carry
+// measurable LF energy, reverb/chorus at 100% must add audible wet energy
+// without dropping the dry level, sync must remove the free-running slave
+// fundamental even with cross-mod engaged, and an 8-voice default chord
+// must stay clear of the +-2.0 safety guard.
+void testGainStagingAndEffects()
+{
+    std::printf("[test] gain staging: power, drive, sub, reverb, chorus, sync, resonance\n");
+    Host h;
+    h.indexParams();
+    h.configure(44100.0, 512);
+
+    auto rmsOf = [](const std::vector<float>& samples) -> double
+    {
+        double sum = 0.0;
+        for (float v : samples)
+            sum += static_cast<double>(v) * static_cast<double>(v);
+        return samples.empty() ? 0.0 : std::sqrt(sum / static_cast<double>(samples.size()));
+    };
+    auto peakOf = [](const std::vector<float>& samples) -> double
+    {
+        double peak = 0.0;
+        for (float v : samples)
+            peak = std::max(peak, static_cast<double>(std::abs(v)));
+        return peak;
+    };
+    auto ampAt = [](const std::vector<float>& samples, double sr, double freq) -> double
+    {
+        if (samples.empty())
+            return 0.0;
+        return 2.0 * std::sqrt(std::max(0.0, goertzelPower(samples, sr, freq)))
+             / static_cast<double>(samples.size());
+    };
+
+    auto sinePatch = [&]()
+    {
+        h.setAllDefaults();
+        h.setVal("osc2_level", 0.0f);
+        h.setVal("sub_level", 0.0f);
+        h.setVal("noise_level", 0.0f);
+        h.setVal("osc1_level", 1.0f);
+        h.setNorm("osc1_wave", 0.0f); // Sine
+        h.setVal("cutoff", 18000.0f);
+        h.setVal("filter_env_amt", 0.0f);
+        h.setVal("lfo_amt", 0.0f);
+        h.setVal("reverb", 0.0f);
+        h.setVal("chorus", 0.0f);
+        h.setVal("amp_attack", 0.001f);
+        h.setVal("amp_decay", 0.005f);
+        h.setVal("amp_sustain", 1.0f);
+        h.setVal("amp_release", 0.005f);
+        h.setVal("glide", 0.0f);
+        h.cc(1, 0);
+        h.pitchWheel(8192);
+    };
+    auto sawPatch = [&]()
+    {
+        sinePatch();
+        h.setNorm("osc1_wave", 0.4f); // Saw
+        h.setVal("cutoff", 12000.0f);
+    };
+
+    using Setup = std::function<void()>;
+    auto measure = [&](Setup setup, std::vector<int> notes) -> std::vector<float>
+    {
+        h.configure(44100.0, 512); // fresh engine state per measurement
+        setup();
+        for (int n : notes)
+            h.noteOn(n, 0.9f);
+        for (int i = 0; i < 60; ++i)
+            h.run(512);
+        std::vector<float> samples;
+        for (int i = 0; i < 20; ++i)
+            h.capture(512, samples);
+        return samples;
+    };
+
+    // 1. Default patch power: single note and 8-voice chord.
+    {
+        const auto single = measure([&] { h.setAllDefaults(); }, { 60 });
+        const double peak = peakOf(single);
+        const double rms = rmsOf(single);
+        std::printf("  [measure] default note60 peak=%.3f rms=%.3f\n", peak, rms);
+        if (!(peak > 0.18 && peak < 1.2))
+            fail("power: default single-note peak outside [-15,-1.5] dBFS window (peak="
+                 + std::to_string(peak) + ")");
+        if (!(rms > 0.07 && rms < 0.4))
+            fail("power: default single-note RMS too low/high (rms=" + std::to_string(rms) + ")");
+
+        const auto chord = measure([&] { h.setAllDefaults(); }, { 36, 43, 48, 52, 55, 60, 64, 67 });
+        const double chordPeak = peakOf(chord);
+        const double chordRms = rmsOf(chord);
+        std::printf("  [measure] default chord8 peak=%.3f rms=%.3f\n", chordPeak, chordRms);
+        if (!(chordPeak < 1.9))
+            fail("power: 8-voice default chord reaches the safety guard (peak="
+                 + std::to_string(chordPeak) + ")");
+        if (!(chordRms > 1.5 * rms))
+            fail("power: 8-voice chord is not louder than a single note");
+
+        // Both-channel peak over a longer window (capture above is ch0 only).
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        for (int n : { 36, 43, 48, 52, 55, 60, 64, 67 })
+            h.noteOn(n, 0.9f);
+        double bothPeak = 0.0;
+        for (int i = 0; i < 80; ++i)
+            bothPeak = std::max(bothPeak, h.run(512).peak);
+        std::printf("  [measure] default chord8 both-channel peak=%.3f\n", bothPeak);
+        if (!(bothPeak < 1.95))
+            fail("power: 8-voice default chord peak reaches the safety guard on a channel (peak="
+                 + std::to_string(bothPeak) + ")");
+    }
+
+    // 2. Drive must add level and harmonics, never act as an attenuator.
+    //    Level is judged on a saw (RMS rises, peaks preserved); harmonic
+    //    content is judged on a sine (clean ratio ~0, driven ratio large),
+    //    because a saw's own harmonic ratios barely move under saturation.
+    {
+        const auto d0 = measure([&] { sawPatch(); h.setVal("drive", 0.0f); }, { 60 });
+        const auto d1 = measure([&] { sawPatch(); h.setVal("drive", 1.0f); }, { 60 });
+        const double rms0 = rmsOf(d0);
+        const double rms1 = rmsOf(d1);
+        std::printf("  [measure] drive saw rms0=%.3f rms1=%.3f peak1=%.3f\n",
+                    rms0, rms1, peakOf(d1));
+        if (!(rms1 > rms0 * 1.15))
+            fail("drive: full drive does not raise RMS above clean (drive is acting as a limiter)");
+        if (!(peakOf(d1) < 1.9))
+            fail("drive: full-drive peak reaches the safety guard");
+
+        const auto s0 = measure([&] { sinePatch(); h.setVal("drive", 0.0f); }, { 60 });
+        const auto s1 = measure([&] { sinePatch(); h.setVal("drive", 1.0f); }, { 60 });
+        const double ratio0 = ampAt(s0, 44100.0, 784.88) / std::max(1.0e-9, ampAt(s0, 44100.0, 261.63));
+        const double ratio1 = ampAt(s1, 44100.0, 784.88) / std::max(1.0e-9, ampAt(s1, 44100.0, 261.63));
+        std::printf("  [measure] drive sine harm3 ratio0=%.4f ratio1=%.3f rms0=%.3f rms1=%.3f\n",
+                    ratio0, ratio1, rmsOf(s0), rmsOf(s1));
+        if (!(ratio1 > 0.15 && ratio1 > ratio0 * 3.0))
+            fail("drive: full drive does not generate harmonics on a sine (ratio="
+                 + std::to_string(ratio1) + ")");
+        if (!(rmsOf(s1) > rmsOf(s0)))
+            fail("drive: full drive makes a sine quieter than clean");
+    }
+
+    // 3. Sub at its default 25% must carry real LF energy in the default stack.
+    {
+        const auto noSub = measure([&] { h.setAllDefaults(); h.setVal("sub_level", 0.0f); }, { 45 });
+        const auto defSub = measure([&] { h.setAllDefaults(); }, { 45 }); // sub 25% default
+        const double ampNo = ampAt(noSub, 44100.0, 55.0);
+        const double ampDef = ampAt(defSub, 44100.0, 55.0);
+        std::printf("  [measure] sub amp55 sub0=%.4f subDefault=%.4f\n", ampNo, ampDef);
+        if (!(ampDef > 0.045))
+            fail("sub: default 25% sub is inaudible at 55 Hz (amp=" + std::to_string(ampDef) + ")");
+        if (!(ampDef > ampNo * 3.0))
+            fail("sub: default sub does not dominate the sub-off LF floor");
+    }
+
+    // 4. Reverb: held level must not drop at 100%, and the RT60 tail must
+    //    still be clearly audible ~0.6 s after release at RT60 = 10 s.
+    //    Judged on a saw: a single sine measures comb-phase luck at one
+    //    frequency, a harmonic stack measures the wet energy transfer.
+    {
+        const auto dry = measure([&] { sawPatch(); h.setVal("drive", 0.0f); h.setVal("reverb", 0.0f); }, { 60 });
+        const auto wetHeldSamples = measure(
+            [&] { sawPatch(); h.setVal("drive", 0.0f); h.setVal("reverb", 1.0f); h.setVal("reverb_time", 10.0f); },
+            { 60 });
+        const double heldDry = rmsOf(dry);
+        const double heldWet = rmsOf(wetHeldSamples);
+        std::printf("  [measure] reverb held dry=%.4f wet100=%.4f\n", heldDry, heldWet);
+        if (!(heldWet > heldDry * 0.9))
+            fail("reverb: 100% reverb drops the held level (wet path is cancelling, not adding)");
+
+        // Tail: same patch, release, then measure ~0.56 s later.
+        h.configure(44100.0, 512);
+        sawPatch();
+        h.setVal("drive", 0.0f);
+        h.setVal("reverb", 1.0f);
+        h.setVal("reverb_time", 10.0f);
+        h.noteOn(60, 0.9f);
+        for (int i = 0; i < 60; ++i)
+            h.run(512);
+        h.noteOff(60);
+        for (int i = 0; i < 48; ++i) // ~0.56 s, voice release is 5 ms
+            h.run(512);
+        std::vector<float> tail;
+        for (int i = 0; i < 20; ++i)
+            h.capture(512, tail);
+        const double tailRms = rmsOf(tail);
+        std::printf("  [measure] reverb RT10 tail@0.56s rms=%.4f (held wet %.4f)\n", tailRms, heldWet);
+        if (!(tailRms > heldWet * 0.10 && tailRms > 0.004))
+            fail("reverb: RT10 tail is inaudible 0.56 s after release (rms="
+                 + std::to_string(tailRms) + ")");
+    }
+
+    // 5. Chorus at 100% must not drop the level (parallel wet over dry).
+    //    Measured over ~3.5 s so the slow chorus LFO sweeps a full cycle:
+    //    a 50/50 dry/wet crossfade averages -3 dB over that window, a
+    //    parallel wet path averages at or above the dry level.
+    {
+        auto chorusMeasure = [&](float amount) -> std::vector<float>
+        {
+            h.configure(44100.0, 512);
+            sinePatch();
+            h.setVal("chorus", amount);
+            h.noteOn(60, 0.9f);
+            for (int i = 0; i < 60; ++i)
+                h.run(512);
+            std::vector<float> samples;
+            for (int i = 0; i < 300; ++i)
+                h.capture(512, samples);
+            return samples;
+        };
+        const auto c0 = chorusMeasure(0.0f);
+        const auto c1 = chorusMeasure(1.0f);
+        std::printf("  [measure] chorus rms0=%.4f rms100=%.4f\n", rmsOf(c0), rmsOf(c1));
+        if (!(rmsOf(c1) > rmsOf(c0) * 0.9))
+            fail("chorus: 100% chorus drops the level (dry is being replaced, not widened)");
+    }
+
+    // 6. Hard sync must kill the free-running slave fundamental, including
+    //    with cross-mod engaged (sync timing must follow the modulated pitch).
+    {
+        auto syncPatch = [&](float syncNorm, float crossNorm)
+        {
+            sawPatch();
+            h.setVal("osc2_level", 1.0f);
+            h.setNorm("osc2_wave", 0.4f); // Saw
+            h.setVal("osc2_semi", 7.0f);
+            h.setNorm("osc2_sync", syncNorm);
+            h.setNorm("cross_mod", crossNorm);
+            h.setVal("drive", 0.0f);
+        };
+        const auto freeRun = measure([&] { syncPatch(0.0f, 0.0f); }, { 60 });
+        const auto synced = measure([&] { syncPatch(1.0f, 0.0f); }, { 60 });
+        const auto syncedFm = measure([&] { syncPatch(1.0f, 0.5f); }, { 60 });
+        const double freeAmp = ampAt(freeRun, 44100.0, 392.0);
+        const double syncAmp = ampAt(synced, 44100.0, 392.0);
+        const double syncFmAmp = ampAt(syncedFm, 44100.0, 392.0);
+        std::printf("  [measure] sync 392Hz free=%.4f synced=%.4f synced+FM=%.4f\n",
+                    freeAmp, syncAmp, syncFmAmp);
+        if (!(syncAmp < freeAmp * 0.4))
+            fail("sync: slave fundamental survives sync (sync not tracking the master)");
+        if (!(syncFmAmp < freeAmp * 0.4))
+            fail("sync: slave fundamental survives sync+cross-mod (sync timing ignores FM pitch)");
+    }
+
+    // 7. Resonance peak at Q12 / cutoff = fundamental must stay clear of
+    //    the guard for a single voice (static resonance compensation).
+    {
+        const auto hot = measure(
+            [&] { sawPatch(); h.setVal("cutoff", 261.63f); h.setVal("resonance", 12.0f); h.setVal("drive", 0.0f); },
+            { 60 });
+        std::printf("  [measure] Q12 cutoff261 peak=%.3f rms=%.3f\n", peakOf(hot), rmsOf(hot));
+        if (!(peakOf(hot) < 1.7))
+            fail("resonance: Q12 single-voice peak reaches the safety guard (peak="
+                 + std::to_string(peakOf(hot)) + ")");
+    }
+
+    // 8. Volume is a true dB-domain parameter (raw/automation value in dB,
+    //    linear taper, -60..+1.94 dB = gain 0..1.25): range endpoints,
+    //    measured gain ratios, -60 dB silence, text round-trip, and v1
+    //    state migration (old linear-gain normalised value -> same gain).
+    {
+        auto volIt = h.byId.find("volume");
+        if (volIt == h.byId.end())
+        {
+            fail("volume: param missing");
+        }
+        else if (auto* vol = dynamic_cast<juce::AudioParameterFloat*>(volIt->second))
+        {
+            // getText/getValueForText are private on AudioParameterFloat in
+            // this JUCE build; go through the public base-class interface.
+            juce::AudioProcessorParameter* volBase = volIt->second;
+            const float loDb = vol->convertFrom0to1(0.0f);
+            const float hiDb = vol->convertFrom0to1(1.0f);
+            std::printf("  [measure] volume range %.3f..%.4f dB interval %.4f\n",
+                        loDb, hiDb, vol->getNormalisableRange().interval);
+            if (std::abs(loDb + 60.0f) > 0.01f || std::abs(hiDb - 1.9382003f) > 0.001f)
+                fail("volume: raw range is not -60..+1.9382 dB");
+            if (std::abs(vol->getNormalisableRange().interval - 0.01f) > 1.0e-6f)
+                fail("volume: raw step is not 0.01 dB");
+            if (!volBase->getText(vol->convertFrom0to1(0.0f), 0).contains("-inf")
+                || !volBase->getText(-6.0f, 0).contains("dB"))
+                fail("volume: display text is not dB-domain");
+            // getValueForText returns the normalised value; compare in
+            // normalised space against the dB-domain conversion.
+            if (std::abs(volBase->getValueForText("-6.0 dB") - vol->convertTo0to1(-6.0f)) > 0.001f
+                || std::abs(volBase->getValueForText("-inf dB")) > 0.001f)
+                fail("volume: text parse is not dB-domain");
+        }
+        else
+        {
+            fail("volume: not an AudioParameterFloat");
+        }
+
+        auto volMeasure = [&](float rawDb) -> double
+        {
+            const auto s = measure([&] { sinePatch(); h.setVal("volume", rawDb); }, { 60 });
+            return rmsOf(s);
+        };
+        const double r0 = volMeasure(0.0f);
+        const double rHalf = volMeasure(-6.0206f);
+        const double rMax = volMeasure(1.9382f);
+        const double rMin = volMeasure(-60.0f);
+        std::printf("  [measure] volume rms 0dB=%.4f -6.02dB=%.4f +1.94dB=%.4f -60dB=%.6f\n",
+                    r0, rHalf, rMax, rMin);
+        if (!(r0 > 0.01))
+            fail("volume: 0 dB reference is silent");
+        if (r0 > 0 && std::abs(rHalf / r0 - 0.5) > 0.03)
+            fail("volume: -6.02 dB does not measure as half gain (ratio="
+                 + std::to_string(rHalf / r0) + ")");
+        if (r0 > 0 && std::abs(rMax / r0 - 1.25) > 0.04)
+            fail("volume: +1.94 dB does not measure as 1.25x gain (ratio="
+                 + std::to_string(rMax / r0) + ")");
+        if (!(rMin < 1.0e-3))
+            fail("volume: -60 dB is not silence (rms=" + std::to_string(rMin) + ")");
+
+        // v1 migration: legacy XML has no state_version; its normalised
+        // volume addressed gain = 1.25 * norm^2. norm 0.8 -> gain 0.8 ->
+        // -1.9382 dB in the new domain.
+        {
+            juce::XmlElement legacy("welle");
+            legacy.setAttribute("volume", 0.8);
+            juce::MemoryBlock block;
+            juce::AudioProcessor::copyXmlToBinary(legacy, block);
+            h.proc.setStateInformation(block.getData(), (int) block.getSize());
+            auto volIt2 = h.byId.find("volume");
+            if (volIt2 != h.byId.end())
+            {
+                if (auto* vol2 = dynamic_cast<juce::AudioParameterFloat*>(volIt2->second))
+                {
+                    const float migrated = vol2->convertFrom0to1(volIt2->second->getValue());
+                    std::printf("  [measure] volume v1 migration norm0.8 -> %.4f dB\n", migrated);
+                    if (std::abs(migrated + 1.9382f) > 0.02f)
+                        fail("volume: v1 state did not migrate to -1.94 dB (got "
+                             + std::to_string(migrated) + ")");
+                }
+            }
+        }
+        // v2 round-trip: current-domain state loads unchanged.
+        {
+            h.setVal("volume", -12.34f);
+            juce::MemoryBlock block;
+            h.proc.getStateInformation(block);
+            const float before = h.norm("volume");
+            h.setVal("volume", 0.0f);
+            h.proc.setStateInformation(block.getData(), (int) block.getSize());
+            if (std::abs(h.norm("volume") - before) > 1.0e-4f)
+                fail("volume: v2 state round-trip changed the value");
+        }
+    }
+
+    h.setGolden();
+    if (!h.probeAliveWith("gain staging recovery"))
+        fail("gain staging: dead at end");
+}
+
 void testFuzz(const char* name, unsigned seed, int iterations)
 {
     std::printf("[test] fuzz %s: %d iterations\n", name, iterations);
@@ -1555,6 +1917,7 @@ int main(int argc, char** argv)
     testArpeggiator();
     testSyncCrossModPressureWidth();
     testKnobSensitivity();
+    testGainStagingAndEffects();
     testLifecycle();
     testLayouts();
     testHostWeirdness();
