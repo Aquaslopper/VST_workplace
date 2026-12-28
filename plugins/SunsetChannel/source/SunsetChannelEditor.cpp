@@ -207,7 +207,7 @@ void PluginProcessor::Editor::paint(juce::Graphics& g)
     g.drawText("CH 84", lcdX, lcdY + 2, lcdW, 34, juce::Justification::centred);
     g.setFont(theme.makeBoldFont(12.0f));
     g.setColour(lcdAmber.withAlpha(0.85f));
-    g.drawText(stationNames[stationIndex()].toUpperCase(), lcdX, lcdY + 36, lcdW, 20, juce::Justification::centred);
+    g.drawText(juce::String(stationNames[stationIndex()]).toUpperCase(), lcdX, lcdY + 36, lcdW, 20, juce::Justification::centred);
 
     // Channel bug in the screen's lower right, clear of the title card.
     g.setColour(juce::Colour(0x90000000u));

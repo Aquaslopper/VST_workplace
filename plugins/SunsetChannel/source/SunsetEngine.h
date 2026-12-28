@@ -436,7 +436,7 @@ public:
                 delayLine.pushSample(ch, input + clippedFeedback);
 
                 // Dry/wet mix — exact-at-the-ends: mix=0 is bit-exact dry.
-                samples[i] = input * (static_cast<SampleType>(1) - static_cast<SampleType>(mixNorm))
+                samples[i] = input * (static_cast<SampleType>(1.0) - static_cast<SampleType>(mixNorm))
                            + delayed * static_cast<SampleType>(mixNorm);
             }
 
@@ -447,10 +447,10 @@ public:
 
     // API matches juce::dsp::Chorus so call sites are unchanged.
     void setRate(SampleType hz) noexcept { lfoFreqHz = static_cast<double>(hz); }
-    void setDepth(SampleType normalized0to1) noexcept { depthNorm = static_cast<double>(juce::jlimit(SampleType(0), SampleType(1), normalized0to1)); }
-    void setMix(SampleType normalized0to1) noexcept { mixNorm = static_cast<double>(juce::jlimit(SampleType(0), SampleType(1), normalized0to1)); }
-    void setFeedback(SampleType gain0to1) noexcept { feedbackGainNorm = static_cast<double>(juce::jlimit(SampleType(0), SampleType(1), gain0to1)); }
-    void setCentreDelay(SampleType ms) noexcept { centreDelayMs = static_cast<double>(juce::jlimit(SampleType(0), SampleType(50), ms)); }
+    void setDepth(SampleType normalized0to1) noexcept { depthNorm = static_cast<double>(juce::jlimit(SampleType(0.0), SampleType(1.0), normalized0to1)); }
+    void setMix(SampleType normalized0to1) noexcept { mixNorm = static_cast<double>(juce::jlimit(SampleType(0.0), SampleType(1.0), normalized0to1)); }
+    void setFeedback(SampleType gain0to1) noexcept { feedbackGainNorm = static_cast<double>(juce::jlimit(SampleType(0.0), SampleType(1.0), gain0to1)); }
+    void setCentreDelay(SampleType ms) noexcept { centreDelayMs = static_cast<double>(juce::jlimit(SampleType(0.0), SampleType(50.0), ms)); }
 
 private:
     juce::dsp::DelayLine<SampleType, juce::dsp::DelayLineInterpolationTypes::Linear> delayLine;
