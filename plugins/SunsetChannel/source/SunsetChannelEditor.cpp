@@ -21,7 +21,7 @@ const juce::Colour lcdAmber { 0xFFFFAE34 };
 SunsetLookAndFeel::SunsetLookAndFeel(HardwareLookAndFeel& hardwareToUse)
     : hardware(hardwareToUse),
       knob(juce::ImageCache::getFromMemory(SunsetChannelAssets::knob_face_128_png,
-                                               SunsetChannelAssets::knob_face_128_pngSize))
+                                           SunsetChannelAssets::knob_face_128_pngSize))
 {
 }
 
@@ -72,9 +72,19 @@ PluginProcessor::Editor::Editor(PluginProcessor& owner)
     setLookAndFeel(&sunsetLaf);
 
     tvSprite = scaled(juce::ImageCache::getFromMemory(SunsetChannelAssets::tv_sprite_png,
-                                                          SunsetChannelAssets::tv_sprite_pngSize), 1136, 800);
-    screenPixel = scaled(juce::ImageCache::getFromMemory(SunsetChannelAssets::screen_pixel_png,
-                                                             SunsetChannelAssets::screen_pixel_pngSize), glassW, glassH);
+                                                      SunsetChannelAssets::tv_sprite_pngSize), 1136, 800);
+
+    const auto loadScreen = [this](const char* data, int size)
+    {
+        return scaled(juce::ImageCache::getFromMemory(data, size), glassW, glassH);
+    };
+
+    screenImages[0] = loadScreen(SunsetChannelAssets::screen_0_png, SunsetChannelAssets::screen_0_pngSize);
+    screenImages[1] = loadScreen(SunsetChannelAssets::screen_1_png, SunsetChannelAssets::screen_1_pngSize);
+    screenImages[2] = loadScreen(SunsetChannelAssets::screen_2_png, SunsetChannelAssets::screen_2_pngSize);
+    screenImages[3] = loadScreen(SunsetChannelAssets::screen_3_png, SunsetChannelAssets::screen_3_pngSize);
+    screenImages[4] = loadScreen(SunsetChannelAssets::screen_4_png, SunsetChannelAssets::screen_4_pngSize);
+    screenImages[5] = loadScreen(SunsetChannelAssets::screen_5_png, SunsetChannelAssets::screen_5_pngSize);
 
     keyboard.setAvailableRange(48, 84);
     keyboard.setScrollButtonsVisible(false);
@@ -92,11 +102,8 @@ PluginProcessor::Editor::Editor(PluginProcessor& owner)
     scope.setColours(juce::Colour(0xFF100D0B), amber);
     addAndMakeVisible(scope);
 
-    for (int i = 0; i < stationCount; ++i)
-    {
-        stationButtons[static_cast<size_t>(i)] = std::make_unique<StationButton>(*this, i, stationNames[i]);
-        addAndMakeVisible(*stationButtons[static_cast<size_t>(i)]);
-    }
+    // ROTARY CHANNEL SELECTOR dial in STATIONS module
+    placeControl(*fx.params[PluginProcessor::channel], "STATION", { 1276, 128, 120, 130 }, Knob::Standard);
 
     // TUNER plate on the TV's control column.
     placeControl(*fx.params[PluginProcessor::fmRatio], "RATIO", { 871, 232, 88, 96 });
@@ -124,44 +131,7 @@ PluginProcessor::Editor::Editor(PluginProcessor& owner)
 PluginProcessor::Editor::~Editor()
 {
     keyState.removeListener(this);
-    for (auto& btn : stationButtons) btn.reset();
     setLookAndFeel(nullptr);
-}
-
-PluginProcessor::Editor::StationButton::StationButton(Editor& ownerEditor, int idx, const char* label)
-    : editor(ownerEditor), index(idx), text(label)
-{
-    setRepaintsOnMouseActivity(true);
-}
-
-void PluginProcessor::Editor::StationButton::paint(juce::Graphics& g)
-{
-    auto& theme = editor.hardware();
-    const auto bounds = getLocalBounds().toFloat();
-    const bool on = editor.stationIndex() == index;
-    theme.drawLatch(g, bounds, HardwareLookAndFeel::Finish::Ochre, on, isDown, isMouseOver());
-    g.setFont(theme.makeBoldFont(12.0f));
-    g.setColour(on ? juce::Colour(0xFFFFD27A) : creamMuted);
-    g.drawText(text, 4, 0, getWidth() - 8, getHeight(), juce::Justification::centred);
-}
-
-void PluginProcessor::Editor::StationButton::mouseDown(const juce::MouseEvent& e)
-{
-    if (e.mods.isPopupMenu())
-    {
-        editor.showContextMenuForParameter(*editor.fx.params[PluginProcessor::channel], *this);
-        return;
-    }
-    isDown = true;
-    repaint();
-}
-
-void PluginProcessor::Editor::StationButton::mouseUp(const juce::MouseEvent& e)
-{
-    isDown = false;
-    repaint();
-    if (getLocalBounds().contains(e.getPosition()))
-        editor.setStation(index);
 }
 
 int PluginProcessor::Editor::stationIndex() const
@@ -170,20 +140,9 @@ int PluginProcessor::Editor::stationIndex() const
                         juce::roundToInt(fx.params[PluginProcessor::channel]->getValue() / stationNormalizedStep));
 }
 
-void PluginProcessor::Editor::setStation(int index)
-{
-    auto& param = *fx.params[PluginProcessor::channel];
-    param.beginChangeGesture();
-    param.setValueNotifyingHost(juce::jlimit(0, stationCount - 1, index) * stationNormalizedStep);
-    param.endChangeGesture();
-    syncStationRepaints();
-}
-
 void PluginProcessor::Editor::syncStationRepaints()
 {
-    for (auto& button : stationButtons)
-        if (button != nullptr)
-            button->repaint();
+    repaint(glassX, glassY, glassW, glassH);
     repaint(lcdX, lcdY, lcdW, lcdH);
     repaint(1166, 700, 340, 150);
 }
@@ -192,12 +151,15 @@ void PluginProcessor::Editor::paint(juce::Graphics& g)
 {
     BasePluginEditor::paint(g);
     g.drawImageAt(tvSprite, tvX, tvY);
-    g.drawImageAt(screenPixel, glassX, glassY);
+
+    const int station = stationIndex();
+    if (screenImages[static_cast<size_t>(station)].isValid())
+        g.drawImageAt(screenImages[static_cast<size_t>(station)], glassX, glassY);
 
     auto& theme = hardware();
     theme.drawModuleBox(g, "TUNER", 846, 214, 294, 494);
     theme.drawModuleBox(g, "AMPLIFIER", 44, 740, 1062, 118);
-    theme.drawModuleBox(g, "STATIONS", 1166, 84, 340, 214);
+    theme.drawModuleBox(g, "STATION SELECT", 1166, 84, 340, 214);
     theme.drawModuleBox(g, "AMBIENCE", 1166, 336, 340, 336);
     theme.drawModuleBox(g, "BROADCAST", 1166, 700, 340, 150);
 
@@ -207,7 +169,7 @@ void PluginProcessor::Editor::paint(juce::Graphics& g)
     g.drawText("CH 84", lcdX, lcdY + 2, lcdW, 34, juce::Justification::centred);
     g.setFont(theme.makeBoldFont(12.0f));
     g.setColour(lcdAmber.withAlpha(0.85f));
-    g.drawText(juce::String(stationNames[stationIndex()]).toUpperCase(), lcdX, lcdY + 36, lcdW, 20, juce::Justification::centred);
+    g.drawText(juce::String(stationNames[station]).toUpperCase(), lcdX, lcdY + 36, lcdW, 20, juce::Justification::centred);
 
     // Channel bug in the screen's lower right, clear of the title card.
     g.setColour(juce::Colour(0x90000000u));
@@ -230,7 +192,7 @@ void PluginProcessor::Editor::paint(juce::Graphics& g)
     g.drawText(onAir ? "ON AIR" : "STANDBY", 1252, 756, 150, 38, juce::Justification::centredLeft);
     g.setFont(theme.makeMediumFont(11.0f));
     g.setColour(creamMuted);
-    g.drawText(juce::String::formatted("CH %02d - %s", stationIndex() + 1, stationNames[stationIndex()]),
+    g.drawText(juce::String::formatted("CH %02d - %s", station + 1, stationNames[station]),
                1215, 806, 260, 22, juce::Justification::centredLeft);
 }
 

@@ -3,7 +3,12 @@ juce_add_binary_data(SunsetChannelAssets
     HEADER_NAME SunsetChannelAssets.h
     SOURCES
         assets/tv_sprite.png
-        assets/screen_pixel.png
+        assets/screen_0.png
+        assets/screen_1.png
+        assets/screen_2.png
+        assets/screen_3.png
+        assets/screen_4.png
+        assets/screen_5.png
         assets/knob_face_128.png
 )
 

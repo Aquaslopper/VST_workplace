@@ -38,24 +38,9 @@ public:
     void paint(juce::Graphics& g) override;
 
     int stationIndex() const;
-    void setStation(int index);
     void syncStationRepaints();
 
 private:
-    struct StationButton final : juce::Component
-    {
-        StationButton(Editor& ownerEditor, int idx, const char* label);
-
-        void paint(juce::Graphics& g) override;
-        void mouseDown(const juce::MouseEvent& e) override;
-        void mouseUp(const juce::MouseEvent& e) override;
-
-        Editor& editor;
-        int index;
-        const char* text;
-        bool isDown = false;
-    };
-
     static juce::Image scaled(const juce::Image& source, int width, int height);
     void refreshMeters() override;
     void handleNoteOn(juce::MidiKeyboardState*, int, int midiNoteNumber, float velocity) override;
@@ -65,10 +50,10 @@ private:
     juce::MidiKeyboardState keyState;
     juce::MidiKeyboardComponent keyboard;
     juce::AudioVisualiserComponent scope;
-    std::array<std::unique_ptr<StationButton>, stationCount> stationButtons {};
     PluginProcessor& fx;
     int lastStation = -1;
     int lastActive = -1;
     bool injectingHost = false;
-    juce::Image tvSprite, screenPixel;
+    juce::Image tvSprite;
+    std::array<juce::Image, stationCount> screenImages {};
 };
