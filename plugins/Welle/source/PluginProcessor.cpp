@@ -244,6 +244,83 @@ T applyOutputGuard(double sample) noexcept
     return static_cast<T>(std::clamp(sample, -2.0, 2.0));
 }
 
+// Host text parsing for the valueFromString functions below: hosts show
+// the stringFromValue text (for example "5.00 kHz" or "+20%"), so parsing
+// must invert that text, unit included, instead of reading the bare
+// leading number.
+float parseNumericToken(const juce::String& text)
+{
+    const int len = text.length();
+    int start = -1;
+    for (int i = 0; i < len; ++i)
+    {
+        const auto c = text[i];
+        const bool digit = c >= '0' && c <= '9';
+        const bool sign = (c == '+' || c == '-') && i + 1 < len
+                       && ((text[i + 1] >= '0' && text[i + 1] <= '9') || text[i + 1] == '.');
+        if (digit || c == '.' || sign)
+        {
+            start = i;
+            break;
+        }
+    }
+    if (start < 0)
+        return 0.0f;
+
+    int end = start;
+    while (end < len)
+    {
+        const auto c = text[end];
+        const bool digit = c >= '0' && c <= '9';
+        if (! digit && c != '.' && c != '+' && c != '-')
+            break;
+        ++end;
+    }
+    return text.substring(start, end - start).getFloatValue();
+}
+
+float parsePercentText(const juce::String& text)
+{
+    return parseNumericToken(text) / 100.0f;
+}
+
+float parseHzText(const juce::String& text)
+{
+    const float value = parseNumericToken(text);
+    return text.toLowerCase().contains("khz") ? value * 1000.0f : value;
+}
+
+float parseTimeText(const juce::String& text)
+{
+    const float value = parseNumericToken(text);
+    const auto lower = text.toLowerCase();
+    return lower.contains("ms") ? value / 1000.0f : value;
+}
+
+// AudioParameterFloat::getNumSteps() in the pinned JUCE bypasses the
+// interval-based count that RangedAudioParameter defines, so stepped
+// (interval > 0) parameters would report the continuous default instead
+// of their legal step count. Restore the RangedAudioParameter count;
+// isDiscrete() stays false, so hosts still see a continuous parameter.
+class SteppedFloatParameter final : public juce::AudioParameterFloat
+{
+public:
+    SteppedFloatParameter(const juce::ParameterID& id, const juce::String& name,
+                          juce::NormalisableRange<float> range, float defaultValue,
+                          const juce::AudioParameterFloatAttributes& attributes = {})
+        : juce::AudioParameterFloat(id, name, std::move(range), defaultValue, attributes)
+    {
+    }
+
+    int getNumSteps() const override
+    {
+        const auto& range = getNormalisableRange();
+        if (range.interval > 0.0f)
+            return static_cast<int>((range.end - range.start) / range.interval) + 1;
+        return juce::AudioProcessorParameter::getDefaultNumParameterSteps();
+    }
+};
+
 } // namespace
 
 
@@ -319,33 +396,49 @@ PluginProcessor::PluginProcessor()
     using Group = juce::AudioProcessorParameterGroup;
     const welle::SoundParams def;
 
-    auto pctAttrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-        [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; });
-    auto bipolarPctAttrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-        [](float v, int)
-        {
-            const int pct = juce::roundToInt(v * 100.0f);
-            return (pct > 0 ? "+" : "") + juce::String(pct) + "%";
-        });
-    auto hzAttrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-        [](float f, int)
-        {
-            return f >= 1000.0f ? juce::String(f / 1000.0f, 2) + " kHz" : juce::String(f, 0) + " Hz";
-        });
-    auto hz2Attrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-        [](float f, int) { return juce::String(f, 2) + " Hz"; });
-    auto timeAttrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-        [](float v, int)
-        {
-            return v < 1.0f ? juce::String(juce::roundToInt(v * 1000.0f)) + " ms"
-                            : juce::String(v, 2) + " s";
-        });
-    auto centsAttrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-        [](float v, int) { return juce::String(juce::roundToInt(v)) + " ct"; });
-    auto stAttrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-        [](float v, int) { return juce::String(juce::roundToInt(v)) + " st"; });
-    auto qAttrs = juce::AudioParameterFloatAttributes().withStringFromValueFunction(
-        [](float v, int) { return "Q " + juce::String(v, 2); });
+    auto pctAttrs = juce::AudioParameterFloatAttributes().withLabel("%")
+        .withStringFromValueFunction(
+            [](float v, int) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; })
+        .withValueFromStringFunction([](const juce::String& text) { return parsePercentText(text); });
+    auto bipolarPctAttrs = juce::AudioParameterFloatAttributes().withLabel("%")
+        .withStringFromValueFunction(
+            [](float v, int)
+            {
+                const int pct = juce::roundToInt(v * 100.0f);
+                return (pct > 0 ? "+" : "") + juce::String(pct) + "%";
+            })
+        .withValueFromStringFunction([](const juce::String& text) { return parsePercentText(text); });
+    auto hzAttrs = juce::AudioParameterFloatAttributes().withLabel("Hz")
+        .withStringFromValueFunction(
+            [](float f, int)
+            {
+                return f >= 1000.0f ? juce::String(f / 1000.0f, 2) + " kHz" : juce::String(f, 0) + " Hz";
+            })
+        .withValueFromStringFunction([](const juce::String& text) { return parseHzText(text); });
+    auto hz2Attrs = juce::AudioParameterFloatAttributes().withLabel("Hz")
+        .withStringFromValueFunction(
+            [](float f, int) { return juce::String(f, 2) + " Hz"; })
+        .withValueFromStringFunction([](const juce::String& text) { return parseHzText(text); });
+    auto timeAttrs = juce::AudioParameterFloatAttributes().withLabel("ms")
+        .withStringFromValueFunction(
+            [](float v, int)
+            {
+                return v < 1.0f ? juce::String(juce::roundToInt(v * 1000.0f)) + " ms"
+                                : juce::String(v, 2) + " s";
+            })
+        .withValueFromStringFunction([](const juce::String& text) { return parseTimeText(text); });
+    auto centsAttrs = juce::AudioParameterFloatAttributes().withLabel("ct")
+        .withStringFromValueFunction(
+            [](float v, int) { return juce::String(juce::roundToInt(v)) + " ct"; })
+        .withValueFromStringFunction([](const juce::String& text) { return parseNumericToken(text); });
+    auto stAttrs = juce::AudioParameterFloatAttributes().withLabel("st")
+        .withStringFromValueFunction(
+            [](float v, int) { return juce::String(juce::roundToInt(v)) + " st"; })
+        .withValueFromStringFunction([](const juce::String& text) { return parseNumericToken(text); });
+    auto qAttrs = juce::AudioParameterFloatAttributes().withLabel("Q")
+        .withStringFromValueFunction(
+            [](float v, int) { return "Q " + juce::String(v, 2); })
+        .withValueFromStringFunction([](const juce::String& text) { return parseNumericToken(text); });
     auto volumeAttrs = juce::AudioParameterFloatAttributes()
         .withLabel("dB")
         .withStringFromValueFunction(
@@ -370,7 +463,7 @@ PluginProcessor::PluginProcessor()
     auto addF = [&](Group& g, Param p, const char* id, const char* name, float lo, float hi, float init,
                     juce::AudioParameterFloatAttributes attrs, float skew = 1.0f, float interval = 0.0f)
     {
-        auto param = std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(id, 1), name,
+        auto param = std::make_unique<SteppedFloatParameter>(juce::ParameterID(id, 1), name,
             juce::NormalisableRange<float>(lo, hi, interval, skew), init, attrs);
         fltParams[static_cast<size_t>(p)] = param.get();
         g.addChild(std::move(param));
@@ -386,7 +479,7 @@ PluginProcessor::PluginProcessor()
     {
         juce::NormalisableRange<float> range(lo, hi, 0.0f);
         range.setSkewForCentre(std::sqrt(lo * hi) * 1.4f);
-        auto param = std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(id, 1), name, range, init, attrs);
+        auto param = std::make_unique<SteppedFloatParameter>(juce::ParameterID(id, 1), name, range, init, attrs);
         fltParams[static_cast<size_t>(p)] = param.get();
         g.addChild(std::move(param));
     };
@@ -396,7 +489,7 @@ PluginProcessor::PluginProcessor()
         juce::NormalisableRange<float> range(lo, hi, 0.0005f, lo > 0.0f ? 1.0f : 0.4f);
         if (lo > 0.0f)
             range.setSkewForCentre(std::sqrt(lo * hi) * 1.4f);
-        auto param = std::make_unique<juce::AudioParameterFloat>(juce::ParameterID(id, 1), name, range, init, timeAttrs);
+        auto param = std::make_unique<SteppedFloatParameter>(juce::ParameterID(id, 1), name, range, init, timeAttrs);
         fltParams[static_cast<size_t>(p)] = param.get();
         g.addChild(std::move(param));
     };
@@ -473,7 +566,7 @@ PluginProcessor::PluginProcessor()
         auto g = std::make_unique<Group>("lfo", "LFO", "|");
         juce::NormalisableRange<float> lfoRange(0.05f, 40.0f, 0.001f);
         lfoRange.setSkewForCentre(3.0f);
-        auto lfoRateParam = std::make_unique<juce::AudioParameterFloat>(
+        auto lfoRateParam = std::make_unique<SteppedFloatParameter>(
             juce::ParameterID("lfo_rate", 1), "LFO Rate", lfoRange, def.lfoRateHz, hz2Attrs);
         fltParams[static_cast<size_t>(lfoRate)] = lfoRateParam.get();
         g->addChild(std::move(lfoRateParam));
@@ -508,7 +601,7 @@ PluginProcessor::PluginProcessor()
     {
         auto g = std::make_unique<Group>("master", "Master", "|");
         juce::NormalisableRange<float> volRange(kVolumeMinDb, kVolumeMaxDb, 0.01f);
-        auto volParam = std::make_unique<juce::AudioParameterFloat>(
+        auto volParam = std::make_unique<SteppedFloatParameter>(
             juce::ParameterID("volume", 2), "Volume", volRange, volumeGainToDb(def.volume), volumeAttrs);
         fltParams[static_cast<size_t>(volume)] = volParam.get();
         g->addChild(std::move(volParam));
@@ -1198,9 +1291,39 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     smCutoff.reset(sr, 0.02);
     smCutoff.setCurrentAndTargetValue(sanitizeValue(readFlt(cutoff), 20.0, 20000.0, 2800.0));
     smReso.reset(sr, 0.02);
-    smReso.setCurrentAndTargetValue(sanitizeValue(readFlt(resonance), 0.5, 12.0, 0.9));
+    smReso.setCurrentAndTargetValue(sanitizeValue(readFlt(resonance), 0.5, 12.0, 0.71));
     smMaster.reset(sr, 0.02);
-    smMaster.setCurrentAndTargetValue(sanitizeValue(static_cast<double>(volumeDbToGain(readFlt(volume))), 0.0, 1.25, 0.8));
+    smMaster.setCurrentAndTargetValue(sanitizeValue(static_cast<double>(volumeDbToGain(readFlt(volume))), 0.0, 1.25, 1.0));
+    smOsc1Level.reset(sr, 0.02);
+    smOsc1Level.setCurrentAndTargetValue(sanitizeValue(readFlt(osc1Level), 0.0, 1.0, 0.85));
+    smOsc2Level.reset(sr, 0.02);
+    smOsc2Level.setCurrentAndTargetValue(sanitizeValue(readFlt(osc2Level), 0.0, 1.0, 0.6));
+    smSubLevel.reset(sr, 0.02);
+    smSubLevel.setCurrentAndTargetValue(sanitizeValue(readFlt(subLevel), 0.0, 1.0, 0.25));
+    smNoiseLevel.reset(sr, 0.02);
+    smNoiseLevel.setCurrentAndTargetValue(sanitizeValue(readFlt(noiseLevel), 0.0, 1.0, 0.0));
+    smDrive.reset(sr, 0.02);
+    smDrive.setCurrentAndTargetValue(sanitizeValue(readFlt(drive), 0.0, 1.0, 0.15));
+    smCrossMod.reset(sr, 0.02);
+    smCrossMod.setCurrentAndTargetValue(sanitizeValue(readFlt(crossMod), 0.0, 1.0, 0.0));
+    smOsc1Pw.reset(sr, 0.02);
+    smOsc1Pw.setCurrentAndTargetValue(sanitizeValue(readFlt(osc1Pw), 0.05, 0.95, 0.5));
+    smOsc2Pw.reset(sr, 0.02);
+    smOsc2Pw.setCurrentAndTargetValue(sanitizeValue(readFlt(osc2Pw), 0.05, 0.95, 0.5));
+    smFilterEnvAmt.reset(sr, 0.02);
+    smFilterEnvAmt.setCurrentAndTargetValue(sanitizeValue(readFlt(filterEnvAmt), -1.0, 1.0, 0.0));
+    smPwEnvAmt.reset(sr, 0.02);
+    smPwEnvAmt.setCurrentAndTargetValue(sanitizeValue(readFlt(pwEnvAmt), -1.0, 1.0, 0.0));
+    smKeyTrack.reset(sr, 0.02);
+    smKeyTrack.setCurrentAndTargetValue(sanitizeValue(readFlt(keyTrack), 0.0, 1.0, 0.4));
+    smLfoAmt.reset(sr, 0.02);
+    smLfoAmt.setCurrentAndTargetValue(sanitizeValue(readFlt(lfoAmt), 0.0, 1.0, 0.0));
+    smModAmt.reset(sr, 0.02);
+    smModAmt.setCurrentAndTargetValue(sanitizeValue(readFlt(modAmt), 0.0, 1.0, 0.5));
+    smAftertouchAmt.reset(sr, 0.02);
+    smAftertouchAmt.setCurrentAndTargetValue(sanitizeValue(readFlt(aftertouchAmt), 0.0, 1.0, 0.5));
+    smSpread.reset(sr, 0.02);
+    smSpread.setCurrentAndTargetValue(sanitizeValue(readFlt(spread), 0.0, 1.0, 0.5));
     smChorus.reset(sr, 0.05);
     smChorus.setCurrentAndTargetValue(sanitizeValue(readFlt(chorus), 0.0, 1.0, 0.0));
     smReverb.reset(sr, 0.05);
@@ -1269,6 +1392,8 @@ void PluginProcessor::resetEngineState() noexcept
     for (auto& hp : reverbLoopHpState)
         hp.fill(0.0);
     dcStateL = dcStateR = 0.0;
+    fpdL = 0x783ad71bu;
+    fpdR = 0xb67026d3u;
     scopeDecim = 0;
     scopeWriteIndex.store(0, std::memory_order_relaxed);
     for (auto& s : scopeRing)
@@ -1869,6 +1994,26 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     const double reverbSm = smReverb.getNextValue();
     const double reverbTimeSm = smReverbTime.getNextValue();
     const double widthSm = smWidth.getNextValue();
+    const double spreadSm = smSpread.getNextValue();
+
+    // Continuous audible controls ramp per sample from their smoothers;
+    // the block snapshot in p only carries the ramp targets.
+    welle::SoundParams sp = p;
+    sp.osc1Level = static_cast<float>(smOsc1Level.getNextValue());
+    sp.osc2Level = static_cast<float>(smOsc2Level.getNextValue());
+    sp.subLevel = static_cast<float>(smSubLevel.getNextValue());
+    sp.noiseLevel = static_cast<float>(smNoiseLevel.getNextValue());
+    sp.drive = static_cast<float>(smDrive.getNextValue());
+    sp.crossMod = static_cast<float>(smCrossMod.getNextValue());
+    sp.osc1Pw = static_cast<float>(smOsc1Pw.getNextValue());
+    sp.osc2Pw = static_cast<float>(smOsc2Pw.getNextValue());
+    sp.filterEnvAmt = static_cast<float>(smFilterEnvAmt.getNextValue());
+    sp.pwEnvAmt = static_cast<float>(smPwEnvAmt.getNextValue());
+    sp.keyTrack = static_cast<float>(smKeyTrack.getNextValue());
+    sp.lfoAmt = static_cast<float>(smLfoAmt.getNextValue());
+    sp.modAmt = static_cast<float>(smModAmt.getNextValue());
+    sp.aftertouchAmt = static_cast<float>(smAftertouchAmt.getNextValue());
+    sp.spread = static_cast<float>(spreadSm);
 
  
     const double ctrlCoeff = (controllerCoeff > 0.0 && finiteValue(controllerCoeff)) ? controllerCoeff : 1.0;
@@ -1879,21 +2024,21 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     if (!finiteValue(wheelSmooth)) wheelSmooth = 0.0;
     if (!finiteValue(pressureSmooth)) pressureSmooth = 0.0;
 
-    lfoPhase = wrap01(lfoPhase + static_cast<double>(p.lfoRateHz) * dt);
-    const double lfoOut = evalLfo(p.lfoWave, lfoPhase);
+    lfoPhase = wrap01(lfoPhase + static_cast<double>(sp.lfoRateHz) * dt);
+    const double lfoOut = evalLfo(sp.lfoWave, lfoPhase);
 
-    runArpeggiator(p);
+    runArpeggiator(sp);
 
     VoiceMod mod;
     mod.lfoOut = lfoOut;
-    mod.bendSemi = std::clamp(bendSmooth * static_cast<double>(p.bendRangeSt), -24.0, 24.0);
-    const double wheelToLfo = p.modDest == welle::kModDestNone
-        ? wheelSmooth * static_cast<double>(p.modAmt) : 0.0;
-    double lfoDepth = static_cast<double>(p.lfoAmt) + wheelToLfo;
+    mod.bendSemi = std::clamp(bendSmooth * static_cast<double>(sp.bendRangeSt), -24.0, 24.0);
+    const double wheelToLfo = sp.modDest == welle::kModDestNone
+        ? wheelSmooth * static_cast<double>(sp.modAmt) : 0.0;
+    double lfoDepth = static_cast<double>(sp.lfoAmt) + wheelToLfo;
     mod.lfoDepth = finiteValue(lfoDepth) ? std::clamp(lfoDepth, 0.0, 1.5) : 0.0;
-    mod.wheelDepth = p.modDest == welle::kModDestNone
+    mod.wheelDepth = sp.modDest == welle::kModDestNone
         ? 0.0
-        : std::clamp(wheelSmooth * static_cast<double>(p.modAmt), 0.0, 1.5);
+        : std::clamp(wheelSmooth * static_cast<double>(sp.modAmt), 0.0, 1.5);
 
 
     int activeCount = 0;
@@ -1912,7 +2057,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     for (auto& v : voices)
     {
         if (v.active)
-            renderVoice(v, p, mod, cutoffSm, resoSm, sumL, sumR);
+            renderVoice(v, sp, mod, cutoffSm, resoSm, sumL, sumR);
     }
     sumL *= voiceSumGain;
     sumR *= voiceSumGain;
@@ -2028,10 +2173,14 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
 
 
     const double widthScale = finiteValue(widthSm) ? std::clamp(widthSm, 0.0, 2.0) : 1.0;
+    // Spread 0 % is the exact mono neutral for the whole output, FX
+    // included; the side fades out over the last 10 % of spread travel
+    // so reaching 0 does not click, and is untouched above that.
+    const double spreadSideScale = std::clamp(spreadSm * 10.0, 0.0, 1.0);
     const double mid = 0.5 * (fxL + fxR);
-    const double side = 0.5 * (fxL - fxR);
-    fxL = finiteValue(mid + widthScale * side) ? std::clamp(mid + widthScale * side, -8.0, 8.0) : 0.0;
-    fxR = finiteValue(mid - widthScale * side) ? std::clamp(mid - widthScale * side, -8.0, 8.0) : 0.0;
+    const double side = 0.5 * (fxL - fxR) * widthScale * spreadSideScale;
+    fxL = finiteValue(mid + side) ? std::clamp(mid + side, -8.0, 8.0) : 0.0;
+    fxR = finiteValue(mid - side) ? std::clamp(mid - side, -8.0, 8.0) : 0.0;
 
     outL = fxL * masterSm;
     outR = fxR * masterSm;
@@ -2074,6 +2223,21 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<T>& buffer, juce::M
     smCutoff.setTargetValue(params.cutoffHz);
     smReso.setTargetValue(params.resonanceQ);
     smMaster.setTargetValue(params.volume);
+    smOsc1Level.setTargetValue(params.osc1Level);
+    smOsc2Level.setTargetValue(params.osc2Level);
+    smSubLevel.setTargetValue(params.subLevel);
+    smNoiseLevel.setTargetValue(params.noiseLevel);
+    smDrive.setTargetValue(params.drive);
+    smCrossMod.setTargetValue(params.crossMod);
+    smOsc1Pw.setTargetValue(params.osc1Pw);
+    smOsc2Pw.setTargetValue(params.osc2Pw);
+    smFilterEnvAmt.setTargetValue(params.filterEnvAmt);
+    smPwEnvAmt.setTargetValue(params.pwEnvAmt);
+    smKeyTrack.setTargetValue(params.keyTrack);
+    smLfoAmt.setTargetValue(params.lfoAmt);
+    smModAmt.setTargetValue(params.modAmt);
+    smAftertouchAmt.setTargetValue(params.aftertouchAmt);
+    smSpread.setTargetValue(params.spread);
     smChorus.setTargetValue(params.chorus);
     smReverb.setTargetValue(params.reverb);
     smReverbTime.setTargetValue(params.reverbTimeSec);
