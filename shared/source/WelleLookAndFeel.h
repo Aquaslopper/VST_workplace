@@ -4,20 +4,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <array>
 
-// WelleLookAndFeel — Welle's own, standalone look-and-feel.
-//
-// This is deliberately NOT a wrapper around either shared look-and-feel:
-// every visible Welle surface is drawn here — the tidal
-// panel and header, module boxes, rotary "tide dials", linear tracks,
-// toggle/button/combo chrome, the 12-pad program bank, the mini keyboard,
-// the oscilloscope glass, the ADSR trace, indicator lamps and level cells.
-//
-// Visual language ("tidal laboratory"): deep lagoon ink panels, bone-pale
-// legends, a cyan wave-line accent and signal coral reserved for active
-// markers and peaks. The rotary control is a tide dial: a broken tick ring
-// lit up to the current value, a knurled body that turns with the value,
-// and a coral buoy marker riding the rim. The panel edges carry drawn
-// tidal rails instead of wooden cheeks.
+
 class WelleLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
