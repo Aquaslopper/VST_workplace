@@ -351,6 +351,88 @@ double goertzelPower(const std::vector<float>& samples, double sr, double freq)
 }
 
 // ---------------------------------------------------------------------------
+// Parameter-law helpers
+// ---------------------------------------------------------------------------
+
+double rmsOfVec(const std::vector<float>& s)
+{
+    double sum = 0.0;
+    for (float v : s)
+        sum += static_cast<double>(v) * static_cast<double>(v);
+    return s.empty() ? 0.0 : std::sqrt(sum / static_cast<double>(s.size()));
+}
+
+// Cycle count via zero crossings: 2 crossings per period. Exact enough for
+// the definitional pitch neutrals (0 ct / 0 st / centre bend = written pitch).
+double zeroCrossHz(const std::vector<float>& s, double sr)
+{
+    if (s.size() < 8)
+        return 0.0;
+    int crossings = 0;
+    bool above = s[0] > 0.0f;
+    for (size_t i = 1; i < s.size(); ++i)
+    {
+        const bool a = s[i] > 0.0f;
+        if (a != above) { ++crossings; above = a; }
+    }
+    const double dur = static_cast<double>(s.size() - 1) / sr;
+    return dur > 0.0 ? static_cast<double>(crossings) * 0.5 / dur : 0.0;
+}
+
+std::string joinIds(const std::vector<std::string>& v)
+{
+    std::string s;
+    for (size_t i = 0; i < v.size(); ++i)
+    {
+        if (i != 0) s += ", ";
+        s += v[i];
+    }
+    return s;
+}
+
+// §2.5 unit token per parameter family (AGENTS.md §6: dB / Hz+kHz / ms+s /
+// % / Q / ct / st).
+const char* lawUnitToken(char unit)
+{
+    switch (unit)
+    {
+        case 'p': case 'b': return "%";
+        case 'q':           return "Q";
+        case 'h': case 'f': return "Hz";
+        case 't':           return "ms";
+        case 'c':           return "ct";
+        case 's':           return "st";
+        case 'd':           return "dB";
+    }
+    return "";
+}
+
+bool lawTextHasUnit(const juce::String& text, char unit)
+{
+    if (unit == 't') // "400 ms" or "2.00 s"
+        return text.containsIgnoreCase("ms") || text.trim().endsWithChar('s');
+    return text.containsIgnoreCase(lawUnitToken(unit));
+}
+
+// In-range probe value for the §2.5 text round trip, chosen so the display
+// text exercises the interesting branch of each family (ms side of a time
+// range, kHz side of the cutoff range, ...).
+float lawTextProbe(char unit, float lo, float hi)
+{
+    switch (unit)
+    {
+        case 'q': return 2.0f;
+        case 'h': return 5000.0f;
+        case 't': return std::min(lo + 0.2f * (hi - lo), 0.5f);
+        case 'd': return -6.0f;
+        case 's': return std::round(lo + 0.6f * (hi - lo)); // lands on the 1 st grid
+        default:  return lo + 0.6f * (hi - lo);
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+
 
 void testSmoke()
 {
@@ -672,6 +754,52 @@ void testStateRoundTripAndHostileState()
             if (std::abs(now - was) > 1.0e-4f)
                 fail("state: param " + id->paramID.toStdString() + " not restored");
         }
+    }
+
+    // §2.3: "Old sessions/presets must keep loading AND sounding the same."
+    // The loaded state must render identically to the state it was saved from.
+    {
+        auto applyPatch = [&]
+        {
+            h.setAllDefaults();
+            h.setVal("cutoff", 1234.0f);
+            h.setVal("resonance", 3.3f);
+            h.setVal("amp_attack", 0.25f);
+            h.setVal("chorus", 0.4f);
+            h.setVal("reverb_time", 4.4f);
+            h.setVal("unison_detune", 21.0f);
+            if (auto* p = h.byId["osc1_wave"])
+                p->setValueNotifyingHost(1.0f); // Pulse
+            if (auto* p = h.byId["unison"])
+                p->setValueNotifyingHost(1.0f); // 2 voices
+        };
+        auto renderSaved = [&](std::vector<float>& out)
+        {
+            h.configure(44100.0, 512);
+            applyPatch();
+            h.noteOn(60, 0.9f);
+            for (int i = 0; i < 10; ++i) h.run(512);
+            out.clear();
+            for (int i = 0; i < 16; ++i) h.capture(512, out);
+        };
+        std::vector<float> ref;
+        renderSaved(ref);
+        juce::MemoryBlock saved;
+        h.proc.getStateInformation(saved);
+
+        std::vector<float> loaded;
+        h.configure(44100.0, 512);
+        h.proc.setStateInformation(saved.getData(), (int) saved.getSize());
+        h.noteOn(60, 0.9f);
+        for (int i = 0; i < 10; ++i) h.run(512);
+        for (int i = 0; i < 16; ++i) h.capture(512, loaded);
+
+        double maxDiff = 0.0;
+        for (size_t i = 0; i < ref.size() && i < loaded.size(); ++i)
+            maxDiff = std::max(maxDiff, (double) std::abs(ref[i] - loaded[i]));
+        if (maxDiff > 1.0e-5)
+            fail("law §2.3: state round-trip does not sound the same (max sample diff "
+                 + std::to_string(maxDiff) + ")");
     }
 
     // Hostile payloads must be ignored without killing the engine.
@@ -1600,6 +1728,670 @@ void testGainStagingAndEffects()
         fail("gain staging: dead at end");
 }
 
+// ---------------------------------------------------------------------------
+// Parameter-law conformance (docs/parameter-rules.md as the spec)
+// ---------------------------------------------------------------------------
+
+// §2.3/§3/§9: the parameter record, tested not eyeballed. Rows marked
+// lawDefault have their default fixed by parameter-rules §4 (not a DESIGN
+// value): Filter Q 0.71 (Butterworth), detune/fine 0 ct, gain 0 dB = unity,
+// modulation depth 0. A mismatch fails.
+void testParameterLawRecord()
+{
+    std::printf("[test] law record: frozen parameter set, ranges, intervals, skews, defaults, labels (§2.3, §3, §4, §9)\n");
+    Host h;
+    h.indexParams();
+
+    struct LawFloatRow
+    {
+        const char* id;
+        float lo, hi, interval, centre, defRaw;
+        char unit;       // 'p' % | 'b' bipolar % | 'q' Q | 'h' Hz (kHz >1000)
+                         // 'f' Hz consistent | 't' ms/s | 'c' ct | 's' st | 'd' dB
+        bool lawDefault; // default fixed by parameter-rules §4
+    };
+    struct LawChoiceRow
+    {
+        const char* id;
+        std::vector<const char*> choices; // list order is saved state (§2.3)
+        int defIndex;
+    };
+
+    const std::vector<LawFloatRow> floatRows = {
+        { "osc1_oct",      -3.0f,   3.0f,    1.0f,    0.0f,      0.0f,    's', false },
+        { "osc1_detune", -100.0f, 100.0f,    1.0f,    0.0f,      0.0f,    'c', false },
+        { "osc1_pw",       0.05f,   0.95f,   0.0f,    0.0f,      0.5f,    'p', false },
+        { "osc1_level",    0.0f,    1.0f,    0.0f,    0.0f,      0.85f,   'p', false },
+        { "cross_mod",     0.0f,    1.0f,    0.0f,    0.0f,      0.0f,    'p', false },
+        { "osc2_semi",   -24.0f,  24.0f,     1.0f,    0.0f,      0.0f,    's', false },
+        { "osc2_fine",   -100.0f, 100.0f,    1.0f,    0.0f,      0.0f,    'c', true },  // §4: detune default 0
+        { "osc2_pw",       0.05f,   0.95f,   0.0f,    0.0f,      0.5f,    'p', false },
+        { "osc2_level",    0.0f,    1.0f,    0.0f,    0.0f,      0.6f,    'p', false },
+        { "sub_level",     0.0f,    1.0f,    0.0f,    0.0f,      0.25f,   'p', false },
+        { "noise_level",   0.0f,    1.0f,    0.0f,    0.0f,      0.0f,    'p', false },
+        { "cutoff",       20.0f,    20000.0f,0.0f,    885.44f,   2800.0f, 'h', false },
+        { "resonance",     0.5f,    12.0f,   0.0f,    0.0f,      0.71f,   'q', true },  // §4: Q default 0.71 Butterworth
+        { "drive",         0.0f,    1.0f,    0.0f,    0.0f,      0.15f,   'p', false },
+        { "key_track",     0.0f,    1.0f,    0.0f,    0.0f,      0.4f,    'p', false },
+        { "filter_env_amt",-1.0f,   1.0f,    0.0f,    0.0f,      0.0f,    'b', true },  // §4: mod depth default 0
+        { "amp_attack",    0.001f,  2.0f,    0.0005f, 0.06261f,  0.004f,  't', false },
+        { "amp_decay",     0.005f,  8.0f,    0.0005f, 0.28f,     0.35f,   't', false },
+        { "amp_sustain",   0.0f,    1.0f,    0.0f,    0.0f,      0.75f,   'p', false },
+        { "amp_release",   0.005f,  8.0f,    0.0005f, 0.28f,     0.45f,   't', false },
+        { "filter_attack", 0.001f,  2.0f,    0.0005f, 0.06261f,  0.008f,  't', false },
+        { "filter_decay",  0.005f,  8.0f,    0.0005f, 0.28f,     0.4f,    't', false },
+        { "filter_sustain",0.0f,    1.0f,    0.0f,    0.0f,      0.3f,    'p', false },
+        { "filter_release",0.005f,  8.0f,    0.0005f, 0.28f,     0.6f,    't', false },
+        { "pw_env_amt",   -1.0f,    1.0f,    0.0f,    0.0f,      0.0f,    'b', false },
+        { "lfo_rate",      0.05f,   40.0f,   0.001f,  3.0f,      3.5f,    'f', false },
+        { "lfo_amt",       0.0f,    1.0f,    0.0f,    0.0f,      0.0f,    'p', false },
+        { "mod_amt",       0.0f,    1.0f,    0.0f,    0.0f,      0.5f,    'p', false },
+        { "aftertouch_amt",0.0f,    1.0f,    0.0f,    0.0f,      0.5f,    'p', false },
+        { "glide",         0.0f,    1.5f,    0.0005f, 0.26517f,  0.0f,    't', false },
+        { "vel_sens",      0.0f,    1.0f,    0.0f,    0.0f,      0.7f,    'p', false },
+        { "bend_range",    1.0f,    24.0f,   1.0f,    0.0f,      2.0f,    's', false },
+        { "transpose",   -12.0f,  12.0f,     1.0f,    0.0f,      0.0f,    's', false },
+        { "tune",        -100.0f, 100.0f,    1.0f,    0.0f,      0.0f,    'c', false },
+        { "unison_detune", 0.0f,    50.0f,   0.0f,    0.0f,      12.0f,   'c', false },
+        { "spread",        0.0f,    1.0f,    0.0f,    0.0f,      0.5f,    'p', false },
+        { "arp_rate",      1.0f,    20.0f,   0.0f,    6.261f,    8.0f,    'f', false },
+        { "volume",      -60.0f,    1.9382f, 0.01f,   0.0f,      0.0f,    'd', true },  // §4: 0 dB = unity
+        { "chorus",        0.0f,    1.0f,    0.0f,    0.0f,      0.0f,    'p', false },
+        { "reverb",        0.0f,    1.0f,    0.0f,    0.0f,      0.18f,   'p', false },
+        { "reverb_time",   0.2f,    10.0f,   0.0005f, 1.9799f,   1.8f,    't', false },
+        { "width",         0.0f,    2.0f,    0.0f,    0.0f,      1.0f,    'p', false },
+    };
+    const std::vector<LawChoiceRow> choiceRows = {
+        { "osc1_wave",    { "Sine", "Triangle", "Saw", "Pulse", "Square", "Noise" }, 2 },
+        { "osc2_wave",    { "Sine", "Triangle", "Saw", "Pulse", "Square", "Noise" }, 2 },
+        { "osc2_sync",    { "Off", "On" }, 0 },
+        { "filter_slope", { "-12 dB", "-24 dB" }, 1 },
+        { "lfo_wave",     { "Sine", "Triangle", "Saw", "Square" }, 0 },
+        { "lfo_dest",     { "Filter", "Pitch", "Pan", "Tremolo", "PWM" }, 0 },
+        { "mod_dest",     { "None", "Filter", "Pitch", "Pan", "Tremolo", "PWM" }, 0 },
+        { "unison",       { "1", "2", "3" }, 0 },
+        { "arp_on",       { "Off", "On" }, 0 },
+        { "arp_range",    { "1", "2", "3", "4" }, 1 },
+        { "arp_mode",     { "Up", "Down", "UpDown", "Random" }, 0 },
+    };
+
+    // §2.3: "Do not add, remove or reorder parameters" - the id sequence is
+    // the frozen record (enum order = group order in the constructor).
+    static const char* const kFrozenOrder[] = {
+        "osc1_wave", "osc1_oct", "osc1_detune", "osc1_pw", "osc1_level", "cross_mod",
+        "osc2_wave", "osc2_semi", "osc2_fine", "osc2_pw", "osc2_level", "osc2_sync",
+        "sub_level", "noise_level",
+        "cutoff", "resonance", "drive", "key_track", "filter_env_amt", "filter_slope",
+        "amp_attack", "amp_decay", "amp_sustain", "amp_release",
+        "filter_attack", "filter_decay", "filter_sustain", "filter_release", "pw_env_amt",
+        "lfo_rate", "lfo_wave", "lfo_amt", "lfo_dest", "mod_amt", "mod_dest", "aftertouch_amt",
+        "glide", "vel_sens", "bend_range", "transpose", "tune", "unison", "unison_detune",
+        "spread", "arp_on", "arp_rate", "arp_range", "arp_mode",
+        "volume", "chorus", "reverb", "reverb_time", "width",
+    };
+    const size_t frozenCount = sizeof(kFrozenOrder) / sizeof(kFrozenOrder[0]);
+    if (h.params.size() != frozenCount)
+        fail("law §2.3: parameter count changed (record has " + std::to_string(frozenCount)
+             + ", plugin has " + std::to_string(h.params.size()) + ")");
+    for (size_t i = 0; i < h.params.size() && i < frozenCount; ++i)
+    {
+        auto* idp = dynamic_cast<juce::AudioProcessorParameterWithID*>(h.params[i]);
+        const std::string got = idp ? idp->paramID.toStdString() : std::string("#") + std::to_string(i);
+        if (got != kFrozenOrder[i])
+            fail("law §2.3: parameter order changed at slot " + std::to_string(i)
+                 + " (record: " + kFrozenOrder[i] + ", plugin: " + got + ")");
+    }
+
+    for (const auto& row : floatRows)
+    {
+        auto it = h.byId.find(row.id);
+        if (it == h.byId.end()) { fail(std::string("law §2.3: record param missing: ") + row.id); continue; }
+        auto* p = it->second;
+        auto* fp = dynamic_cast<juce::AudioParameterFloat*>(p);
+        if (fp == nullptr) { fail(std::string("law §3.3: ") + row.id + " is not an AudioParameterFloat"); continue; }
+        const auto& range = fp->getNormalisableRange();
+
+        if (std::abs(range.start - row.lo) > 1.0e-3f * std::max(1.0f, std::abs(row.lo))
+            || std::abs(range.end - row.hi) > 1.0e-3f * std::max(1.0f, std::abs(row.hi)))
+            fail(std::string("law §2.3: range of ") + row.id + " changed (record "
+                 + std::to_string(row.lo) + ".." + std::to_string(row.hi) + ", plugin "
+                 + std::to_string(range.start) + ".." + std::to_string(range.end) + ")");
+        if (std::abs(range.interval - row.interval) > 1.0e-9f)
+            fail(std::string("law §3.2: interval of ") + row.id + " changed (record "
+                 + std::to_string(row.interval) + ", plugin " + std::to_string(range.interval) + ")");
+        if (row.interval > 0.0f)
+        {
+            const int expectedSteps = static_cast<int>((row.hi - row.lo) / row.interval) + 1;
+            if (p->getNumSteps() != expectedSteps)
+                fail(std::string("law §3.2: getNumSteps of ") + row.id + " does not follow the interval (expected "
+                     + std::to_string(expectedSteps) + ", got " + std::to_string(p->getNumSteps()) + ")");
+        }
+
+        if (row.centre > 0.0f)
+        {
+            // §3.1/§5: the skew centre is the raw value at knob centre.
+            const float mid = fp->convertFrom0to1(0.5f);
+            const float tol = std::max(std::max(1.5f * row.interval, 0.01f * row.centre), 1.0e-4f);
+            if (std::abs(mid - row.centre) > tol)
+                fail(std::string("law §3.1: skew centre of ") + row.id + " moved (record "
+                     + std::to_string(row.centre) + ", convertFrom0to1(0.5) = " + std::to_string(mid) + ")");
+        }
+        else
+        {
+            // §4: linear taper rows must map equal raw fractions to equal
+            // normalised fractions (within interval snapping).
+            for (float f : { 0.25f, 0.5f, 0.75f })
+            {
+                const float raw = row.lo + f * (row.hi - row.lo);
+                const float tol = row.interval / std::max(1.0e-9f, row.hi - row.lo) + 0.002f;
+                if (std::abs(fp->convertTo0to1(raw) - f) > tol)
+                    fail(std::string("law §4: ") + row.id + " is not linear in its raw unit at f="
+                         + std::to_string(f) + " (norm " + std::to_string(fp->convertTo0to1(raw)) + ")");
+            }
+        }
+
+        const float defRaw = fp->convertFrom0to1(p->getDefaultValue());
+        const float defTol = row.lawDefault
+            ? std::max(row.interval * 1.01f, 1.0e-3f)
+            : std::max(1.5f * row.interval, 1.0e-3f * std::max(1.0f, std::abs(row.defRaw)));
+        if (std::abs(defRaw - row.defRaw) > defTol)
+        {
+            std::string msg = std::string(row.lawDefault ? "law §4: default of " : "law §2.3: default drift of ")
+                            + row.id + " (record " + std::to_string(row.defRaw) + ", plugin "
+                            + std::to_string(defRaw) + ")";
+            if (row.id == std::string("resonance"))
+                msg += " - §4 fixes the Filter Q default at 0.71 (Butterworth, maximally flat)";
+            else if (row.id == std::string("osc2_fine"))
+                msg += " - §4 fixes the detune/fine default at 0 ct (exact neutral)";
+            else if (row.id == std::string("volume"))
+                msg += " - §4 fixes the gain default at 0 dB (unity)";
+            else if (row.id == std::string("filter_env_amt"))
+                msg += " - §4 fixes the modulation-depth default at 0 (no modulation)";
+            fail(msg);
+        }
+
+        // §2.4: "Range maxima are hard limits: convertTo0to1 clamps
+        // out-of-range input to [0,1]" - automation beyond the range must
+        // never produce an out-of-range raw value.
+        p->setValueNotifyingHost(1.5f);
+        if (std::abs(p->getValue() - 1.0f) > 1.0e-6f)
+            fail(std::string("law §2.4: ") + row.id + " accepted a normalised value above 1 (getValue "
+                 + std::to_string(p->getValue()) + ")");
+        p->setValueNotifyingHost(-0.5f);
+        if (std::abs(p->getValue()) > 1.0e-6f)
+            fail(std::string("law §2.4: ") + row.id + " accepted a normalised value below 0 (getValue "
+                 + std::to_string(p->getValue()) + ")");
+    }
+
+    for (const auto& row : choiceRows)
+    {
+        auto it = h.byId.find(row.id);
+        if (it == h.byId.end()) { fail(std::string("law §2.3: record param missing: ") + row.id); continue; }
+        auto* cp = dynamic_cast<juce::AudioParameterChoice*>(it->second);
+        if (cp == nullptr) { fail(std::string("law §3.3: ") + row.id + " is not an AudioParameterChoice"); continue; }
+        const int n = static_cast<int>(row.choices.size());
+        if ((int) cp->choices.size() != n)
+            fail(std::string("law §2.3: choice count of ") + row.id + " changed (record "
+                 + std::to_string(n) + ", plugin " + std::to_string(cp->choices.size()) + ")");
+        for (int i = 0; i < n && i < (int) cp->choices.size(); ++i)
+            if (cp->choices[(size_t) i] != juce::String(row.choices[(size_t) i]))
+                fail(std::string("law §2.3: choice list order of ") + row.id + " changed at index "
+                     + std::to_string(i) + " (record '" + row.choices[(size_t) i] + "', plugin '"
+                     + cp->choices[(size_t) i].toStdString() + "') - the order is saved state");
+        if (it->second->getNumSteps() != n)
+            fail(std::string("law §3.3: getNumSteps of ") + row.id + " != choice count");
+        const int defIdx = (int) std::lround((double) it->second->getDefaultValue() * (double) std::max(1, n - 1));
+        if (defIdx != row.defIndex)
+            fail(std::string("law §2.3: default choice of ") + row.id + " changed (record index "
+                 + std::to_string(row.defIndex) + ", plugin index " + std::to_string(defIdx) + ")");
+    }
+
+    // §2.5: "Provide withStringFromValueFunction / withValueFromStringFunction
+    // and withLabel(displayUnit) so hosts show and parse the same text the
+    // editor shows."  Aggregate the violations per law so the output stays
+    // readable.
+    std::vector<std::string> noLabel;
+    std::vector<std::string> badRoundTrip;
+    for (const auto& row : floatRows)
+    {
+        auto it = h.byId.find(row.id);
+        if (it == h.byId.end()) continue;
+        auto* p = it->second;
+        auto* fp = dynamic_cast<juce::AudioParameterFloat*>(p);
+        if (fp == nullptr) continue;
+
+        const juce::String label = p->getLabel().trim();
+        bool labelOk = !label.isEmpty() && lawTextHasUnit(label, row.unit);
+        if (row.unit == 't')
+            labelOk = !label.isEmpty() && (label.containsIgnoreCase("ms") || label.containsIgnoreCase("s"));
+        if (!labelOk)
+            noLabel.push_back(row.id);
+
+        const float probeRaw = lawTextProbe(row.unit, row.lo, row.hi);
+        const float probeNorm = fp->convertTo0to1(probeRaw);
+        const juce::String text = p->getText(probeNorm, 64);
+        if (!lawTextHasUnit(text, row.unit))
+            fail(std::string("law §2.5: display text of ") + row.id + " lacks its unit token (\"" + text.toStdString() + "\")");
+        const float parsed = p->getValueForText(text);
+        if (std::abs(parsed - probeNorm) > 0.02f)
+            badRoundTrip.push_back(std::string(row.id) + " (\"" + text.toStdString() + "\" parses to "
+                                   + std::to_string(parsed) + ", wanted " + std::to_string(probeNorm) + ")");
+    }
+    if (!noLabel.empty())
+        fail("law §2.5: " + std::to_string(noLabel.size())
+             + " float parameters ship no withLabel(displayUnit) unit label for hosts: " + joinIds(noLabel));
+    if (!badRoundTrip.empty())
+        fail("law §2.5: getValueForText(getText(v)) does not round-trip for "
+             + std::to_string(badRoundTrip.size())
+             + " parameters (no valueFromStringFunction - hosts cannot parse the shown text): "
+             + joinIds(badRoundTrip));
+}
+
+// §2.1 exact neutrals + physical units at every sample rate + §4 definitional
+// defaults that the audio actually honours.
+void testParameterLawNeutrals()
+{
+    std::printf("[test] law neutrals: 0 dB unity, exact pitch at 0 ct/0 st/centre bend, width anchors, amount-0 exact, drive 0 linear (§2.1, §4)\n");
+    Host h;
+    h.indexParams();
+
+    auto renderWith = [&](double sr, int note, const std::function<void()>& extra) -> std::vector<float>
+    {
+        h.configure(sr, 512);
+        h.setAllDefaults();
+        h.setVal("osc2_level", 0.0f);
+        h.setVal("sub_level", 0.0f);
+        h.setVal("noise_level", 0.0f);
+        h.setVal("osc1_level", 1.0f);
+        h.setNorm("osc1_wave", 0.0f); // Sine
+        h.setVal("cutoff", 18000.0f);
+        h.setVal("filter_env_amt", 0.0f);
+        h.setVal("lfo_amt", 0.0f);
+        h.setVal("amp_attack", 0.001f);
+        h.setVal("amp_decay", 0.005f);
+        h.setVal("amp_sustain", 1.0f);
+        h.setVal("amp_release", 0.005f);
+        h.setVal("glide", 0.0f);
+        h.cc(1, 0);
+        h.pitchWheel(8192);
+        if (extra) extra();
+        h.noteOn(note, 0.9f);
+        for (int i = 0; i < 12; ++i) h.run(512);
+        std::vector<float> s;
+        for (int i = 0; i < 96; ++i) h.capture(512, s);
+        return s;
+    };
+
+    // §2.1: "Parameter values are in physical units at every sample rate
+    // 44.1-192 kHz." With tune = 0 ct, detune = 0, transpose = 0 st and the
+    // bend wheel at centre, A4 must be exactly 440 Hz at every rate.
+    for (double sr : { 44100.0, 48000.0, 96000.0 })
+    {
+        const double f = zeroCrossHz(renderWith(sr, 69, {}), sr);
+        if (std::abs(f - 440.0) > 1.0)
+            fail("law §2.1: A4 at the exact neutral (0 ct / 0 st / centre bend) measures "
+                 + std::to_string(f) + " Hz at " + std::to_string(sr) + " Hz sample rate, not 440 Hz");
+    }
+    {
+        const double f = zeroCrossHz(renderWith(44100.0, 69, [&] { h.setVal("transpose", 12.0f); }), h.sr);
+        if (std::abs(f - 880.0) > 1.2)
+            fail("law §4/DEF: transpose +12 st measures " + std::to_string(f)
+                 + " Hz, not exactly one octave up (880 Hz)");
+    }
+    {
+        const double f = zeroCrossHz(renderWith(44100.0, 69, [&] { h.setVal("tune", 100.0f); }), h.sr);
+        if (std::abs(f - 466.16) > 1.2)
+            fail("law §4/DEF: tune +100 ct measures " + std::to_string(f)
+                 + " Hz, not exactly one semitone up (466.16 Hz)");
+    }
+
+    // §4/§2.1: gain defaults to unity at 0 dB, and the dB mapping is exact at
+    // the definitional points (-6.02 dB = half, +1.94 dB = 1.25x).
+    auto volRms = [&](float db) -> double
+    {
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        h.setVal("volume", db);
+        h.noteOn(60, 0.9f);
+        for (int i = 0; i < 12; ++i) h.run(512);
+        std::vector<float> s;
+        for (int i = 0; i < 48; ++i) h.capture(512, s);
+        return rmsOfVec(s);
+    };
+    const double rUnity = volRms(0.0f);
+    if (!(rUnity > 0.01))
+    {
+        fail("law §4: the 0 dB (unity) reference render is silent");
+    }
+    else
+    {
+        const double rHalf = volRms(-6.0206f);
+        const double rMax = volRms(1.9382f);
+        if (std::abs(rHalf / rUnity - 0.5) > 0.008)
+            fail("law §2.1: -6.02 dB does not measure exactly half gain (ratio "
+                 + std::to_string(rHalf / rUnity) + ")");
+        if (std::abs(rMax / rUnity - 1.25) > 0.010)
+            fail("law §2.1: +1.9382 dB does not measure exactly 1.25x gain (ratio "
+                 + std::to_string(rMax / rUnity) + ")");
+    }
+
+    // §2.1/AGENTS §6: spread 0 % is the exact mono neutral.
+    {
+        h.configure(44100.0, 512);
+        h.setAllDefaults();
+        h.setVal("spread", 0.0f);
+        h.setVal("amp_release", 0.005f);
+        h.noteOn(72, 0.9f);
+        for (int i = 0; i < 20; ++i) h.run(512);
+        juce::AudioBuffer<float> buf(2, 512);
+        juce::MidiBuffer midi;
+        h.proc.processBlock(buf, midi);
+        double maxDiff = 0.0;
+        for (int i = 128; i < 512; ++i)
+            maxDiff = std::max(maxDiff, (double) std::abs(buf.getSample(0, i) - buf.getSample(1, i)));
+        if (maxDiff > 1.0e-4)
+            fail("law §2.1: spread 0% did not collapse the image to mono exactly (max L-R diff "
+                 + std::to_string(maxDiff) + ")");
+    }
+
+    // §2.5/REPO §6 width anchors: 100 % = normal, 200 % = wide. The mapping
+    // from the 100 % anchor is definitional: 200 % doubles the side signal.
+    {
+        auto sideRms = [&](float widthRaw) -> double
+        {
+            h.configure(44100.0, 512);
+            h.setAllDefaults();
+            h.setVal("amp_release", 0.005f);
+            h.setVal("width", widthRaw);
+            h.noteOn(72, 0.9f);
+            for (int i = 0; i < 20; ++i) h.run(512);
+            juce::AudioBuffer<float> buf(2, 512);
+            juce::MidiBuffer midi;
+            h.proc.processBlock(buf, midi);
+            double sum = 0.0;
+            for (int i = 0; i < 512; ++i)
+            {
+                const double d = (double) buf.getSample(0, i) - (double) buf.getSample(1, i);
+                sum += d * d;
+            }
+            return std::sqrt(sum / 512.0);
+        };
+        const double s1 = sideRms(1.0f);
+        const double s2 = sideRms(2.0f);
+        if (!(s1 > 1.0e-3))
+            fail("law §2.5: width 100% (the 'normal' anchor) carries no side signal");
+        else if (std::abs(s2 / s1 - 2.0) > 0.06)
+            fail("law §2.5: width 200% ('wide' anchor) does not double the side signal vs 100% (ratio "
+                 + std::to_string(s2 / std::max(1.0e-12, s1)) + ")");
+    }
+
+    // §4: "Modulation amount / depth: 0 = no modulation, exact by branch."
+    // With lfo_amt = 0, wheel at 0 and no pressure, changing the whole
+    // modulation routing must not change a single sample (modulo dither).
+    {
+        auto modRender = [&](int lfoDest, int lfoWave, float lfoRate, float modAmt, int modDest) -> std::vector<float>
+        {
+            h.configure(44100.0, 512);
+            h.setAllDefaults();
+            h.setVal("amp_release", 0.005f);
+            h.setVal("reverb", 0.0f);
+            h.setNorm("lfo_dest", (float) lfoDest / 4.0f); // 5 choices
+            h.setNorm("lfo_wave", (float) lfoWave / 3.0f); // 4 choices
+            h.setVal("lfo_rate", lfoRate);
+            h.setVal("mod_amt", modAmt);
+            h.setNorm("mod_dest", (float) modDest / 5.0f); // 6 choices
+            h.cc(1, 0);
+            h.noteOn(60, 0.9f);
+            for (int i = 0; i < 6; ++i) h.run(512);
+            std::vector<float> s;
+            for (int i = 0; i < 16; ++i) h.capture(512, s);
+            return s;
+        };
+        const auto a = modRender(0, 0, 3.5f, 0.0f, 0);
+        const auto b = modRender(3, 2, 19.0f, 1.0f, 1);
+        double maxDiff = 0.0;
+        for (size_t i = 0; i < a.size() && i < b.size(); ++i)
+            maxDiff = std::max(maxDiff, (double) std::abs(a[i] - b[i]));
+        if (maxDiff > 1.0e-5)
+            fail("law §4: amount 0 is not an exact neutral - with lfo_amt=0 and the wheel at 0, "
+                 "a different LFO/mod routing changed the render (max diff " + std::to_string(maxDiff) + ")");
+    }
+
+    // §4 (drive row): "offer a 0 % setting that is exactly linear" - drive 0
+    // must bypass the shaper, leaving a clean sine.
+    {
+        auto driveRender = [&](float driveRaw) -> std::vector<float>
+        {
+            h.configure(44100.0, 512);
+            h.setAllDefaults();
+            h.setVal("osc2_level", 0.0f);
+            h.setVal("sub_level", 0.0f);
+            h.setVal("noise_level", 0.0f);
+            h.setVal("osc1_level", 1.0f);
+            h.setNorm("osc1_wave", 0.0f);
+            h.setVal("cutoff", 18000.0f);
+            h.setVal("filter_env_amt", 0.0f);
+            h.setVal("lfo_amt", 0.0f);
+            h.setVal("amp_attack", 0.001f);
+            h.setVal("amp_decay", 0.005f);
+            h.setVal("amp_sustain", 1.0f);
+            h.setVal("amp_release", 0.005f);
+            h.setVal("reverb", 0.0f);
+            h.setVal("drive", driveRaw);
+            h.noteOn(60, 0.9f);
+            for (int i = 0; i < 12; ++i) h.run(512);
+            std::vector<float> s;
+            for (int i = 0; i < 64; ++i) h.capture(512, s);
+            return s;
+        };
+        const auto clean = driveRender(0.0f);
+        const double h1 = goertzelPower(clean, h.sr, 261.63);
+        const double h3 = goertzelPower(clean, h.sr, 784.88);
+        const double ratio = std::sqrt(h3 / std::max(1.0e-12, h1));
+        if (!(ratio < 0.02))
+            fail("law §4: drive 0% is not exactly linear (3rd harmonic ratio " + std::to_string(ratio) + ")");
+    }
+
+    h.setGolden();
+    if (!h.probeAliveWith("law neutrals recovery"))
+        fail("law neutrals: dead at end");
+}
+
+// §2.2: "Every continuous, audible parameter is smoothed per sample ... the
+// returned value is actually used in the DSP." Probe: settle a steady note,
+// apply ONE host-automation step between blocks, and measure the jump in the
+// first 256 samples after the boundary against the total change. An unsmoothed
+// parameter lands the whole step within the first block; a smoothed one spreads
+// it over the ramp.
+void testParameterLawSmoothing()
+{
+    std::printf("[test] law smoothing: continuous audible parameters ramp per sample, no zipper (§2.2)\n");
+    Host h;
+    h.indexParams();
+
+    auto fastAmp = [&]
+    {
+        h.setVal("amp_attack", 0.001f);
+        h.setVal("amp_decay", 0.005f);
+        h.setVal("amp_sustain", 1.0f);
+        h.setVal("amp_release", 0.005f);
+        h.setVal("glide", 0.0f);
+        h.cc(1, 0);
+        h.pitchWheel(8192);
+    };
+    auto osc1SinePatch = [&]
+    {
+        h.setAllDefaults();
+        h.setVal("osc2_level", 0.0f);
+        h.setVal("sub_level", 0.0f);
+        h.setVal("noise_level", 0.0f);
+        h.setVal("osc1_level", 1.0f);
+        h.setNorm("osc1_wave", 0.0f); // Sine
+        h.setVal("cutoff", 18000.0f);
+        h.setVal("filter_env_amt", 0.0f);
+        h.setVal("lfo_amt", 0.0f);
+        fastAmp();
+    };
+    auto osc1SawPatch = [&](float cutoffRaw)
+    {
+        osc1SinePatch();
+        h.setNorm("osc1_wave", 0.4f); // Saw
+        h.setVal("cutoff", cutoffRaw);
+    };
+
+    struct Probe { const char* id; std::function<void()> setup; std::function<void()> step; int note; };
+    const std::vector<Probe> probes = {
+        // Signal-level continuous parameters - the law requires smoothing.
+        { "osc1_level",     [&] { osc1SinePatch(); },
+                            [&] { h.setVal("osc1_level", 0.45f); }, 60 },
+        { "osc2_level",     [&] { osc1SinePatch(); h.setVal("osc1_level", 0.0f); h.setVal("osc2_level", 0.9f); h.setNorm("osc2_wave", 0.0f); },
+                            [&] { h.setVal("osc2_level", 0.3f); }, 60 },
+        { "sub_level",      [&] { osc1SinePatch(); h.setVal("osc1_level", 0.0f); h.setVal("sub_level", 1.0f); },
+                            [&] { h.setVal("sub_level", 0.35f); }, 45 },
+        { "noise_level",    [&] { osc1SinePatch(); h.setVal("osc1_level", 0.0f); h.setVal("noise_level", 0.5f); },
+                            [&] { h.setVal("noise_level", 0.9f); }, 60 },
+        { "drive",          [&] { osc1SawPatch(4000.0f); h.setVal("drive", 0.1f); },
+                            [&] { h.setVal("drive", 0.9f); }, 60 },
+        { "lfo_amt",        [&] { osc1SawPatch(800.0f); h.setVal("lfo_rate", 1.0f); },
+                            [&] { h.setVal("lfo_amt", 0.5f); }, 60 },
+        { "mod_amt",        [&] { osc1SawPatch(800.0f); h.setNorm("mod_dest", 0.2f); h.setVal("mod_amt", 0.2f); h.cc(1, 64); },
+                            [&] { h.setVal("mod_amt", 1.0f); }, 60 },
+        { "filter_env_amt", [&] { osc1SawPatch(400.0f); h.setVal("filter_attack", 0.001f); h.setVal("filter_decay", 0.05f); h.setVal("filter_sustain", 1.0f); h.setVal("filter_env_amt", 0.2f); },
+                            [&] { h.setVal("filter_env_amt", 0.8f); }, 60 },
+        { "osc1_pw",        [&] { osc1SinePatch(); h.setNorm("osc1_wave", 0.6f); },
+                            [&] { h.setVal("osc1_pw", 0.9f); }, 60 },
+        { "key_track",      [&] { osc1SawPatch(800.0f); },
+                            [&] { h.setVal("key_track", 0.9f); }, 79 },
+        { "spread",         [&] { osc1SinePatch(); h.setVal("spread", 0.3f); },
+                            [&] { h.setVal("spread", 0.9f); }, 79 },
+        // Already-smoothed controls - these must PASS the same probe.
+        { "cutoff",         [&] { osc1SawPatch(800.0f); },
+                            [&] { h.setVal("cutoff", 1600.0f); }, 60 },
+        { "resonance",      [&] { osc1SawPatch(600.0f); h.setVal("resonance", 1.0f); },
+                            [&] { h.setVal("resonance", 6.0f); }, 60 },
+        { "volume",         [&] { osc1SinePatch(); },
+                            [&] { h.setVal("volume", -3.0f); }, 60 },
+        { "width",          [&] { osc1SinePatch(); },
+                            [&] { h.setVal("width", 0.2f); }, 79 },
+        { "chorus",         [&] { osc1SinePatch(); },
+                            [&] { h.setVal("chorus", 1.0f); }, 60 },
+        { "reverb",         [&] { osc1SinePatch(); },
+                            [&] { h.setVal("reverb", 1.0f); }, 60 },
+        { "reverb_time",    [&] { osc1SinePatch(); h.setVal("reverb", 1.0f); h.setVal("reverb_time", 0.3f); },
+                            [&] { h.setVal("reverb_time", 9.0f); }, 60 },
+    };
+
+    for (const auto& probe : probes)
+    {
+        h.configure(44100.0, 512);
+        probe.setup();
+        h.noteOn(probe.note, 0.9f);
+        for (int i = 0; i < 30; ++i) h.run(512);           // settle patch + smoothers
+        std::vector<float> pre;
+        for (int i = 0; i < 4; ++i) h.capture(512, pre);   // 2048 steady samples
+        probe.step();                                      // automation step, applied at the next block boundary
+        std::vector<float> post;
+        for (int i = 0; i < 16; ++i) h.capture(512, post); // 8192 samples after the step
+        const double a = rmsOfVec(pre);
+        if (a < 1.0e-4) { note(std::string(probe.id) + ": probe render silent, skipped"); continue; }
+        const double b = rmsOfVec(std::vector<float>(post.begin(), post.begin() + 256));
+        const std::vector<float> tail(post.end() - 2048, post.end());
+        const double total = std::abs(rmsOfVec(tail) / a - 1.0);
+        if (total <= 0.15)
+        {
+            note(std::string(probe.id) + ": step effect too small for the zipper probe (total "
+                 + std::to_string(total) + ")");
+            continue;
+        }
+        const double jump = std::abs(b / a - 1.0);
+        if (jump >= 0.75 * total)
+            fail(std::string("law §2.2 smoothing: ") + probe.id
+                 + " is not smoothed per sample - a host automation step lands as an instantaneous "
+                 "block-boundary jump (jump " + std::to_string(jump) + " of total "
+                 + std::to_string(total) + ")");
+    }
+
+    h.setGolden();
+    if (!h.probeAliveWith("law smoothing recovery"))
+        fail("law smoothing: dead at end");
+}
+
+// §2.2 (realtime-safety B1): "A parameter change must not restart control-rate
+// phase at block boundaries: LFO/modulation clocks tick at the same absolute
+// sample whatever the host block size." With frozen parameters the whole
+// render must be identical in 512-, 128- and 37-sample blocks.
+void testParameterLawBlockSize()
+{
+    std::printf("[test] law block-size invariance: 512/128/37-sample blocks render the same stream (§2.2, realtime B1)\n");
+    Host h;
+    h.indexParams();
+
+    auto fullRender = [&](int maxBlock) -> std::vector<float>
+    {
+        h.configure(44100.0, maxBlock);
+        h.setAllDefaults();
+        h.noteOn(60, 0.9f);
+        std::vector<float> stream;
+        const int total = 6144;
+        int done = 0;
+        while (done < total)
+        {
+            const int n = std::min(maxBlock, total - done);
+            h.capture(n, stream);
+            done += n;
+        }
+        return stream;
+    };
+
+    const auto a = fullRender(512);
+    const auto b = fullRender(128);
+    const auto c = fullRender(37);
+    double maxDiff = 0.0;
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        if (i < b.size()) maxDiff = std::max(maxDiff, (double) std::abs(a[i] - b[i]));
+        if (i < c.size()) maxDiff = std::max(maxDiff, (double) std::abs(a[i] - c[i]));
+    }
+    if (maxDiff > 1.0e-6)
+        fail("law §2.2 (realtime B1): the render depends on the host block size (max diff "
+             + std::to_string(maxDiff) + ") - LFO/mod clocks must tick per sample");
+}
+
+// §2.4/AGENTS §7: the cutoff range may exceed Nyquist, but the DSP must clamp
+// strictly below 0.45 * SR - a far-above-Nyquist cutoff with hot resonance and
+// a full filter envelope must stay finite, bounded and alive at 8 kHz.
+void testCutoffBelowNyquist()
+{
+    std::printf("[test] law §2.4: cutoff 20 kHz param on an 8 kHz host stays bounded (DSP clamps < 0.45*SR)\n");
+    Host h;
+    h.indexParams();
+    h.configure(8000.0, 512);
+    h.setAllDefaults();
+    h.setVal("cutoff", 20000.0f);
+    h.setVal("resonance", 12.0f);
+    h.setVal("filter_env_amt", 1.0f);
+    h.setVal("filter_attack", 0.001f);
+    h.setVal("filter_decay", 8.0f);
+    h.setVal("filter_sustain", 1.0f);
+    h.noteOn(60, 0.9f);
+    bool ok = true;
+    for (int i = 0; i < 80; ++i)
+    {
+        const auto r = h.run(512);
+        if (!r.finite || !r.bounded)
+        {
+            fail("law §2.4: cutoff above Nyquist produced non-finite/unbounded output at 8 kHz");
+            ok = false;
+            break;
+        }
+    }
+    if (ok && h.windowLevel() < 1.0e-4)
+        fail("law §2.4: cutoff above Nyquist killed the engine (hard silence at 8 kHz)");
+    h.setGolden();
+    if (!h.probeAliveWith("nyquist recovery"))
+        fail("law §2.4: dead after the Nyquist probe");
+}
+
 void testFuzz(const char* name, unsigned seed, int iterations)
 {
     std::printf("[test] fuzz %s: %d iterations\n", name, iterations);
@@ -1906,6 +2698,12 @@ int main(int argc, char** argv)
     const int rounds = argc > 1 ? std::atoi(argv[1]) : 1;
     std::printf("Welle headless harness, rounds=%d\n", rounds);
 
+     // Parameter-law conformance first (docs/parameter-rules.md as the spec).
+    testParameterLawRecord();
+    testParameterLawNeutrals();
+    testParameterLawSmoothing();
+    testParameterLawBlockSize();
+    testCutoffBelowNyquist();
     testSmoke();
     testNoteLifecycle();
     testPitchAndBend();
