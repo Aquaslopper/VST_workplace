@@ -41,8 +41,8 @@ void SunsetLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wi
     const float sinA = std::sin(angle), cosA = -std::cos(angle);
     const float radius = side * 0.5f;
     g.setColour(juce::Colour(0xFF5A4632));
-    g.drawLine({ centre.getX() + radius * 0.28f * sinA, centre.getY() + radius * 0.28f * cosA,
-                 centre.getX() + radius * 0.74f * sinA, centre.getY() + radius * 0.74f * cosA }, 3.5f);
+    g.drawLine(juce::Line<float>(centre.getX() + radius * 0.28f * sinA, centre.getY() + radius * 0.28f * cosA,
+                                  centre.getX() + radius * 0.74f * sinA, centre.getY() + radius * 0.74f * cosA), 3.5f);
 }
 
 juce::Font SunsetLookAndFeel::getPopupMenuFont() { return hardware.getPopupMenuFont(); }
