@@ -261,7 +261,7 @@ void PluginProcessor::Editor::refreshMeters()
         if (isOn)
             keyState.noteOn(1, note, 1.0f);
         else
-            keyState.noteOff(1, note);
+            keyState.noteOff(1, note, 0.0f);
     }
     injectingHost = false;
 

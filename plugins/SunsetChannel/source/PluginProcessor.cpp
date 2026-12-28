@@ -168,11 +168,11 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     reverbWet.setCurrentAndTargetValue(reverbMixValue() / 100.0f);
 
     chorusRateSmooth.reset(sampleRate, 0.05);
-    chorusRateSmooth.setCurrentAndTargetValue(value(chorusRate));
+    chorusRateSmooth.setCurrentAndTargetValue(static_cast<const juce::AudioParameterFloat&>(*params[chorusRate]).get());
     chorusDepthSmooth.reset(sampleRate, 0.05);
-    chorusDepthSmooth.setCurrentAndTargetValue(value(chorusDepth) / 100.0f);
+    chorusDepthSmooth.setCurrentAndTargetValue(static_cast<const juce::AudioParameterFloat&>(*params[chorusDepth]).get() / 100.0f);
     chorusMixSmooth.reset(sampleRate, 0.05);
-    chorusMixSmooth.setCurrentAndTargetValue(value(chorusMix) / 100.0f);
+    chorusMixSmooth.setCurrentAndTargetValue(static_cast<const juce::AudioParameterFloat&>(*params[chorusMix]).get() / 100.0f);
 
     doubleBridge.setSize(2, juce::jmax(2048, samplesPerBlock));
     doubleBridge.clear();
