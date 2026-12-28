@@ -71,8 +71,6 @@ private:
     juce::Synthesiser synth;
     sunset::Snapshot currentSnapshot; // audio thread only
     juce::dsp::ProcessorChain<juce::dsp::Chorus<float>, juce::dsp::Reverb, juce::dsp::Gain<float>> masterChain;
-    juce::SmoothedValue<double> masterDb;
-    juce::SmoothedValue<double> reverbWet;
 
     // Oscilloscope SPSC: audio thread writes, editor timer drains.
     static constexpr int scopeCapacity = 1024;

@@ -164,8 +164,6 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     masterChain.get<2>().setRampDurationSeconds(0.05);
     masterChain.get<2>().setGainDecibels(masterValue());
 
-    reverbWet.reset(sampleRate, 0.08);
-    reverbWet.setCurrentAndTargetValue(reverbMixValue() / 100.0f);
 
     doubleBridge.setSize(2, juce::jmax(2048, samplesPerBlock));
     doubleBridge.clear();
@@ -420,8 +418,7 @@ void PluginProcessor::applyMasterChain(juce::AudioBuffer<float>& buffer, int num
     reverbParams.width = 1.0f;
     reverbParams.freezeMode = 0.0f;
     reverbParams.dryLevel = 1.0f;
-    reverbWet.setTargetValue(value(reverbMix) / 100.0f);
-    reverbParams.wetLevel = static_cast<float>(reverbWet.getNextValue());
+    reverbParams.wetLevel = value(reverbMix) / 100.0f;
     reverb.setParameters(reverbParams);
 
     masterChain.get<2>().setGainDecibels(value(master));

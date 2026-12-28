@@ -227,6 +227,13 @@ private:
         const double envelopeOctaves = 3.0 * juce::jlimit(0.0f, 1.0f, p.envAmount);
         filter.setResonance(juce::jlimit(0.71, 8.0, static_cast<double>(p.resonance)));
 
+        juce::ADSR::Parameters envParams;
+        envParams.attack = juce::jmax(0.0005f, p.attackMs * 0.001f);
+        envParams.decay = juce::jmax(0.001f, p.decayMs * 0.001f);
+        envParams.sustain = juce::jlimit(0.0f, 1.0f, p.sustain);
+        envParams.release = juce::jmax(0.001f, p.releaseMs * 0.001f);
+        adsr.setParameters(envParams);
+
         for (int i = 0; i < numSamples; ++i)
         {
             const Sample env = adsr.getNextSample();
