@@ -416,7 +416,7 @@ public:
 
                 // Sine LFO — cheap and bounded; phase wraps to [0,1).
                 const SampleType lfo = static_cast<SampleType>(
-                    std::sin(MathConstants<double>::twoPi * phase));
+                    std::sin(juce::MathConstants<double>::twoPi * phase));
                 phase += ratePerSample;
                 if (phase >= 1.0) phase -= 1.0;
 

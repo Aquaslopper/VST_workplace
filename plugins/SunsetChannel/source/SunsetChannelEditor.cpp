@@ -20,8 +20,8 @@ const juce::Colour lcdAmber { 0xFFFFAE34 };
 
 SunsetLookAndFeel::SunsetLookAndFeel(HardwareLookAndFeel& hardwareToUse)
     : hardware(hardwareToUse),
-      knob(juce::ImageCache::getFromBinaryData(SunsetChannelAssets::knob_face_128_png,
-                                               SunsetChannelAssets::knob_face_128_pngSize))
+      knob(juce::ImageCache::getFromMemory(SunsetChannelAssets::knob_face_128_png,
+                                           SunsetChannelAssets::knob_face_128_pngSize))
 {
 }
 
@@ -34,7 +34,7 @@ void SunsetLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wi
     const float side = juce::jmin(bounds.getWidth(), bounds.getHeight());
     const auto box = bounds.withSizeKeepingCentre(side, side);
     if (knob.isValid())
-        g.drawImage(knob, box, juce::Rectangle<float>(knob.getBounds()), juce::Graphics::mediumResamplingQuality);
+        g.drawImage(knob, box, knob.getBounds().toFloat(), juce::Graphics::mediumResamplingQuality);
 
     const auto centre = box.getCentre();
     const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
@@ -71,10 +71,10 @@ PluginProcessor::Editor::Editor(PluginProcessor& owner)
     setSize(1520, 880);
     setLookAndFeel(&sunsetLaf);
 
-    tvSprite = scaled(juce::ImageCache::getFromBinaryData(SunsetChannelAssets::tv_sprite_png,
-                                                          SunsetChannelAssets::tv_sprite_pngSize), 1136, 800);
-    screenPixel = scaled(juce::ImageCache::getFromBinaryData(SunsetChannelAssets::screen_pixel_png,
-                                                             SunsetChannelAssets::screen_pixel_pngSize), glassW, glassH);
+    tvSprite = scaled(juce::ImageCache::getFromMemory(SunsetChannelAssets::tv_sprite_png,
+                                                      SunsetChannelAssets::tv_sprite_pngSize), 1136, 800);
+    screenPixel = scaled(juce::ImageCache::getFromMemory(SunsetChannelAssets::screen_pixel_png,
+                                                         SunsetChannelAssets::screen_pixel_pngSize), glassW, glassH);
 
     keyboard.setAvailableRange(48, 84);
     keyboard.setScrollButtonsVisible(false);
