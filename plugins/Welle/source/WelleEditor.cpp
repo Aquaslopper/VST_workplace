@@ -54,7 +54,7 @@ public:
     }
 
 private:
-    // Single source of truth: WelleLookAndFeel::programPadBounds (2 rows x 6).
+
     juce::Rectangle<int> buttonBounds(int index) const noexcept
     {
         return WelleLookAndFeel::programPadBounds(getLocalBounds(), index);
@@ -390,7 +390,7 @@ void WelleEditor::paint(juce::Graphics& g)
     // Live oscilloscope glass
     welleLookAndFeel.drawOscilloscope(g, kScopeRect.toFloat(), scopeSamples.data(), welle::kScopeSize);
 
-    // Output peak meters (level is peak / +6 dBFS ceiling, 0..1).
+    // Output peak meters.
     welleLookAndFeel.drawLevelCell(g, { 36.0f, 446.0f, 134.0f, 16.0f },
                                    juce::jlimit(0.0f, 1.0f, displayedPeakL * 0.5f), "L");
     welleLookAndFeel.drawLevelCell(g, { 176.0f, 446.0f, 134.0f, 16.0f },
