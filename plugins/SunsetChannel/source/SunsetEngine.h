@@ -393,9 +393,9 @@ public:
 
     void process(const juce::dsp::ProcessContextReplacing<SampleType>& context) override
     {
-        auto& block = context.getInputBlock();
-        const int numChannels = block.getNumChannels();
-        const int numSamples = block.getNumSamples();
+        auto& block = context.getOutputBlock();
+        const auto numChannels = static_cast<int>(block.getNumChannels());
+        const auto numSamples = static_cast<int>(block.getNumSamples());
 
         const double ratePerSample = lfoFreqHz / sampleRate;
         const double centreSamples = centreDelayMs * 0.001 * sampleRate;
@@ -436,7 +436,7 @@ public:
                 delayLine.pushSample(ch, input + clippedFeedback);
 
                 // Dry/wet mix — exact-at-the-ends: mix=0 is bit-exact dry.
-                samples[i] = input * (SampleType(1) - static_cast<SampleType>(mixNorm))
+                samples[i] = input * (static_cast<SampleType>(1) - static_cast<SampleType>(mixNorm))
                            + delayed * static_cast<SampleType>(mixNorm);
             }
 

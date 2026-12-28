@@ -34,7 +34,7 @@ void SunsetLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wi
     const float side = juce::jmin(bounds.getWidth(), bounds.getHeight());
     const auto box = bounds.withSizeKeepingCentre(side, side);
     if (knob.isValid())
-        g.drawImage(knob, box, knob.getBounds().toFloat(), juce::Graphics::mediumResamplingQuality);
+        g.drawImage(knob, box, juce::RectanglePlacement::stretchToFit);
 
     const auto centre = box.getCentre();
     const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
