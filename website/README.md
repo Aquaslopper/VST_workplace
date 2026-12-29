@@ -19,22 +19,43 @@ python3 -m http.server 8000 --bind 0.0.0.0 --directory website
    “GitHub Actions”** (one-time).
 3. `.github/workflows/pages.yml` deploys `website/` on pushes to `main` that
    touch `website/`, and on demand (Actions → “Deploy website to GitHub
-   Pages” → Run workflow).
+   Pages” → Run workflow). Before uploading, it regenerates the catalogue
+   from the live releases (see below), so the deployed page never depends
+   on how current the committed `plugins-data.js` snapshot is.
 
 ## How updating works (automatic)
 
 The catalogue on the page — tag, date, download/manual URLs, file sizes,
 download counts and the “latest release” line in the page intro — is **generated
-from the live GitHub releases** by `website/tools/sync_releases.py`. The
-workflow `.github/workflows/update-website.yml` runs it:
+from the live GitHub releases** by `website/tools/sync_releases.py`:
 
-- **automatically when a release is published** (`release: published`),
-- when `website/catalogue.json` or the sync script changes on `main`,
-- manually via *Actions → “Sync website catalogue from releases” → Run workflow*.
+- **`.github/workflows/update-website.yml`** runs on every published
+  release (`release: published`) and on demand (*Actions → “Sync website
+  catalogue from releases” → Run workflow*). It validates/regenerates the
+  catalogue (discarding the output in that runner) and then dispatches the
+  Pages deploy.
+- **`.github/workflows/pages.yml`** runs `sync_releases.py` again in the
+  deploy runner right before uploading the site, so the deployed catalogue
+  always reflects the live releases at deploy time. It also runs directly
+  on pushes to `main` touching `website/` (e.g. a `catalogue.json` edit
+  merged via PR) and on demand. If regeneration fails there, the deploy
+  fails and the previously deployed site stays live.
 
-If the regenerated `website/assets/js/plugins-data.js` differs, the workflow
-commits it to `main` and dispatches the Pages deploy. **Release facts are
-never hand-edited** — publish the GitHub release and the website follows.
+**Release facts are never hand-edited** — publish the GitHub release and
+the website follows. The committed `website/assets/js/plugins-data.js` is
+the snapshot used for local previews; refresh it by running
+`python3 website/tools/sync_releases.py` locally and committing the result
+(e.g. in a PR).
+
+> Why no bot commits to `main`? This workflow originally committed the
+> regenerated catalogue straight to `main`. The branch ruleset on `main`
+> requires a pull request with approval, and its only bypass actor is the
+> repository-admin role — the `github-actions[bot]` token is not a bypass
+> actor, and a personal-account repository cannot add the GitHub Actions
+> integration as one. The push was therefore rejected, which is why the
+> v12 (Hefring) release never appeared on the site. Generating at deploy
+> time sidesteps the push entirely, without an admin-PAT secret or
+> weakening the ruleset.
 
 ### What is automatic vs. curated
 
@@ -67,8 +88,8 @@ release, it appears automatically as a normal released card.
 2. Screenshot: leave `image` absent to inherit the release-body screenshot,
    or set `image` + `imageLabel` to a self-hosted file under
    `website/assets/img/shots/`.
-3. Push to `main` (syncs automatically), or run the sync workflow manually:
-   `python3 website/tools/sync_releases.py`.
+3. Merge to `main` (the Pages deploy regenerates automatically), or run
+   the sync workflow manually: `python3 website/tools/sync_releases.py`.
 4. Sanity-check any time:
    ```bash
    node --check website/assets/js/app.js
@@ -81,7 +102,7 @@ release, it appears automatically as a normal released card.
 |---|---|
 | `index.html` | Page structure: intro (with latest-release line), catalogue with search, installation section, footer |
 | `website/catalogue.json` | **Hand-curated deep content** (blurb, highlights, parameter tables, asset/manual filename matching) — the only catalogue file you edit by hand |
-| `website/assets/js/plugins-data.js` | **Generated** by the sync script (release facts + curated content). Do not hand-edit facts here |
+| `website/assets/js/plugins-data.js` | **Generated** by the sync script (release facts + curated content). Do not hand-edit facts here. The committed copy is the local-preview snapshot; the Pages deploy regenerates it in the runner |
 | `website/tools/sync_releases.py` | The automation (stdlib only): GitHub API → merge → validate → `plugins-data.js`; also generates fallback panel artwork into `assets/img/art/` when needed |
 | `website/check_catalogue.py` | Independent validator: checks the generated catalogue against the live releases page |
 | `assets/js/app.js` | Renders the catalogue; search (incl. parameter rows), Instruments/Effects filter, expandable parameter references, `#plugin-id` deep links, screenshot fallbacks |

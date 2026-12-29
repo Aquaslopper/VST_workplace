@@ -3,13 +3,52 @@
  * Built by website/tools/sync_releases.py from website/catalogue.json
  * (deep content) merged with the live GitHub releases (tag/date/download/
  * manual). Edit catalogue.json for wording/parameter tables; publish a
- * GitHub release and this file updates itself (see website/README.md).
+ * GitHub release and the deployed copy is regenerated at Pages deploy
+ * time (this committed copy is the local-preview snapshot; refresh it by
+ * running the sync script locally — see website/README.md).
  */
 window.AQUASLOPPER_DATA = {
   "repoUrl": "https://github.com/Aquaslopper/VST_workplace",
   "releasesUrl": "https://github.com/Aquaslopper/VST_workplace/releases",
   "platform": "Windows · VST3 · 64-bit (also runs in FL Studio)",
   "plugins": [
+    {
+      "id": "hefring",
+      "name": "Hefring",
+      "tagline": "HEFRING polysynth",
+      "kind": "Synth",
+      "kindBadge": "Instrument",
+      "release": "v12",
+      "published": "2026-12-29",
+      "releaseName": "HEFRING polysynth ",
+      "download": {
+        "file": "Hefring.vst3.7z",
+        "url": "https://github.com/Aquaslopper/VST_workplace/releases/download/v12/Hefring.vst3.7z",
+        "sizeMB": "3.3 MB",
+        "downloads": 0
+      },
+      "manual": null,
+      "image": "https://github.com/user-attachments/assets/6cb31632-d03c-454f-bf96-e9b01a0d1bfc",
+      "imageLabel": "Editor screenshot — release v12",
+      "imageFallback": "assets/img/art/hefring.svg",
+      "blurb": "a subtractive polyphonic synthesizer, named after one of the wave daughters of the sea giant Ægir in Norse myth.",
+      "highlights": [
+        "Sine, triangle, saw, pulse, square and noise waveforms",
+        "Hard sync, cross-modulation FM and pulse-width modulation",
+        "Sine sub-oscillator and dedicated noise layer",
+        "Unison stack with one to three voices",
+        "2× oversampled voice processing",
+        "Switchable 12/24 dB-per-octave low-pass filter",
+        "Drive saturation, key tracking and filter-envelope control",
+        "Dedicated filter and amplifier ADSR envelopes"
+      ],
+      "chips": [
+        "v12"
+      ],
+      "sections": [],
+      "sourceUrl": "https://github.com/Aquaslopper/VST_workplace/releases/tag/v12",
+      "sourceLabel": "Source: GitHub release v12 (parameter guide in preparation)"
+    },
     {
       "id": "r6-synth",
       "name": "Ridge 6 Synth",
@@ -29,7 +68,7 @@ window.AQUASLOPPER_DATA = {
         "file": "Ridge_6_Synth_Manual.pdf",
         "url": "https://github.com/Aquaslopper/VST_workplace/releases/download/v11/Ridge_6_Synth_Manual.pdf",
         "sizeMB": "24.2 MB",
-        "downloads": 3
+        "downloads": 4
       },
       "image": "https://github.com/user-attachments/assets/0b89c3f4-3377-485b-9e4b-d8aa3e29f0f3",
       "imageLabel": "Editor screenshot — release v11",
@@ -2619,7 +2658,7 @@ window.AQUASLOPPER_DATA = {
         "file": "4delayer.vst3.7z",
         "url": "https://github.com/Aquaslopper/VST_workplace/releases/download/v1/4delayer.vst3.7z",
         "sizeMB": "2.2 MB",
-        "downloads": 2
+        "downloads": 4
       },
       "manual": null,
       "image": "assets/img/shots/4delayer.png",

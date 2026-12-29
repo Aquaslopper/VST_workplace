@@ -72,10 +72,22 @@ def main():
             errors.append(f"{pid}: duplicate plugin id")
         seen_ids.add(pid)
         for field in ("name", "tagline", "kind", "kindBadge", "blurb", "highlights",
-                      "chips", "sections", "image", "imageLabel", "imageFallback",
+                      "chips", "image", "imageLabel", "imageFallback",
                       "sourceUrl", "sourceLabel"):
             if field not in p or p[field] in ("", None, []):
                 errors.append(f"{pid}: missing/empty '{field}'")
+        # Auto-discovered stub cards (sync_releases.py) deliberately ship
+        # with empty sections until a deep catalogue.json entry is added;
+        # that is a warning, not an error. A curated entry losing its
+        # sections stays a hard error.
+        if "sections" not in p:
+            errors.append(f"{pid}: missing/empty 'sections'")
+        elif not p["sections"]:
+            if "parameter guide in preparation" in (p.get("sourceLabel") or ""):
+                warnings.append(f"{pid}: stub entry — parameter guide in preparation; "
+                                "add deep content in website/catalogue.json")
+            else:
+                errors.append(f"{pid}: missing/empty 'sections'")
         for s in p.get("sections", []):
             for row in s.get("rows", []):
                 if len(row) != 3 or not all(str(c).strip() for c in row):
