@@ -199,40 +199,15 @@ private:
         TptFilter stage2;
         uint32_t noiseSeed = 0x9e3779b9u;
         double prevOsc2 = 0.0; 
+        // Last filter settings pushed into the TPT stages (coefficients are
+        // only recomputed when these change; -1 forces a refresh).
+        double filterCutoff = -1.0;
+        double filterQ1 = -1.0;
+        double filterQ2 = -1.0;
         double syncSlavePhase = -1.0; 
         double pressureTarget = 0.0;
         double pressureSmooth = 0.0;
 
-        struct HalfbandDecimator
-        {
-            static constexpr int kTaps = 63;
-            std::array<double, kTaps> coeffs {};
-            std::array<double, kTaps> history {};
-            int writeIndex = 0;
-
-            void reset() noexcept
-            {
-                history.fill(0.0);
-                writeIndex = 0;
-            }
-
-            double push(double x) noexcept
-            {
-                history[static_cast<size_t>(writeIndex)] = x;
-                writeIndex = (writeIndex + 1) % kTaps;
-                double sum = 0.0;
-                for (int k = 0; k < kTaps; ++k)
-                {
-                    int idx = writeIndex - 1 - k;
-                    idx %= kTaps;
-                    if (idx < 0)
-                        idx += kTaps;
-                    sum += coeffs[static_cast<size_t>(k)] * history[static_cast<size_t>(idx)];
-                }
-                return sum;
-            }
-        };
-        HalfbandDecimator decimator;
 
         Env ampEnv;
         Env filEnv;
@@ -251,10 +226,10 @@ private:
             stage1.reset();
             stage2.reset();
             prevOsc2 = 0.0;
+            filterCutoff = filterQ1 = filterQ2 = -1.0;
             syncSlavePhase = -1.0;
             pressureTarget = 0.0;
             pressureSmooth = 0.0;
-            decimator.reset();
             ampEnv.reset();
             filEnv.reset();
         }
@@ -338,7 +313,6 @@ private:
     double dcStateR = 0.0;
     double dcCoeff = 0.0;  
     double acCoeff = 0.0;  
-    double acCoeffOs = 0.0; 
     double loopHpCoeff = 0.0; 
 
 

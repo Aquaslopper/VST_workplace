@@ -154,46 +154,6 @@ double evalOsc(int wave, double phase, double step, double pulseWidth, uint32_t&
 }
 
 
-double besselI0(double x) noexcept
-{
-    double sum = 1.0;
-    double term = 1.0;
-    const double y = (x * x) / 4.0;
-    for (int k = 1; k < 20; ++k)
-    {
-        term *= y / (static_cast<double>(k) * static_cast<double>(k));
-        sum += term;
-    }
-    return sum;
-}
-
-
-std::array<double, 63> makeDecimatorCoeffs()
-{
-    constexpr int kTaps = 63; 
-    constexpr int kCentre = kTaps / 2;
-    constexpr double kCutoff = 0.21;
-    constexpr double kBeta = 8.6;
-    std::array<double, kTaps> coeffs {};
-    const double norm = besselI0(kBeta);
-    double sum = 0.0;
-    for (int k = 0; k < kTaps; ++k)
-    {
-        const double m = static_cast<double>(k - kCentre);
-        double sinc = 1.0;
-        if (std::abs(m) > 1.0e-12)
-            sinc = std::sin(kTwoPi * kCutoff * m) / (kPi * m);
-        const double windowArg = kBeta * std::sqrt(std::max(0.0, 1.0 - (m / static_cast<double>(kCentre)) * (m / static_cast<double>(kCentre))));
-        const double w = besselI0(windowArg) / norm;
-        coeffs[static_cast<size_t>(k)] = 2.0 * kCutoff * sinc * w;
-        sum += coeffs[static_cast<size_t>(k)];
-    }
-    if (finiteValue(sum) && std::abs(sum) > 1.0e-12)
-        for (auto& c : coeffs)
-            c /= sum;
-    return coeffs;
-}
-
 double evalLfo(int wave, double phase) noexcept
 {
     const double t = wrap01(phase);
@@ -1244,30 +1204,26 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     dt = 1.0 / sr;
     dcCoeff = 1.0 - std::exp(-kTwoPi * 10.0 * dt);
     acCoeff = 1.0 - std::exp(-kTwoPi * 5.0 * dt);
-    acCoeffOs = 1.0 - std::exp(-kTwoPi * 5.0 * dt * 0.5);
     controllerCoeff = 1.0 - std::exp(-1.0 / (0.005 * sr));
     loopHpCoeff = 1.0 - std::exp(-kTwoPi * 15.0 * dt);
     if (!finiteValue(loopHpCoeff) || loopHpCoeff <= 0.0 || loopHpCoeff >= 1.0)
         loopHpCoeff = 0.0022;
 
     const juce::dsp::ProcessSpec monoSpec { sr, maxBlock, 1 };
-    const juce::dsp::ProcessSpec osMonoSpec { sr * 2.0, maxBlock, 1 }; 
     const juce::dsp::ProcessSpec stereoSpec { sr, maxBlock, 2 };
 
-    const double maxCutoffOs = kMaxCutoffRatio * sr * 2.0;
-    const auto decimatorCoeffs = makeDecimatorCoeffs();
+    const double maxCutoff = kMaxCutoffRatio * sr;
     for (auto& v : voices)
     {
         v.stage1.setType(juce::dsp::StateVariableTPTFilterType::lowpass);
-        v.stage1.prepare(osMonoSpec);
-        v.stage1.setCutoffFrequency(std::clamp(static_cast<double>(readFlt(cutoff)), 16.0, maxCutoffOs));
+        v.stage1.prepare(monoSpec);
+        v.stage1.setCutoffFrequency(std::clamp(static_cast<double>(readFlt(cutoff)), 16.0, maxCutoff));
         v.stage1.setResonance(kButterworthQ);
         v.stage2.setType(juce::dsp::StateVariableTPTFilterType::lowpass);
-        v.stage2.prepare(osMonoSpec);
-        v.stage2.setCutoffFrequency(std::clamp(static_cast<double>(readFlt(cutoff)), 16.0, maxCutoffOs));
+        v.stage2.prepare(monoSpec);
+        v.stage2.setCutoffFrequency(std::clamp(static_cast<double>(readFlt(cutoff)), 16.0, maxCutoff));
         v.stage2.setResonance(kButterworthQ);
-        v.decimator.coeffs = decimatorCoeffs;
-        v.decimator.reset();
+        v.filterCutoff = v.filterQ1 = v.filterQ2 = -1.0;
     }
 
     chorusMaxSamples = std::max(16, static_cast<int>(std::ceil(0.03 * sr)) + 4);
@@ -1479,8 +1435,9 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
         v.syncSlavePhase = -1.0;
         v.pressureTarget = 0.0;
         v.pressureSmooth = 0.0;
-        v.decimator.reset();
         v.phase1 = 0.0;
+        v.phase2 = 0.0;
+        v.phaseSub = 0.0;
         // Randomise the unison detune-oscillator start phases (deterministic
         // per voice via noiseSeed) so the summed stack does not start every
         // note with the same phase-cancellation sweep. phase2/phaseSub are
@@ -1796,10 +1753,8 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     const double velGain = std::clamp(1.0 - static_cast<double>(p.velSens) * (1.0 - v.velocity), 0.0, 1.0);
 
     const double glideSec = sanitizeVal(p.glideSec, 0.0, 1.5, 0.0);
-    const double osRate = currentSampleRate * 2.0;
-    const double subDt = dt * 0.5;
     const double glideCoeff = glideSec < 0.001
-        ? 1.0 : (1.0 - std::exp(-1.0 / (glideSec * osRate)));
+        ? 1.0 : (1.0 - std::exp(-1.0 / (glideSec * currentSampleRate)));
     const double targetSemi = static_cast<double>(v.note) + static_cast<double>(p.transposeSt);
     const double tuneSemi = static_cast<double>(p.tuneCents) / 100.0;
     double pitchModSemi = (p.lfoDest == welle::kLfoDestPitch ? lfoOut * lfoDepth * 2.0 : 0.0)
@@ -1807,211 +1762,199 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     pitchModSemi = finiteValue(pitchModSemi) ? std::clamp(pitchModSemi, -6.0, 6.0) : 0.0;
 
     double hostOut = 0.0;
-    for (int sub = 0; sub < 2; ++sub)
-    {
    
-        if (glideCoeff >= 1.0)
-            v.glideSemi = targetSemi;
-        else
-            v.glideSemi += (targetSemi - v.glideSemi) * glideCoeff;
-        if (!finiteValue(v.glideSemi))
-            v.glideSemi = targetSemi;
+    if (glideCoeff >= 1.0)
+        v.glideSemi = targetSemi;
+    else
+        v.glideSemi += (targetSemi - v.glideSemi) * glideCoeff;
+    if (!finiteValue(v.glideSemi))
+        v.glideSemi = targetSemi;
 
-        const double semi1 = v.glideSemi + static_cast<double>(p.osc1Oct) * 12.0
-                           + static_cast<double>(p.osc1Detune) / 100.0 + tuneSemi + mod.bendSemi + pitchModSemi;
-        const double semi2 = v.glideSemi + static_cast<double>(p.osc2Semi)
-                           + static_cast<double>(p.osc2Fine) / 100.0 + tuneSemi + mod.bendSemi + pitchModSemi;
-        const double semiSub = v.glideSemi - 12.0 + tuneSemi + mod.bendSemi + pitchModSemi;
+    const double semi1 = v.glideSemi + static_cast<double>(p.osc1Oct) * 12.0
+                       + static_cast<double>(p.osc1Detune) / 100.0 + tuneSemi + mod.bendSemi + pitchModSemi;
+    const double semi2 = v.glideSemi + static_cast<double>(p.osc2Semi)
+                       + static_cast<double>(p.osc2Fine) / 100.0 + tuneSemi + mod.bendSemi + pitchModSemi;
+    const double semiSub = v.glideSemi - 12.0 + tuneSemi + mod.bendSemi + pitchModSemi;
 
-        const double freq1Base = clampHz(midiToHz(semi1), osRate);
-        const double freq2 = clampHz(midiToHz(semi2), osRate);
-        const double freqSub = clampHz(midiToHz(semiSub), osRate);
-        const double step2 = freq2 * subDt;
-        const double stepSub = freqSub * subDt;
+    const double freq1Base = clampHz(midiToHz(semi1), currentSampleRate);
+    const double freq2 = clampHz(midiToHz(semi2), currentSampleRate);
+    const double freqSub = clampHz(midiToHz(semiSub), currentSampleRate);
+    const double step2 = freq2 * dt;
+    const double stepSub = freqSub * dt;
 
 
-        if (v.syncSlavePhase >= 0.0)
-        {
-            if (p.osc2Sync)
-                v.phase2 = v.syncSlavePhase;
-            v.syncSlavePhase = -1.0;
-        }
-    
-        const double fmFactor = std::exp2(static_cast<double>(p.crossMod)
-                                          * std::clamp(v.prevOsc2, -1.0, 1.0) * 2.0);
-        const double freq1 = clampHz(freq1Base * fmFactor, osRate);
-        const double step1 = freq1 * subDt;
-        const double phase1Before = v.phase1;
-
-     
-        const double filEnvOut = v.filEnv.process(subDt, p.filAttack, p.filDecay, p.filSustain, p.filRelease);
-        const double ampEnvOut = v.ampEnv.process(subDt, p.ampAttack, p.ampDecay, p.ampSustain, p.ampRelease);
-        if (v.ampEnv.isIdle())
-        {
-            v.active = false;
-            v.held = false;
-            v.sustained = false;
-            return;
-        }
-
-        double pwMod = filEnvOut * static_cast<double>(p.pwEnvAmt) * 0.35;
-        if (p.lfoDest == welle::kDestPwm)
-            pwMod += lfoOut * lfoDepth * 0.35;
-        if (p.modDest == welle::kModDestPwm)
-            pwMod += (wheelDepth - 0.5) * 0.45;
-        pwMod = finiteValue(pwMod) ? pwMod : 0.0;
-        const double pw1 = std::clamp(static_cast<double>(p.osc1Pw) + pwMod, 0.05, 0.95);
-        const double pw2 = std::clamp(static_cast<double>(p.osc2Pw) + pwMod, 0.05, 0.95);
-
-        auto evalOsc1 = [&](double phase, double step)
-        {
-            const double cur = evalOsc(v.osc1Wave, phase, step, pw1, v.noiseSeed);
-            if (blend1 >= 1.0)
-                return cur;
-            const double prev = evalOsc(v.osc1PrevWave, phase, step, pw1, v.noiseSeed);
-            return sanitizeOsc(prev * (1.0 - blend1) + cur * blend1);
-        };
-        auto evalOsc2 = [&](double phase, double step)
-        {
-            const double cur = evalOsc(v.osc2Wave, phase, step, pw2, v.noiseSeed);
-            if (blend2 >= 1.0)
-                return cur;
-            const double prev = evalOsc(v.osc2PrevWave, phase, step, pw2, v.noiseSeed);
-            return sanitizeOsc(prev * (1.0 - blend2) + cur * blend2);
-        };
-
-        const double osc2Out = evalOsc2(v.phase2, step2);
-        v.prevOsc2 = osc2Out;
-
-        const double osc1Main = evalOsc1(v.phase1, step1);
-        double osc1Stack = osc1Main;
-        if (p.unison > 1)
-        {
-            const double det = static_cast<double>(p.unisonDetuneCents);
-            const double freqDown = clampHz(freq1 * std::exp2(-det / 1200.0), osRate);
-            const double freqUp = clampHz(freq1 * std::exp2(det / 1200.0), osRate);
-            const double down = evalOsc1(v.phase1a, freqDown * subDt);
-            double sum = osc1Main + down;
-            double count = 2.0;
-            if (p.unison > 2)
-            {
-                sum += evalOsc1(v.phase1b, freqUp * subDt);
-                count = 3.0;
-            }
-            osc1Stack = sum / std::sqrt(count);
-            v.phase1a = wrap01(v.phase1a + freqDown * subDt);
-            if (p.unison > 2)
-                v.phase1b = wrap01(v.phase1b + freqUp * subDt);
-        }
-        osc1Stack = sanitizeOsc(osc1Stack);
-
-        const double subOut = evalOsc(welle::kWaveSine, v.phaseSub, stepSub, 0.5, v.noiseSeed);
-        const double noiseOut = nextNoise(v.noiseSeed);
-
-        v.phase1 = wrap01(phase1Before + step1);
-        v.phase2 = wrap01(v.phase2 + step2);
-        v.phaseSub = wrap01(v.phaseSub + stepSub);
+    if (v.syncSlavePhase >= 0.0)
+    {
+        if (p.osc2Sync)
+            v.phase2 = v.syncSlavePhase;
         v.syncSlavePhase = -1.0;
-        if (p.osc2Sync && v.osc1Wave != welle::kWaveNoise && step1 > 0.0
-            && phase1Before + step1 >= 1.0)
-        {
-            const double frac = (phase1Before + step1 - 1.0) / step1;
-            v.syncSlavePhase = step2 * (1.0 - std::clamp(frac, 0.0, 1.0));
-        }
-        if (v.osc1Blend < 1.0)
-            v.osc1Blend = std::min(1.0, v.osc1Blend + 1.0 / 128.0);
-        if (v.osc2Blend < 1.0)
-            v.osc2Blend = std::min(1.0, v.osc2Blend + 1.0 / 128.0);
-        double mix = osc1Stack * p.osc1Level + osc2Out * p.osc2Level
-                   + subOut * p.subLevel * kSubTrim + noiseOut * p.noiseLevel;
-        mix = finiteValue(mix) ? mix : 0.0;
-
-        v.hpState = finiteValue(v.hpState) ? v.hpState : 0.0;
-        const double hpOut = mix - v.hpState;
-        v.hpState += acCoeffOs * (mix - v.hpState);
-
-        const double driveAmt = std::clamp(finiteValue(p.drive) ? static_cast<double>(p.drive) : 0.0, 0.0, 1.0);
-        double driven = 0.0;
-        if (driveAmt <= 0.0)
-        {
-
-            driven = finiteValue(hpOut) ? hpOut : 0.0;
-        }
-        else
-        {
-            // Explicit Drive control shaper (the requested effect, not a
-            // hidden limiter): normalised so small-signal gain stays unity
-            // and drive raises RMS instead of acting as a master limiter.
-            const double shape = 5.0 * driveAmt;
-            driven = std::tanh(shape * hpOut) / std::tanh(shape);
-            driven = finiteValue(driven) ? driven : 0.0;
-        }
-
-
-        double octaves = filEnvOut * static_cast<double>(p.filterEnvAmt) * 7.0;
-        if (p.lfoDest == welle::kLfoDestFilter)
-            octaves += lfoOut * lfoDepth * 3.5;
-        if (p.modDest == welle::kModDestFilter)
-            octaves += wheelDepth * 3.0;
-        const double keyMul = std::exp2((static_cast<double>(v.note) - 60.0) / 12.0
-                                        * static_cast<double>(p.keyTrack));
-        const double maxCutoffOs = kMaxCutoffRatio * osRate;
-        double voiceCutoff = cutoffSm * keyMul * std::exp2(octaves);
-        voiceCutoff = finiteValue(voiceCutoff)
-            ? std::clamp(voiceCutoff, 16.0, maxCutoffOs)
-            : std::clamp(cutoffSm, 16.0, maxCutoffOs);
-
-        const double resoQ = std::clamp(resoSm, 0.5, 12.0);
-        v.stage1.setCutoffFrequency(voiceCutoff);
-        if (p.filterSlope == 1)
-        {
-            // -24 dB mode: distribute resonance across both stages
-            // (sqrt(Q) each) so the cascade peak matches -12 dB mode
-            // instead of losing the stage-1 peak (-3 dB at cutoff)
-            // through stage 2's fixed Butterworth Q.
-            const double stageQ = std::sqrt(resoQ);
-            v.stage1.setResonance(stageQ);
-            v.stage2.setResonance(stageQ);
-        }
-        else
-        {
-            v.stage1.setResonance(resoQ);
-            v.stage2.setResonance(kButterworthQ);
-        }
-        v.stage2.setCutoffFrequency(voiceCutoff);
-
-
-        // Gentle passband compensation: 1/sqrt(Q/Q0) keeps bass solid
-        // (-12.3 dB at Q12) instead of the old 2/Q law (-15.6 dB),
-        // while still capping the resonant peak (PEAK ~ Q x comp).
-        const double resoComp = std::min(1.0, 1.0 / std::sqrt(resoQ / kButterworthQ));
-        const double stage1Out = v.stage1.processSample(0, driven * resoComp);
-        const double stage2Out = v.stage2.processSample(0, stage1Out);
-        double y = (p.filterSlope == 0) ? stage1Out : stage2Out;
-        // Section 7 blow-up sanitisation only (reset recursive state on
-        // non-finite or >100 magnitude): not a signal limiter, it never
-        // shapes a normal sample.
-        if (!finiteValue(stage1Out) || !finiteValue(stage2Out)
-            || std::abs(stage1Out) > 100.0 || std::abs(stage2Out) > 100.0)
-        {
-
-            v.stage1.reset();
-            v.stage2.reset();
-            y = 0.0;
-        }
-
-        const double voiceMono = y * ampEnvOut * velGain * tremoloGain * kVoiceGain;
-        const double monoSanitised = finiteValue(voiceMono) ? voiceMono : 0.0;
-        const double decimated = v.decimator.push(monoSanitised);
-        if (sub == 1)
-            hostOut = decimated;
     }
+
+    const double fmFactor = std::exp2(static_cast<double>(p.crossMod)
+                                      * std::clamp(v.prevOsc2, -1.0, 1.0) * 2.0);
+    const double freq1 = clampHz(freq1Base * fmFactor, currentSampleRate);
+    const double step1 = freq1 * dt;
+    const double phase1Before = v.phase1;
+
+ 
+    const double filEnvOut = v.filEnv.process(dt, p.filAttack, p.filDecay, p.filSustain, p.filRelease);
+    const double ampEnvOut = v.ampEnv.process(dt, p.ampAttack, p.ampDecay, p.ampSustain, p.ampRelease);
+    if (v.ampEnv.isIdle())
+    {
+        v.active = false;
+        v.held = false;
+        v.sustained = false;
+        return;
+    }
+
+    double pwMod = filEnvOut * static_cast<double>(p.pwEnvAmt) * 0.35;
+    if (p.lfoDest == welle::kDestPwm)
+        pwMod += lfoOut * lfoDepth * 0.35;
+    if (p.modDest == welle::kModDestPwm)
+        pwMod += (wheelDepth - 0.5) * 0.45;
+    pwMod = finiteValue(pwMod) ? pwMod : 0.0;
+    const double pw1 = std::clamp(static_cast<double>(p.osc1Pw) + pwMod, 0.05, 0.95);
+    const double pw2 = std::clamp(static_cast<double>(p.osc2Pw) + pwMod, 0.05, 0.95);
+
+    auto evalOsc1 = [&](double phase, double step)
+    {
+        const double cur = evalOsc(v.osc1Wave, phase, step, pw1, v.noiseSeed);
+        if (blend1 >= 1.0)
+            return cur;
+        const double prev = evalOsc(v.osc1PrevWave, phase, step, pw1, v.noiseSeed);
+        return sanitizeOsc(prev * (1.0 - blend1) + cur * blend1);
+    };
+    auto evalOsc2 = [&](double phase, double step)
+    {
+        const double cur = evalOsc(v.osc2Wave, phase, step, pw2, v.noiseSeed);
+        if (blend2 >= 1.0)
+            return cur;
+        const double prev = evalOsc(v.osc2PrevWave, phase, step, pw2, v.noiseSeed);
+        return sanitizeOsc(prev * (1.0 - blend2) + cur * blend2);
+    };
+
+    const double osc2Out = evalOsc2(v.phase2, step2);
+    v.prevOsc2 = osc2Out;
+
+    const double osc1Main = evalOsc1(v.phase1, step1);
+    double osc1Stack = osc1Main;
+    if (p.unison > 1)
+    {
+        const double det = static_cast<double>(p.unisonDetuneCents);
+        const double freqDown = clampHz(freq1 * std::exp2(-det / 1200.0), currentSampleRate);
+        const double freqUp = clampHz(freq1 * std::exp2(det / 1200.0), currentSampleRate);
+        const double down = evalOsc1(v.phase1a, freqDown * dt);
+        double sum = osc1Main + down;
+        double count = 2.0;
+        if (p.unison > 2)
+        {
+            sum += evalOsc1(v.phase1b, freqUp * dt);
+            count = 3.0;
+        }
+        osc1Stack = sum / std::sqrt(count);
+        v.phase1a = wrap01(v.phase1a + freqDown * dt);
+        if (p.unison > 2)
+            v.phase1b = wrap01(v.phase1b + freqUp * dt);
+    }
+    osc1Stack = sanitizeOsc(osc1Stack);
+
+    const double subOut = evalOsc(welle::kWaveSine, v.phaseSub, stepSub, 0.5, v.noiseSeed);
+    const double noiseOut = nextNoise(v.noiseSeed);
+
+    v.phase1 = wrap01(phase1Before + step1);
+    v.phase2 = wrap01(v.phase2 + step2);
+    v.phaseSub = wrap01(v.phaseSub + stepSub);
+    v.syncSlavePhase = -1.0;
+    if (p.osc2Sync && v.osc1Wave != welle::kWaveNoise && step1 > 0.0
+        && phase1Before + step1 >= 1.0)
+    {
+        const double frac = (phase1Before + step1 - 1.0) / step1;
+        v.syncSlavePhase = step2 * (1.0 - std::clamp(frac, 0.0, 1.0));
+    }
+    if (v.osc1Blend < 1.0)
+        v.osc1Blend = std::min(1.0, v.osc1Blend + 1.0 / 128.0);
+    if (v.osc2Blend < 1.0)
+        v.osc2Blend = std::min(1.0, v.osc2Blend + 1.0 / 128.0);
+    double mix = osc1Stack * p.osc1Level + osc2Out * p.osc2Level
+               + subOut * p.subLevel * kSubTrim + noiseOut * p.noiseLevel;
+    mix = finiteValue(mix) ? mix : 0.0;
+
+    v.hpState = finiteValue(v.hpState) ? v.hpState : 0.0;
+    const double hpOut = mix - v.hpState;
+    v.hpState += acCoeff * (mix - v.hpState);
+
+    const double driveAmt = std::clamp(finiteValue(p.drive) ? static_cast<double>(p.drive) : 0.0, 0.0, 1.0);
+    double driven = 0.0;
+    if (driveAmt <= 0.0)
+    {
+
+        driven = finiteValue(hpOut) ? hpOut : 0.0;
+    }
+    else
+    {
+        // Explicit Drive control shaper (the requested effect, not a
+        // hidden limiter): normalised so small-signal gain stays unity
+        // and drive raises RMS instead of acting as a master limiter.
+        const double shape = 5.0 * driveAmt;
+        driven = std::tanh(shape * hpOut) / std::tanh(shape);
+        driven = finiteValue(driven) ? driven : 0.0;
+    }
+
+
+    double octaves = filEnvOut * static_cast<double>(p.filterEnvAmt) * 7.0;
+    if (p.lfoDest == welle::kLfoDestFilter)
+        octaves += lfoOut * lfoDepth * 3.5;
+    if (p.modDest == welle::kModDestFilter)
+        octaves += wheelDepth * 3.0;
+    const double keyMul = std::exp2((static_cast<double>(v.note) - 60.0) / 12.0
+                                    * static_cast<double>(p.keyTrack));
+    const double maxCutoffOs = kMaxCutoffRatio * currentSampleRate;
+    double voiceCutoff = cutoffSm * keyMul * std::exp2(octaves);
+    voiceCutoff = finiteValue(voiceCutoff)
+        ? std::clamp(voiceCutoff, 16.0, maxCutoffOs)
+        : std::clamp(cutoffSm, 16.0, maxCutoffOs);
+
+    const double resoQ = std::clamp(resoSm, 0.5, 12.0);
+    // -24 dB mode: distribute resonance across both stages (sqrt(Q) each)
+    // so the cascade peak matches -12 dB mode. The TPT lowpass has unity
+    // passband gain at every Q, so no resonance-dependent input trim is
+    // applied: raising Q raises the peak at cutoff, not the whole signal.
+    const double stage1Q = p.filterSlope == 1 ? std::sqrt(resoQ) : resoQ;
+    const double stage2Q = p.filterSlope == 1 ? stage1Q : kButterworthQ;
+    // TPT coefficients (tan() per call) are only recomputed on change.
+    if (voiceCutoff != v.filterCutoff || stage1Q != v.filterQ1 || stage2Q != v.filterQ2)
+    {
+        v.stage1.setCutoffFrequency(voiceCutoff);
+        v.stage1.setResonance(stage1Q);
+        v.stage2.setCutoffFrequency(voiceCutoff);
+        v.stage2.setResonance(stage2Q);
+        v.filterCutoff = voiceCutoff;
+        v.filterQ1 = stage1Q;
+        v.filterQ2 = stage2Q;
+    }
+    const double stage1Out = v.stage1.processSample(0, driven);
+    const double stage2Out = v.stage2.processSample(0, stage1Out);
+    double y = (p.filterSlope == 0) ? stage1Out : stage2Out;
+    // Section 7 blow-up sanitisation only (reset recursive state on
+    // non-finite or >100 magnitude): not a signal limiter, it never
+    // shapes a normal sample.
+    if (!finiteValue(stage1Out) || !finiteValue(stage2Out)
+        || std::abs(stage1Out) > 100.0 || std::abs(stage2Out) > 100.0)
+    {
+
+        v.stage1.reset();
+        v.stage2.reset();
+        y = 0.0;
+    }
+
+    const double voiceMono = y * ampEnvOut * velGain * tremoloGain * kVoiceGain;
+    const double monoSanitised = finiteValue(voiceMono) ? voiceMono : 0.0;
+    hostOut = monoSanitised;
 
     if (!finiteValue(hostOut) || std::abs(hostOut) > 100.0)
     {
         v.stage1.reset();
         v.stage2.reset();
-        v.decimator.reset();
         hostOut = 0.0;
     }
 
