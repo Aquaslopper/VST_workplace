@@ -30,6 +30,7 @@ public:
         static constexpr uint32_t tideDim      = 0xFF2E7F78;
         static constexpr uint32_t tideMuted    = 0xFF527A7A;
         static constexpr uint32_t coral        = 0xFFFF6B4A; // active marker / peak
+        static constexpr uint32_t signalRed    = 0xFFFF2323; // voice lamp when a note fires
         static constexpr uint32_t coralSoft    = 0xFFFF9A7A;
         static constexpr uint32_t bone         = 0xFFE9E4D3; // primary legend
         static constexpr uint32_t boneMuted    = 0xFFA9B8B2; // secondary legend
@@ -86,7 +87,7 @@ public:
                           const float* samples, int numSamples) const;
     void drawAdsrDisplay(juce::Graphics& g, juce::Rectangle<float> bounds, const AdsrCurve& env) const;
     void drawIndicatorLamp(juce::Graphics& g, juce::Rectangle<float> bounds, bool lit,
-                           juce::Colour colour = juce::Colour(Palette::coral)) const;
+                           juce::Colour colour = juce::Colour(Palette::signalRed)) const;
     void drawLevelCell(juce::Graphics& g, juce::Rectangle<float> bounds, float level,
                        const juce::String& label) const;
 
