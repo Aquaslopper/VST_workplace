@@ -125,5 +125,7 @@ private:
     static void strokeSine(juce::Graphics& g, juce::Rectangle<float> bounds, float amplitudeScale = 1.0f,
                            int cycles = 1);
 
+    juce::Image logoImage;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(WelleLookAndFeel)
 };

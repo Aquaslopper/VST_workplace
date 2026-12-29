@@ -10,7 +10,7 @@ juce_add_plugin(Welle
     PLUGIN_MANUFACTURER_CODE Aplp
     PLUGIN_CODE Well
     FORMATS VST3
-    PRODUCT_NAME "Welle"
+    PRODUCT_NAME "Hefring"
     VST3_CATEGORIES Instrument Synth
 )
 
@@ -44,6 +44,7 @@ target_link_libraries(Welle
     PRIVATE
         WelleAssets
         PluginUI
+        PluginUIAssets
         juce::juce_audio_processors
         juce::juce_audio_utils
         juce::juce_dsp
