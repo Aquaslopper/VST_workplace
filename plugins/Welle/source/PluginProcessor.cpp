@@ -1816,7 +1816,11 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         if (v.syncSlavePhase >= 0.0)
         {
             if (p.osc2Sync)
-                v.phase2 = v.syncSlavePhase;
+            {
+                v.phase1 = v.syncSlavePhase;
+                v.phase1a = v.syncSlavePhase;
+                v.phase1b = v.syncSlavePhase;
+            }
             v.syncSlavePhase = -1.0;
         }
     
@@ -1891,15 +1895,16 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         const double subOut = evalOsc(welle::kWaveSine, v.phaseSub, stepSub, 0.5, v.noiseSeed);
         const double noiseOut = nextNoise(v.noiseSeed);
 
+        const double phase2Before = v.phase2;
         v.phase1 = wrap01(phase1Before + step1);
         v.phase2 = wrap01(v.phase2 + step2);
         v.phaseSub = wrap01(v.phaseSub + stepSub);
         v.syncSlavePhase = -1.0;
-        if (p.osc2Sync && v.osc1Wave != welle::kWaveNoise && step1 > 0.0
-            && phase1Before + step1 >= 1.0)
+        if (p.osc2Sync && v.osc2Wave != welle::kWaveNoise && step2 > 0.0
+            && phase2Before + step2 >= 1.0)
         {
-            const double frac = (phase1Before + step1 - 1.0) / step1;
-            v.syncSlavePhase = step2 * (1.0 - std::clamp(frac, 0.0, 1.0));
+            const double frac = (phase2Before + step2 - 1.0) / step2;
+            v.syncSlavePhase = step1 * std::clamp(frac, 0.0, 1.0);
         }
         if (v.osc1Blend < 1.0)
             v.osc1Blend = std::min(1.0, v.osc1Blend + 1.0 / 128.0);
