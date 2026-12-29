@@ -11,10 +11,6 @@ namespace
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kButterworthQ = 0.7071067811865476;
-// Fixed per-voice trim (honest gain staging, docs/audio-safety.md §1.2):
-// sized so a worst-case full-polyphony default-patch chord stays clear of
-// the +/-2.0 safety guard. Constant by design — loudness grows with note
-// count like a conventional polysynth; there is no dynamic bus gain riding.
 constexpr double kVoiceGain = 0.28;
 constexpr double kSubTrim = 1.5;        
 constexpr double kChorusFeedback = 0.35;
@@ -86,18 +82,11 @@ double polyBlep(double t, double step) noexcept
 
 double sanitizeOsc(double x) noexcept
 {
-    // No magnitude clamp here: the waveforms in evalOsc are bounded by
-    // construction, and a range clamp would be a hidden limiter. Only
-    // non-finite values are sanitised (AGENTS.md section 7). The sole
-    // master-bus magnitude limit in this plugin is the mandatory final
-    // +/-2.0 safety guard in applyOutputGuard below.
+
     return finiteValue(x) ? x : 0.0;
 }
 
 
-// Mandatory in-loop soft clipper (docs/DSP_RULES.md section 2): bounds the
-// chorus/reverb circulating feedback product only. Never applied to the
-// dry/master path.
 double softClipProduct(double x) noexcept
 {
     if (!finiteValue(x))
@@ -247,9 +236,6 @@ double ditherOut(double x, uint32_t& seed) noexcept
 }
 
 
-// Mandatory AGENTS.md section 7 final safety guard: the ONLY magnitude
-// clamp on the master bus. +/-2.0 (+6 dBFS) preserves floating-point DAW
-// headroom; there is deliberately no tanh/limiter here.
 template <typename T>
 T applyOutputGuard(double sample) noexcept
 {
@@ -258,10 +244,7 @@ T applyOutputGuard(double sample) noexcept
     return static_cast<T>(std::clamp(sample, -2.0, 2.0));
 }
 
-// Host text parsing for the valueFromString functions below: hosts show
-// the stringFromValue text (for example "5.00 kHz" or "+20%"), so parsing
-// must invert that text, unit included, instead of reading the bare
-// leading number.
+
 float parseNumericToken(const juce::String& text)
 {
     const int len = text.length();
@@ -311,11 +294,7 @@ float parseTimeText(const juce::String& text)
     return lower.contains("ms") ? value / 1000.0f : value;
 }
 
-// AudioParameterFloat::getNumSteps() in the pinned JUCE bypasses the
-// interval-based count that RangedAudioParameter defines, so stepped
-// (interval > 0) parameters would report the continuous default instead
-// of their legal step count. Restore the RangedAudioParameter count;
-// isDiscrete() stays false, so hosts still see a continuous parameter.
+
 class SteppedFloatParameter final : public juce::AudioParameterFloat
 {
 public:
@@ -1481,10 +1460,6 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
         v.pressureSmooth = 0.0;
         v.decimator.reset();
         v.phase1 = 0.0;
-        // Randomise the unison detune-oscillator start phases (deterministic
-        // per voice via noiseSeed) so the summed stack does not start every
-        // note with the same phase-cancellation sweep. phase2/phaseSub are
-        // deliberately left untouched.
         v.phase1a = (nextNoise(v.noiseSeed) + 1.0) * 0.5;
         v.phase1b = (nextNoise(v.noiseSeed) + 1.0) * 0.5;
     }
@@ -1939,9 +1914,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         }
         else
         {
-            // Explicit Drive control shaper (the requested effect, not a
-            // hidden limiter): normalised so small-signal gain stays unity
-            // and drive raises RMS instead of acting as a master limiter.
+
             const double shape = 5.0 * driveAmt;
             driven = std::tanh(shape * hpOut) / std::tanh(shape);
             driven = finiteValue(driven) ? driven : 0.0;
@@ -1965,10 +1938,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         v.stage1.setCutoffFrequency(voiceCutoff);
         if (p.filterSlope == 1)
         {
-            // -24 dB mode: distribute resonance across both stages
-            // (sqrt(Q) each) so the cascade peak matches -12 dB mode
-            // instead of losing the stage-1 peak (-3 dB at cutoff)
-            // through stage 2's fixed Butterworth Q.
+
             const double stageQ = std::sqrt(resoQ);
             v.stage1.setResonance(stageQ);
             v.stage2.setResonance(stageQ);
@@ -1981,16 +1951,12 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         v.stage2.setCutoffFrequency(voiceCutoff);
 
 
-        // Gentle passband compensation: 1/sqrt(Q/Q0) keeps bass solid
-        // (-12.3 dB at Q12) instead of the old 2/Q law (-15.6 dB),
-        // while still capping the resonant peak (PEAK ~ Q x comp).
+
         const double resoComp = std::min(1.0, 1.0 / std::sqrt(resoQ / kButterworthQ));
         const double stage1Out = v.stage1.processSample(0, driven * resoComp);
         const double stage2Out = v.stage2.processSample(0, stage1Out);
         double y = (p.filterSlope == 0) ? stage1Out : stage2Out;
-        // Section 7 blow-up sanitisation only (reset recursive state on
-        // non-finite or >100 magnitude): not a signal limiter, it never
-        // shapes a normal sample.
+
         if (!finiteValue(stage1Out) || !finiteValue(stage2Out)
             || std::abs(stage1Out) > 100.0 || std::abs(stage2Out) > 100.0)
         {
@@ -2033,8 +1999,6 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     const double widthSm = smWidth.getNextValue();
     const double spreadSm = smSpread.getNextValue();
 
-    // Continuous audible controls ramp per sample from their smoothers;
-    // the block snapshot in p only carries the ramp targets.
     welle::SoundParams sp = p;
     sp.osc1Level = static_cast<float>(smOsc1Level.getNextValue());
     sp.osc2Level = static_cast<float>(smOsc2Level.getNextValue());
@@ -2173,10 +2137,6 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
             auto& apLine = reverbAllpassLines[static_cast<size_t>(ch)][static_cast<size_t>(ap)];
             double apDelayed = apLine.popSample(0, static_cast<double>(apLength), true);
             apDelayed = finiteValue(apDelayed) ? apDelayed : 0.0;
-            // Soft-clip the circulating feedback product, as in the comb
-            // loops above (docs/DSP_RULES.md section 2). Loop gain stays
-            // <= allpassGain (0.5); the input here is already DC-blocked
-            // by the master DC blocker and the comb-loop HP filters.
             const double buf = wet + softClipProduct(allpassGain * apDelayed);
             apLine.pushSample(0, finiteValue(buf) ? buf : 0.0);
             wet = apDelayed - wet;
@@ -2201,9 +2161,6 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
 
 
     const double widthScale = finiteValue(widthSm) ? std::clamp(widthSm, 0.0, 2.0) : 1.0;
-    // Spread 0 % is the exact mono neutral for the whole output, FX
-    // included; the side fades out over the last 10 % of spread travel
-    // so reaching 0 does not click, and is untouched above that.
     const double spreadSideScale = std::clamp(spreadSm * 10.0, 0.0, 1.0);
     const double mid = 0.5 * (fxL + fxR);
     const double side = 0.5 * (fxL - fxR) * widthScale * spreadSideScale;
