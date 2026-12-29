@@ -15,7 +15,8 @@ constexpr double kSubTrim = 1.5;
 constexpr double kChorusFeedback = 0.35;
 constexpr double kChorusWetGain = 0.8;  
 constexpr double kReverbInputGain = 0.25;
-constexpr double kReverbWetGain = 2.0;  
+constexpr double kReverbWetGain = 2.0;
+constexpr double kReverbRoomScale = 2.0;
 constexpr double kLoopSoftClipCeiling = 0.5;
 constexpr double kMaxCutoffRatio = 0.44;
 
@@ -1259,14 +1260,14 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         const double stereoOffsetMs = ch == 0 ? 0.0 : 23.0 / 44.1;
         for (int i = 0; i < kNumReverbCombs; ++i)
         {
-            const int length = std::max(8, juce::roundToInt((combMs[static_cast<size_t>(i)] + stereoOffsetMs) * 0.001 * sr));
+            const int length = std::max(8, juce::roundToInt((combMs[static_cast<size_t>(i)] + stereoOffsetMs) * 0.001 * sr * kReverbRoomScale));
             reverbLineLengths[static_cast<size_t>(ch)][static_cast<size_t>(i)] = length;
             reverbLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].setMaximumDelayInSamples(length + 2);
             reverbLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].prepare(monoSpec);
         }
         for (int i = 0; i < 2; ++i)
         {
-            const int length = std::max(8, juce::roundToInt((allpassMs[static_cast<size_t>(i)] + stereoOffsetMs) * 0.001 * sr));
+            const int length = std::max(8, juce::roundToInt((allpassMs[static_cast<size_t>(i)] + stereoOffsetMs) * 0.001 * sr * kReverbRoomScale));
             reverbAllpassLengths[static_cast<size_t>(ch)][static_cast<size_t>(i)] = length;
             reverbAllpassLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].setMaximumDelayInSamples(length + 2);
             reverbAllpassLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].prepare(monoSpec);
