@@ -54,8 +54,8 @@ struct SoundParams
     float noiseLevel = 0.0f;
 
     float cutoffHz = 2800.0f;
-    float resonanceQ = 0.71f;
-    float drive = 0.15f;
+    float resonance = 0.18f;
+    float drive = 0.0f;
     float keyTrack = 0.4f;
     float filterEnvAmt = 0.0f;
     int filterSlope = 1;
@@ -89,7 +89,7 @@ struct SoundParams
     float unisonDetuneCents = 12.0f;
     float spread = 0.5f;
 
-    float volume = 1.0f;
+    float volume = 0.15848932f;
     float chorus = 0.0f;
     float reverb = 0.18f;
     float reverbTimeSec = 1.8f; 
@@ -178,6 +178,7 @@ private:
         bool sustained = false;
         int note = -1;
         double velocity = 1.0;
+        double panNorm = 0.0;
         uint64_t age = 0;
 
         double glideSemi = 60.0; 
@@ -242,6 +243,7 @@ private:
             active = held = sustained = false;
             note = -1;
             velocity = 1.0;
+            panNorm = 0.0;
             glideSemi = 60.0;
             phase1 = phase1a = phase1b = phase2 = phaseSub = 0.0;
             osc1Wave = osc1PrevWave = welle::kWaveSaw;
@@ -297,6 +299,8 @@ private:
 
     std::array<Voice, maxVoices> voices {};
     uint64_t noteAge = 0;
+    double lastNoteSemi = 60.0;
+    bool hasLastNote = false;
     double pitchBend = 0.0;   
     double modWheel = 0.0;    
     double pressure = 0.0;    
@@ -350,13 +354,13 @@ private:
     mutable std::atomic<float> peakRBlock { 0.0f };
 
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smCutoff { 2800.0 };
-    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smReso { 0.71 };
-    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smMaster { 1.0 };
+    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smReso { 0.18 };
+    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smMaster { 0.15848932 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smOsc1Level { 0.85 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smOsc2Level { 0.6 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smSubLevel { 0.25 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smNoiseLevel { 0.0 };
-    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smDrive { 0.15 };
+    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smDrive { 0.0 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smCrossMod { 0.0 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smOsc1Pw { 0.5 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smOsc2Pw { 0.5 };

@@ -11,12 +11,12 @@ namespace
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kButterworthQ = 0.7071067811865476;
-constexpr double kVoiceGain = 0.28;
-constexpr double kSubTrim = 1.5;        
+constexpr double kSubTrim = 1.0;
 constexpr double kChorusFeedback = 0.35;
 constexpr double kChorusWetGain = 0.8;  
 constexpr double kReverbInputGain = 0.25;
-constexpr double kReverbWetGain = 2.0;  
+constexpr double kReverbWetGain = 2.0;
+constexpr double kReverbRoomScale = 2.0;
 constexpr double kLoopSoftClipCeiling = 0.5;
 constexpr double kMaxCutoffRatio = 0.44;
 
@@ -428,10 +428,6 @@ PluginProcessor::PluginProcessor()
         .withStringFromValueFunction(
             [](float v, int) { return juce::String(juce::roundToInt(v)) + " st"; })
         .withValueFromStringFunction([](const juce::String& text) { return parseNumericToken(text); });
-    auto qAttrs = juce::AudioParameterFloatAttributes().withLabel("Q")
-        .withStringFromValueFunction(
-            [](float v, int) { return "Q " + juce::String(v, 2); })
-        .withValueFromStringFunction([](const juce::String& text) { return parseNumericToken(text); });
     auto volumeAttrs = juce::AudioParameterFloatAttributes()
         .withLabel("dB")
         .withStringFromValueFunction(
@@ -525,7 +521,7 @@ PluginProcessor::PluginProcessor()
     {
         auto g = std::make_unique<Group>("filter", "Filter", "|");
         addSkewedHz(*g, cutoff, "cutoff", "Cutoff", 20.0f, 20000.0f, def.cutoffHz, hzAttrs);
-        addF(*g, resonance, "resonance", "Resonance", 0.5f, 12.0f, def.resonanceQ, qAttrs);
+        addF(*g, resonance, "resonance", "Resonance", 0.0f, 1.0f, def.resonance, pctAttrs, 1.0f, 0.001f);
         addF(*g, drive, "drive", "Drive", 0.0f, 1.0f, def.drive, pctAttrs);
         addF(*g, keyTrack, "key_track", "Key Track", 0.0f, 1.0f, def.keyTrack, pctAttrs);
         addF(*g, filterEnvAmt, "filter_env_amt", "Filter Env Amt", -1.0f, 1.0f, def.filterEnvAmt, bipolarPctAttrs);
@@ -652,7 +648,7 @@ welle::SoundParams PluginProcessor::sanitizeSoundParams(const welle::SoundParams
     s.noiseLevel = static_cast<float>(sanitizeValue(in.noiseLevel, 0.0, 1.0, def.noiseLevel));
 
     s.cutoffHz = static_cast<float>(sanitizeValue(in.cutoffHz, 20.0, 20000.0, def.cutoffHz));
-    s.resonanceQ = static_cast<float>(sanitizeValue(in.resonanceQ, 0.5, 12.0, def.resonanceQ));
+    s.resonance = static_cast<float>(sanitizeValue(in.resonance, 0.0, 1.0, def.resonance));
     s.drive = static_cast<float>(sanitizeValue(in.drive, 0.0, 1.0, def.drive));
     s.keyTrack = static_cast<float>(sanitizeValue(in.keyTrack, 0.0, 1.0, def.keyTrack));
     s.filterEnvAmt = static_cast<float>(sanitizeValue(in.filterEnvAmt, -1.0, 1.0, def.filterEnvAmt));
@@ -722,7 +718,7 @@ welle::SoundParams PluginProcessor::readSoundParams() const noexcept
     p.noiseLevel = readFlt(noiseLevel);
 
     p.cutoffHz = readFlt(cutoff);
-    p.resonanceQ = readFlt(resonance);
+    p.resonance = readFlt(resonance);
     p.drive = readFlt(drive);
     p.keyTrack = readFlt(keyTrack);
     p.filterEnvAmt = readFlt(filterEnvAmt);
@@ -807,7 +803,7 @@ void PluginProcessor::applySoundParams(const welle::SoundParams& raw)
     setFlt(noiseLevel, p.noiseLevel);
 
     setFlt(cutoff, p.cutoffHz);
-    setFlt(resonance, p.resonanceQ);
+    setFlt(resonance, p.resonance);
     setFlt(drive, p.drive);
     setFlt(keyTrack, p.keyTrack);
     setFlt(filterEnvAmt, p.filterEnvAmt);
@@ -872,7 +868,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Wave = welle::kWaveSaw;
             p.osc2Fine = 8.0f;
             p.cutoffHz = 750.0f;
-            p.resonanceQ = 0.7f;
+            p.resonance = 0.0f;
             p.ampAttack = 0.45f;
             p.ampDecay = 0.8f;
             p.ampSustain = 0.85f;
@@ -899,7 +895,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Level = 0.35f;
             p.subLevel = 0.1f;
             p.cutoffHz = 5200.0f;
-            p.resonanceQ = 1.4f;
+            p.resonance = 0.2816f;
             p.glideSec = 0.09f;
             p.ampDecay = 0.25f;
             p.ampSustain = 0.8f;
@@ -918,7 +914,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.subLevel = 0.95f;
             p.noiseLevel = 0.12f;
             p.cutoffHz = 320.0f;
-            p.resonanceQ = 1.1f;
+            p.resonance = 0.1821f;
             p.drive = 0.35f;
             p.filterEnvAmt = 0.85f;
             p.filAttack = 0.003f;
@@ -929,7 +925,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.ampDecay = 0.28f;
             p.ampSustain = 0.25f;
             p.ampRelease = 0.3f;
-            p.volume = 0.9f;
+            p.volume = 0.15848932f;
             result[3] = { "Deep Bass", p };
         }
 
@@ -940,7 +936,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Level = 0.5f;
             p.osc2Fine = -4.0f;
             p.cutoffHz = 1700.0f;
-            p.resonanceQ = 1.6f;
+            p.resonance = 0.3366f;
             p.drive = 0.3f;
             p.filterEnvAmt = 0.9f;
             p.filDecay = 0.18f;
@@ -959,7 +955,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Fine = 10.0f;
             p.osc2Level = 0.5f;
             p.cutoffHz = 240.0f;
-            p.resonanceQ = 2.6f;
+            p.resonance = 0.5367f;
             p.drive = 0.45f;
             p.ampAttack = 0.9f;
             p.ampDecay = 1.2f;
@@ -984,7 +980,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Level = 0.45f;
             p.subLevel = 0.05f;
             p.cutoffHz = 6500.0f;
-            p.resonanceQ = 0.6f;
+            p.resonance = 0.0f;
             p.ampAttack = 0.002f;
             p.ampDecay = 1.4f;
             p.ampSustain = 0.0f;
@@ -1003,7 +999,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Fine = 12.0f;
             p.osc2Level = 0.55f;
             p.cutoffHz = 7200.0f;
-            p.resonanceQ = 1.0f;
+            p.resonance = 0.1429f;
             p.drive = 0.2f;
             p.ampDecay = 0.3f;
             p.ampSustain = 0.85f;
@@ -1028,7 +1024,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Sync = true;
             p.crossMod = 0.45f;
             p.cutoffHz = 3200.0f;
-            p.resonanceQ = 2.2f;
+            p.resonance = 0.4679f;
             p.drive = 0.35f;
             p.filterEnvAmt = 0.7f;
             p.filDecay = 0.25f;
@@ -1050,7 +1046,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Level = 0.4f;
             p.pwEnvAmt = 0.7f;
             p.cutoffHz = 900.0f;
-            p.resonanceQ = 0.8f;
+            p.resonance = 0.0509f;
             p.filterSlope = 0;
             p.ampAttack = 0.6f;
             p.ampDecay = 1.0f;
@@ -1078,7 +1074,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Level = 0.3f;
             p.subLevel = 0.05f;
             p.cutoffHz = 5000.0f;
-            p.resonanceQ = 0.7f;
+            p.resonance = 0.0f;
             p.filterEnvAmt = 0.35f;
             p.ampAttack = 0.002f;
             p.ampDecay = 0.35f;
@@ -1104,7 +1100,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.osc2Level = 0.08f;
             p.subLevel = 0.85f;
             p.cutoffHz = 180.0f;
-            p.resonanceQ = 3.5f;
+            p.resonance = 0.6592f;
             p.drive = 0.5f;
             p.filterEnvAmt = 1.0f;
             p.filAttack = 0.002f;
@@ -1115,7 +1111,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.ampDecay = 0.18f;
             p.ampSustain = 0.15f;
             p.ampRelease = 0.2f;
-            p.volume = 0.95f;
+            p.volume = 0.15848932f;
             result[11] = { "Sub Pulse", p };
         }
 
@@ -1264,14 +1260,14 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         const double stereoOffsetMs = ch == 0 ? 0.0 : 23.0 / 44.1;
         for (int i = 0; i < kNumReverbCombs; ++i)
         {
-            const int length = std::max(8, juce::roundToInt((combMs[static_cast<size_t>(i)] + stereoOffsetMs) * 0.001 * sr));
+            const int length = std::max(8, juce::roundToInt((combMs[static_cast<size_t>(i)] + stereoOffsetMs) * 0.001 * sr * kReverbRoomScale));
             reverbLineLengths[static_cast<size_t>(ch)][static_cast<size_t>(i)] = length;
             reverbLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].setMaximumDelayInSamples(length + 2);
             reverbLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].prepare(monoSpec);
         }
         for (int i = 0; i < 2; ++i)
         {
-            const int length = std::max(8, juce::roundToInt((allpassMs[static_cast<size_t>(i)] + stereoOffsetMs) * 0.001 * sr));
+            const int length = std::max(8, juce::roundToInt((allpassMs[static_cast<size_t>(i)] + stereoOffsetMs) * 0.001 * sr * kReverbRoomScale));
             reverbAllpassLengths[static_cast<size_t>(ch)][static_cast<size_t>(i)] = length;
             reverbAllpassLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].setMaximumDelayInSamples(length + 2);
             reverbAllpassLines[static_cast<size_t>(ch)][static_cast<size_t>(i)].prepare(monoSpec);
@@ -1281,9 +1277,9 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     smCutoff.reset(sr, 0.02);
     smCutoff.setCurrentAndTargetValue(sanitizeValue(readFlt(cutoff), 20.0, 20000.0, 2800.0));
     smReso.reset(sr, 0.02);
-    smReso.setCurrentAndTargetValue(sanitizeValue(readFlt(resonance), 0.5, 12.0, 0.71));
+    smReso.setCurrentAndTargetValue(sanitizeValue(readFlt(resonance), 0.0, 1.0, 0.18));
     smMaster.reset(sr, 0.02);
-    smMaster.setCurrentAndTargetValue(sanitizeValue(static_cast<double>(volumeDbToGain(readFlt(volume))), 0.0, 1.25, 1.0));
+    smMaster.setCurrentAndTargetValue(sanitizeValue(static_cast<double>(volumeDbToGain(readFlt(volume))), 0.0, 1.25, 0.15848932));
     smOsc1Level.reset(sr, 0.02);
     smOsc1Level.setCurrentAndTargetValue(sanitizeValue(readFlt(osc1Level), 0.0, 1.0, 0.85));
     smOsc2Level.reset(sr, 0.02);
@@ -1293,7 +1289,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     smNoiseLevel.reset(sr, 0.02);
     smNoiseLevel.setCurrentAndTargetValue(sanitizeValue(readFlt(noiseLevel), 0.0, 1.0, 0.0));
     smDrive.reset(sr, 0.02);
-    smDrive.setCurrentAndTargetValue(sanitizeValue(readFlt(drive), 0.0, 1.0, 0.15));
+    smDrive.setCurrentAndTargetValue(sanitizeValue(readFlt(drive), 0.0, 1.0, 0.0));
     smCrossMod.reset(sr, 0.02);
     smCrossMod.setCurrentAndTargetValue(sanitizeValue(readFlt(crossMod), 0.0, 1.0, 0.0));
     smOsc1Pw.reset(sr, 0.02);
@@ -1350,6 +1346,7 @@ void PluginProcessor::resetEngineState() noexcept
         v.noiseSeed = 0x9e3779b9u + idx * 0x45d9f3bu;
     }
     noteAge = 0;
+    hasLastNote = false;
     pitchBend = 0.0;
     modWheel = 0.0;
     pressure = 0.0;
@@ -1450,7 +1447,7 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
     if (!v.active)
     {
     
-        v.glideSemi = static_cast<double>(note) + static_cast<double>(p.transposeSt);
+        v.glideSemi = hasLastNote ? lastNoteSemi : static_cast<double>(note) + static_cast<double>(p.transposeSt);
         v.stage1.reset();
         v.stage2.reset();
         v.hpState = 0.0;
@@ -1465,6 +1462,7 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
     }
 
     v.note = note;
+    v.panNorm = std::clamp((static_cast<double>(note) - 60.0) / 24.0, -1.0, 1.0);
     v.held = true;
     v.sustained = false;
     v.active = true;
@@ -1472,6 +1470,8 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
     v.age = ++noteAge;
     v.ampEnv.noteOn();
     v.filEnv.noteOn();
+    lastNoteSemi = static_cast<double>(note) + static_cast<double>(p.transposeSt);
+    hasLastNote = true;
 }
 
 void PluginProcessor::triggerNoteOff(int note) noexcept
@@ -1586,7 +1586,7 @@ void PluginProcessor::runArpeggiator(const welle::SoundParams& p) noexcept
 
     const int range = std::clamp(p.arpRange, 1, 4);
     const int total = arpHeldSize * range;
-    auto selectStep = [this, p, total](int& outNote, double& outVelocity)
+    auto selectStep = [this, p, total](int& outNote, double& outVelocity, double& outPanNorm)
     {
         int idx = 0;
         if (p.arpMode == welle::kArpRandom)
@@ -1617,14 +1617,19 @@ void PluginProcessor::runArpeggiator(const welle::SoundParams& p) noexcept
             note -= 12;
         outNote = std::clamp(note, 0, 127);
         outVelocity = arpVelocities[static_cast<size_t>(baseIdx)];
+        outPanNorm = total > 1 ? (2.0 * static_cast<double>(idx) / static_cast<double>(total - 1) - 1.0) : 0.0;
     };
 
     if (arpCurrentNote < 0)
     {
         int note = -1;
         double velocity = 1.0;
-        selectStep(note, velocity);
+        double panNorm = 0.0;
+        selectStep(note, velocity, panNorm);
         triggerNoteOn(note, velocity, p);
+        for (auto& voice : voices)
+            if (voice.active && voice.note == note)
+                voice.panNorm = panNorm;
         arpCurrentNote = note;
     }
 
@@ -1637,12 +1642,16 @@ void PluginProcessor::runArpeggiator(const welle::SoundParams& p) noexcept
         ++arpStep;
         int note = -1;
         double velocity = 1.0;
-        selectStep(note, velocity);
+        double panNorm = 0.0;
+        selectStep(note, velocity, panNorm);
         if (note != arpCurrentNote)
         {
             if (arpCurrentNote >= 0)
                 triggerNoteOff(arpCurrentNote);
             triggerNoteOn(note, velocity, p);
+            for (auto& voice : voices)
+                if (voice.active && voice.note == note)
+                    voice.panNorm = panNorm;
             arpCurrentNote = note;
         }
     }
@@ -1749,8 +1758,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     const double blend2 = v.osc2Blend;
 
 
-    double pan = std::clamp((static_cast<double>(v.note) - 60.0) / 24.0, -1.0, 1.0)
-               * static_cast<double>(p.spread);
+    double pan = v.panNorm * static_cast<double>(p.spread);
     if (p.lfoDest == welle::kLfoDestPan)
         pan += lfoOut * lfoDepth * 0.5;
     if (p.modDest == welle::kModDestPan)
@@ -1808,7 +1816,11 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         if (v.syncSlavePhase >= 0.0)
         {
             if (p.osc2Sync)
-                v.phase2 = v.syncSlavePhase;
+            {
+                v.phase1 = v.syncSlavePhase;
+                v.phase1a = v.syncSlavePhase;
+                v.phase1b = v.syncSlavePhase;
+            }
             v.syncSlavePhase = -1.0;
         }
     
@@ -1883,15 +1895,16 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         const double subOut = evalOsc(welle::kWaveSine, v.phaseSub, stepSub, 0.5, v.noiseSeed);
         const double noiseOut = nextNoise(v.noiseSeed);
 
+        const double phase2Before = v.phase2;
         v.phase1 = wrap01(phase1Before + step1);
         v.phase2 = wrap01(v.phase2 + step2);
         v.phaseSub = wrap01(v.phaseSub + stepSub);
         v.syncSlavePhase = -1.0;
-        if (p.osc2Sync && v.osc1Wave != welle::kWaveNoise && step1 > 0.0
-            && phase1Before + step1 >= 1.0)
+        if (p.osc2Sync && v.osc2Wave != welle::kWaveNoise && step2 > 0.0
+            && phase2Before + step2 >= 1.0)
         {
-            const double frac = (phase1Before + step1 - 1.0) / step1;
-            v.syncSlavePhase = step2 * (1.0 - std::clamp(frac, 0.0, 1.0));
+            const double frac = (phase2Before + step2 - 1.0) / step2;
+            v.syncSlavePhase = step1 * std::clamp(frac, 0.0, 1.0);
         }
         if (v.osc1Blend < 1.0)
             v.osc1Blend = std::min(1.0, v.osc1Blend + 1.0 / 128.0);
@@ -1934,46 +1947,44 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
             ? std::clamp(voiceCutoff, 16.0, maxCutoffOs)
             : std::clamp(cutoffSm, 16.0, maxCutoffOs);
 
-        const double resoQ = std::clamp(resoSm, 0.5, 12.0);
+        const double normalizedResonance = std::clamp(resoSm, 0.0, 1.0);
+        const double filterResonance = kButterworthQ * std::pow(8.0 / kButterworthQ, normalizedResonance);
         v.stage1.setCutoffFrequency(voiceCutoff);
+        v.stage1.setResonance(filterResonance);
         if (p.filterSlope == 1)
         {
-
-            const double stageQ = std::sqrt(resoQ);
-            v.stage1.setResonance(stageQ);
-            v.stage2.setResonance(stageQ);
+            v.stage2.setResonance(filterResonance);
         }
         else
         {
-            v.stage1.setResonance(resoQ);
             v.stage2.setResonance(kButterworthQ);
         }
         v.stage2.setCutoffFrequency(voiceCutoff);
 
 
 
-        const double resoComp = std::min(1.0, 1.0 / std::sqrt(resoQ / kButterworthQ));
-        const double stage1Out = v.stage1.processSample(0, driven * resoComp);
-        const double stage2Out = v.stage2.processSample(0, stage1Out);
-        double y = (p.filterSlope == 0) ? stage1Out : stage2Out;
-
-        if (!finiteValue(stage1Out) || !finiteValue(stage2Out)
-            || std::abs(stage1Out) > 100.0 || std::abs(stage2Out) > 100.0)
+        double stage1Out = v.stage1.processSample(0, driven);
+        if (!finiteValue(stage1Out) || std::abs(stage1Out) > 100.0)
         {
-
             v.stage1.reset();
-            v.stage2.reset();
-            y = 0.0;
+            stage1Out = 0.0;
         }
+        double stage2Out = v.stage2.processSample(0, stage1Out);
+        if (!finiteValue(stage2Out) || std::abs(stage2Out) > 100.0)
+        {
+            v.stage2.reset();
+            stage2Out = 0.0;
+        }
+        const double y = (p.filterSlope == 0) ? stage1Out : stage2Out;
 
-        const double voiceMono = y * ampEnvOut * velGain * tremoloGain * kVoiceGain;
+        const double voiceMono = y * ampEnvOut * velGain * tremoloGain;
         const double monoSanitised = finiteValue(voiceMono) ? voiceMono : 0.0;
         const double decimated = v.decimator.push(monoSanitised);
         if (sub == 1)
             hostOut = decimated;
     }
 
-    if (!finiteValue(hostOut) || std::abs(hostOut) > 100.0)
+    if (!finiteValue(hostOut))
     {
         v.stage1.reset();
         v.stage2.reset();
@@ -2154,21 +2165,20 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
                            * std::clamp(finiteValue(chorusSm) ? chorusSm : 0.0, 0.0, 1.0);
     const double reverbWet = kReverbWetGain
                            * std::clamp(finiteValue(reverbSm) ? reverbSm : 0.0, 0.0, 1.0);
-    double fxL = dryL + chorusWet * tapL + reverbWet * revWetL;
-    double fxR = dryR + chorusWet * tapR + reverbWet * revWetR;
+    double fxL = dryL + chorusWet * tapL;
+    double fxR = dryR + chorusWet * tapR;
     fxL = finiteValue(fxL) ? fxL : 0.0;
     fxR = finiteValue(fxR) ? fxR : 0.0;
 
 
     const double widthScale = finiteValue(widthSm) ? std::clamp(widthSm, 0.0, 2.0) : 1.0;
-    const double spreadSideScale = std::clamp(spreadSm * 10.0, 0.0, 1.0);
     const double mid = 0.5 * (fxL + fxR);
-    const double side = 0.5 * (fxL - fxR) * widthScale * spreadSideScale;
+    const double side = 0.5 * (fxL - fxR) * widthScale;
     fxL = finiteValue(mid + side) ? mid + side : 0.0;
     fxR = finiteValue(mid - side) ? mid - side : 0.0;
 
-    outL = fxL * masterSm;
-    outR = fxR * masterSm;
+    outL = (fxL + reverbWet * revWetL) * masterSm;
+    outR = (fxR + reverbWet * revWetR) * masterSm;
 
   
     if ((scopeDecim++ & 3u) == 0u)
@@ -2206,7 +2216,7 @@ void PluginProcessor::processBlockInternal(juce::AudioBuffer<T>& buffer, juce::M
     const welle::SoundParams params = readSoundParams();
 
     smCutoff.setTargetValue(params.cutoffHz);
-    smReso.setTargetValue(params.resonanceQ);
+    smReso.setTargetValue(params.resonance);
     smMaster.setTargetValue(params.volume);
     smOsc1Level.setTargetValue(params.osc1Level);
     smOsc2Level.setTargetValue(params.osc2Level);
