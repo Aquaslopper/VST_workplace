@@ -17,6 +17,7 @@ constexpr double kChorusWetGain = 0.8;
 constexpr double kReverbInputGain = 0.25;
 constexpr double kReverbWetGain = 2.0;
 constexpr double kReverbRoomScale = 2.0;
+constexpr double kLoopSoftClipCeiling = 0.5;
 constexpr double kMaxCutoffRatio = 0.44;
 
 bool finiteValue(double x) noexcept
@@ -85,6 +86,13 @@ double sanitizeOsc(double x) noexcept
     return finiteValue(x) ? x : 0.0;
 }
 
+
+double softClipProduct(double x) noexcept
+{
+    if (!finiteValue(x))
+        return 0.0;
+    return kLoopSoftClipCeiling * std::tanh(x / kLoopSoftClipCeiling);
+}
 
 uint32_t xorshift32(uint32_t& seed) noexcept
 {
@@ -2089,8 +2097,8 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     chorusDampR += 0.35 * (tapHpR - chorusDampR);
     if (!finiteValue(chorusDampL)) chorusDampL = tapHpL;
     if (!finiteValue(chorusDampR)) chorusDampR = tapHpR;
-    const double chorusFeedL = inL + kChorusFeedback * chorusDampL;
-    const double chorusFeedR = inR + kChorusFeedback * chorusDampR;
+    const double chorusFeedL = inL + softClipProduct(kChorusFeedback * chorusDampL);
+    const double chorusFeedR = inR + softClipProduct(kChorusFeedback * chorusDampR);
     chorusDelay.pushSample(0, finiteValue(chorusFeedL) ? std::clamp(chorusFeedL, -2.0, 2.0) : 0.0);
     chorusDelay.pushSample(1, finiteValue(chorusFeedR) ? std::clamp(chorusFeedR, -2.0, 2.0) : 0.0);
 
@@ -2127,7 +2135,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
                 damp = delayedHp;
 
             const double fb = std::clamp(std::pow(0.001, (static_cast<double>(length) * dt) / rt60), 0.0, 0.985);
-            const double write = input * kReverbInputGain + fb * damp;
+            const double write = input * kReverbInputGain + softClipProduct(fb * damp);
             line.pushSample(0, finiteValue(write) ? std::clamp(write, -2.0, 2.0) : 0.0);
         }
 
@@ -2142,7 +2150,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
             auto& apLine = reverbAllpassLines[static_cast<size_t>(ch)][static_cast<size_t>(ap)];
             double apDelayed = apLine.popSample(0, static_cast<double>(apLength), true);
             apDelayed = finiteValue(apDelayed) ? apDelayed : 0.0;
-            const double buf = wet + allpassGain * apDelayed;
+            const double buf = wet + softClipProduct(allpassGain * apDelayed);
             apLine.pushSample(0, finiteValue(buf) ? std::clamp(buf, -2.0, 2.0) : 0.0);
             wet = apDelayed - wet;
             wet = finiteValue(wet) ? wet : 0.0;
