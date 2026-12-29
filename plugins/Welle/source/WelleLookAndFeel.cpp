@@ -57,6 +57,8 @@ constexpr float kKbBlackHeightRatio = 0.62f;
 } // namespace
 
 WelleLookAndFeel::WelleLookAndFeel()
+    : logoImage(juce::ImageCache::getFromMemory(WelleAssets::AquaSlopperLogo_png,
+                                                static_cast<size_t>(WelleAssets::AquaSlopperLogo_pngSize)))
 {
     setColour(juce::ResizableWindow::backgroundColourId, juce::Colour(Palette::inkDeep));
     setColour(juce::Label::textColourId, juce::Colour(Palette::bone));
@@ -227,9 +229,23 @@ void WelleLookAndFeel::drawHeader(juce::Graphics& g, juce::Rectangle<int> bounds
     g.drawText(spaced(title), bounds.withTrimmedLeft(88).withTrimmedRight(230),
                juce::Justification::centredLeft, true);
 
-    g.setColour(juce::Colour(Palette::tideMuted));
-    g.setFont(makeMediumFont(10.0f).withExtraKerningFactor(0.18f));
-    g.drawText("TIDAL POLYSYNTH", bounds.withTrimmedRight(18), juce::Justification::centredRight, true);
+    if (logoImage.isValid())
+    {
+        auto logoHeight = static_cast<float>(bounds.getHeight()) - 8.0f;
+        auto logoWidth = logoHeight * static_cast<float>(logoImage.getWidth())
+                       / static_cast<float>(logoImage.getHeight());
+        const auto maxLogoWidth = static_cast<float>(bounds.getWidth()) * 0.25f;
+        if (logoWidth > maxLogoWidth)
+        {
+            logoWidth = maxLogoWidth;
+            logoHeight = logoWidth * static_cast<float>(logoImage.getHeight())
+                       / static_cast<float>(logoImage.getWidth());
+        }
+        const juce::Rectangle<float> logoBounds(static_cast<float>(bounds.getRight()) - 10.0f - logoWidth,
+                                                static_cast<float>(bounds.getCentreY()) - logoHeight * 0.5f,
+                                                logoWidth, logoHeight);
+        g.drawImage(logoImage, logoBounds);
+    }
 
     g.setColour(juce::Colour(Palette::tide).withAlpha(0.55f));
     g.drawHorizontalLine(bounds.getBottom() - 1, static_cast<float>(bounds.getX()), static_cast<float>(bounds.getRight()));

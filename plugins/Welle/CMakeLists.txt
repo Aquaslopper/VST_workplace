@@ -24,7 +24,9 @@ target_sources(Welle PRIVATE ${SourceFiles})
 juce_add_binary_data(WelleAssets
     NAMESPACE WelleAssets
     HEADER_NAME WelleAssets.h
-    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/assets/welle_background.png"
+    SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/welle_background.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/assets/AquaSlopperLogo.png"
 )
 
 target_compile_definitions(Welle

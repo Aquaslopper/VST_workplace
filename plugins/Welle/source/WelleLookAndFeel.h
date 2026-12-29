@@ -121,6 +121,8 @@ public:
                            const juce::Drawable* icon, const juce::Colour* textColour) override;
 
 private:
+    juce::Image logoImage;
+
     static juce::Point<float> polarPoint(juce::Point<float> centre, float radius, float angleRadians) noexcept;
     static void strokeSine(juce::Graphics& g, juce::Rectangle<float> bounds, float amplitudeScale = 1.0f,
                            int cycles = 1);
