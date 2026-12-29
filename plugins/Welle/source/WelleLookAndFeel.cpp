@@ -353,17 +353,20 @@ void WelleLookAndFeel::drawModuleBox(juce::Graphics& g, const juce::String& titl
     const int width = juce::roundToInt(bounds.getWidth());
     const int top = juce::roundToInt(bounds.getY());
     const int bottom = juce::roundToInt(bounds.getBottom());
-    const auto seed = static_cast<unsigned int>(left * 7919 + top * 104729);
-    for (int row = top; row < bottom; ++row)
+    for (int row = top; row < bottom; row += 3)
     {
-        const auto h = hashBits(seed + static_cast<unsigned int>(row) * 2654435761u);
-        const float n = static_cast<float>(h & 0xFFFFu) / 65535.0f;
-        const float m = static_cast<float>((h >> 16) & 0xFFFFu) / 65535.0f;
-        const float alpha = (0.012f + n * 0.030f) * panelOpacity;
-        g.setColour(m < 0.5f ? juce::Colours::white.withAlpha(alpha)
-                             : juce::Colours::black.withAlpha(alpha * 1.4f));
+        g.setColour(juce::Colours::white.withAlpha(0.025f * panelOpacity));
         g.fillRect(left, row, width, 1);
+        g.setColour(juce::Colours::black.withAlpha(0.06f * panelOpacity));
+        g.fillRect(left, row + 1, width, 1);
     }
+
+    juce::ColourGradient band(juce::Colours::transparentBlack, bounds.getX(), bounds.getCentreY(),
+                              juce::Colours::transparentBlack, bounds.getRight(), bounds.getCentreY(), false);
+    band.addColour(0.35, juce::Colours::white.withAlpha(0.06f * panelOpacity));
+    band.addColour(0.55, juce::Colours::transparentBlack);
+    g.setGradientFill(band);
+    g.fillRect(bounds);
 
     g.restoreState();
 
@@ -848,13 +851,13 @@ void WelleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
     // 4. Spoke and coral buoy marker on the rim.
     const auto spokeEnd = polarPoint(centre, bodyR * 0.86f, current);
     const auto spokeStart = polarPoint(centre, bodyR * 0.30f, current);
-    const auto grooveOffset = juce::Point<float>(0.45f, 0.45f);
-    g.setColour(juce::Colours::black.withAlpha(0.6f));
-    g.drawLine(juce::Line<float>(spokeStart + grooveOffset, spokeEnd + grooveOffset), 1.0f);
+    const auto engraveShift = juce::Point<float>(0.6f, 0.6f);
+    g.setColour(juce::Colours::black.withAlpha(0.7f));
+    g.drawLine(juce::Line<float>(spokeStart + engraveShift, spokeEnd + engraveShift), 1.6f);
     g.setColour(juce::Colour(Palette::bone));
-    g.drawLine(juce::Line<float>(spokeStart, spokeEnd), 0.7f);
+    g.drawLine(juce::Line<float>(spokeStart, spokeEnd), 1.2f);
 
-    const float markerR = juce::jmax(1.5f, bodyR * 0.10f);
+    const float markerR = juce::jmax(1.0f, bodyR * 0.06f);
     g.setColour(juce::Colour(Palette::coral));
     g.fillEllipse(juce::Rectangle<float>(markerR * 2.0f, markerR * 2.0f).withCentre(spokeEnd));
 
