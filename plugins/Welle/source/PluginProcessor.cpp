@@ -1346,6 +1346,7 @@ void PluginProcessor::resetEngineState() noexcept
         v.noiseSeed = 0x9e3779b9u + idx * 0x45d9f3bu;
     }
     noteAge = 0;
+    hasLastNote = false;
     pitchBend = 0.0;
     modWheel = 0.0;
     pressure = 0.0;
@@ -1446,7 +1447,7 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
     if (!v.active)
     {
     
-        v.glideSemi = static_cast<double>(note) + static_cast<double>(p.transposeSt);
+        v.glideSemi = hasLastNote ? lastNoteSemi : static_cast<double>(note) + static_cast<double>(p.transposeSt);
         v.stage1.reset();
         v.stage2.reset();
         v.hpState = 0.0;
@@ -1469,6 +1470,8 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
     v.age = ++noteAge;
     v.ampEnv.noteOn();
     v.filEnv.noteOn();
+    lastNoteSemi = static_cast<double>(note) + static_cast<double>(p.transposeSt);
+    hasLastNote = true;
 }
 
 void PluginProcessor::triggerNoteOff(int note) noexcept

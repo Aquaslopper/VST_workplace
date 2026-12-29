@@ -299,6 +299,8 @@ private:
 
     std::array<Voice, maxVoices> voices {};
     uint64_t noteAge = 0;
+    double lastNoteSemi = 60.0;
+    bool hasLastNote = false;
     double pitchBend = 0.0;   
     double modWheel = 0.0;    
     double pressure = 0.0;    
