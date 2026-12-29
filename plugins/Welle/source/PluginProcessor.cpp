@@ -15,8 +15,8 @@ constexpr double kSubTrim = 1.0;
 constexpr double kChorusFeedback = 0.35;
 constexpr double kChorusWetGain = 0.8;  
 constexpr double kReverbInputGain = 0.25;
-constexpr double kReverbWetGain = 2.0;
-constexpr double kReverbRoomScale = 2.0;
+constexpr double kReverbWetGain = 2.00;
+constexpr double kReverbRoomScale = 1.15;
 constexpr double kLoopSoftClipCeiling = 0.5;
 constexpr double kMaxCutoffRatio = 0.44;
 
@@ -157,12 +157,12 @@ double besselI0(double x) noexcept
 }
 
 
-std::array<double, 63> makeDecimatorCoeffs()
+std::array<double, 31> makeDecimatorCoeffs()
 {
-    constexpr int kTaps = 63; 
+    constexpr int kTaps = 31; 
     constexpr int kCentre = kTaps / 2;
     constexpr double kCutoff = 0.21;
-    constexpr double kBeta = 8.6;
+    constexpr double kBeta = 7.0;
     std::array<double, kTaps> coeffs {};
     const double norm = besselI0(kBeta);
     double sum = 0.0;
@@ -1213,7 +1213,7 @@ void PluginProcessor::copyOscilloscope(std::array<float, welle::kScopeSize>& des
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     const double sr = finiteValue(sampleRate) && sampleRate > 0.0
-        ? juce::jlimit(8000.0, 384000.0, sampleRate) : 44100.0;
+        ? juce::jlimit(8000.0, 96000.0, sampleRate) : 44100.0;
     const auto maxBlock = static_cast<juce::uint32>(std::max(1, samplesPerBlock));
     currentSampleRate = sr;
     dt = 1.0 / sr;
@@ -1758,15 +1758,15 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     const double blend2 = v.osc2Blend;
 
 
-    double pan = v.panNorm * static_cast<double>(p.spread);
-    if (p.lfoDest == welle::kLfoDestPan)
-        pan += lfoOut * lfoDepth * 0.5;
-    if (p.modDest == welle::kModDestPan)
-        pan += (wheelDepth - 0.5) * 0.7;
-    pan = std::clamp(finiteValue(pan) ? pan : 0.0, -1.0, 1.0);
-    const double panAngle = (pan + 1.0) * 0.25 * kPi; 
-    const double panL = std::cos(panAngle);
-    const double panR = std::sin(panAngle);
+   double pan = 0.0;
+   if (p.lfoDest == welle::kLfoDestPan)
+       pan += lfoOut * lfoDepth * 0.5;
+   if (p.modDest == welle::kModDestPan)
+       pan += (wheelDepth - 0.5) * 0.7;
+   pan = std::clamp(finiteValue(pan) ? pan : 0.0, -1.0, 1.0);
+   const double panAngle = (pan + 1.0) * 0.25 * kPi;
+   const double panL = std::cos(panAngle);
+   const double panR = std::sin(panAngle);
 
 
     double tremoloGain = 1.0;
@@ -1790,6 +1790,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     pitchModSemi = finiteValue(pitchModSemi) ? std::clamp(pitchModSemi, -6.0, 6.0) : 0.0;
 
     double hostOut = 0.0;
+    double hostStereo = 0.0;
     for (int sub = 0; sub < 2; ++sub)
     {
    
@@ -1870,25 +1871,30 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         const double osc2Out = evalOsc2(v.phase2, step2);
         v.prevOsc2 = osc2Out;
 
-        const double osc1Main = evalOsc1(v.phase1, step1);
+ const double osc1Main = evalOsc1(v.phase1, step1);
         double osc1Stack = osc1Main;
+        double unisonStereo = 0.0;
         if (p.unison > 1)
         {
             const double det = static_cast<double>(p.unisonDetuneCents);
+            const double sp = std::clamp(static_cast<double>(p.spread), 0.0, 1.0);
             const double freqDown = clampHz(freq1 * std::exp2(-det / 1200.0), osRate);
-            const double freqUp = clampHz(freq1 * std::exp2(det / 1200.0), osRate);
             const double down = evalOsc1(v.phase1a, freqDown * subDt);
-            double sum = osc1Main + down;
-            double count = 2.0;
-            if (p.unison > 2)
-            {
-                sum += evalOsc1(v.phase1b, freqUp * subDt);
-                count = 3.0;
-            }
-            osc1Stack = sum / std::sqrt(count);
             v.phase1a = wrap01(v.phase1a + freqDown * subDt);
-            if (p.unison > 2)
+
+            if (p.unison == 2)
+            {
+                osc1Stack = (osc1Main + down) / std::sqrt(2.0);
+                unisonStereo = (osc1Main - down) * 0.5 * sp;
+            }
+            else // unison == 3
+            {
+                const double freqUp = clampHz(freq1 * std::exp2(det / 1200.0), osRate);
+                const double up = evalOsc1(v.phase1b, freqUp * subDt);
                 v.phase1b = wrap01(v.phase1b + freqUp * subDt);
+                osc1Stack = (osc1Main + down + up) / std::sqrt(3.0);
+                unisonStereo = (down - up) * 0.5 * sp;
+            }
         }
         osc1Stack = sanitizeOsc(osc1Stack);
 
@@ -1981,7 +1987,10 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         const double monoSanitised = finiteValue(voiceMono) ? voiceMono : 0.0;
         const double decimated = v.decimator.push(monoSanitised);
         if (sub == 1)
+        {
             hostOut = decimated;
+            hostStereo = unisonStereo * p.osc1Level * ampEnvOut * velGain * tremoloGain;
+        }
     }
 
     if (!finiteValue(hostOut))
@@ -1992,8 +2001,8 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         hostOut = 0.0;
     }
 
-    outL += hostOut * panL;
-    outR += hostOut * panR;
+    outL += hostOut * panL + hostStereo;
+    outR += hostOut * panR - hostStereo;
 }
 
 
@@ -2101,7 +2110,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     chorusDelay.pushSample(1, inR + softClipProduct(kChorusFeedback * chorusDampR));
 
 
-    constexpr double dampingAlpha = 0.3;
+    constexpr double dampingAlpha = 0.22;
     constexpr double allpassGain = 0.5;
     const double rt60 = std::clamp(finiteValue(reverbTimeSm) ? reverbTimeSm : 1.8, 0.1, 10.0);
     double revWetL = 0.0;
@@ -2150,7 +2159,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
             apDelayed = finiteValue(apDelayed) ? apDelayed : 0.0;
             const double buf = wet + softClipProduct(allpassGain * apDelayed);
             apLine.pushSample(0, finiteValue(buf) ? buf : 0.0);
-            wet = apDelayed - wet;
+            wet = apDelayed - allpassGain * wet;
             wet = finiteValue(wet) ? wet : 0.0;
         }
 
