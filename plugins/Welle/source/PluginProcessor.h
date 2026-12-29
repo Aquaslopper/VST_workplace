@@ -89,7 +89,7 @@ struct SoundParams
     float unisonDetuneCents = 12.0f;
     float spread = 0.5f;
 
-    float volume = 0.31622777f;
+    float volume = 0.15848932f;
     float chorus = 0.0f;
     float reverb = 0.18f;
     float reverbTimeSec = 1.8f; 
@@ -355,7 +355,7 @@ private:
 
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smCutoff { 2800.0 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smReso { 0.18 };
-    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smMaster { 0.31622777 };
+    juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smMaster { 0.15848932 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smOsc1Level { 0.85 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smOsc2Level { 0.6 };
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> smSubLevel { 0.25 };

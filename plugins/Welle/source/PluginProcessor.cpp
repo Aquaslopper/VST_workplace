@@ -1279,7 +1279,7 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     smReso.reset(sr, 0.02);
     smReso.setCurrentAndTargetValue(sanitizeValue(readFlt(resonance), 0.0, 1.0, 0.18));
     smMaster.reset(sr, 0.02);
-    smMaster.setCurrentAndTargetValue(sanitizeValue(static_cast<double>(volumeDbToGain(readFlt(volume))), 0.0, 1.25, 0.31622777));
+    smMaster.setCurrentAndTargetValue(sanitizeValue(static_cast<double>(volumeDbToGain(readFlt(volume))), 0.0, 1.25, 0.15848932));
     smOsc1Level.reset(sr, 0.02);
     smOsc1Level.setCurrentAndTargetValue(sanitizeValue(readFlt(osc1Level), 0.0, 1.0, 0.85));
     smOsc2Level.reset(sr, 0.02);
