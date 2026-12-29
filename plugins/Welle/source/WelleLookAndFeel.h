@@ -127,6 +127,7 @@ private:
                            int cycles = 1);
 
     juce::Image logoImage;
+    juce::Image satinGrainImage;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(WelleLookAndFeel)
 };

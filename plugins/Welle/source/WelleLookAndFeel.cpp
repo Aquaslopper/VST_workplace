@@ -49,26 +49,21 @@ juce::ColourGradient makePanelMetal(juce::Rectangle<float> bounds)
 // Fine, non-directional surface grain for the metal plates. Built once and
 // drawn tiled, so the plates have a real material surface without a single
 // drawn line — this is the texture an anodised plate has under the light.
-const juce::Image& satinGrain()
+juce::Image makeSatinGrain()
 {
-    static const juce::Image grain = []
+    constexpr int size = 96;
+    juce::Image img(juce::Image::ARGB, size, size, true);
+    juce::Random rng(0x5A71C0);
+    for (int y = 0; y < size; ++y)
     {
-        constexpr int size = 96;
-        juce::Image img(juce::Image::ARGB, size, size, true);
-        juce::Random rng(0x5A71C0);
-        for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
         {
-            for (int x = 0; x < size; ++x)
-            {
-                const float n = rng.nextFloat() * 2.0f - 1.0f;
-                img.setPixelAt(x, y, n > 0.0f ? juce::Colours::white.withAlpha(n * 0.045f)
-                                              : juce::Colours::black.withAlpha(-n * 0.055f));
-            }
+            const float n = rng.nextFloat() * 2.0f - 1.0f;
+            img.setPixelAt(x, y, n > 0.0f ? juce::Colours::white.withAlpha(n * 0.045f)
+                                          : juce::Colours::black.withAlpha(-n * 0.055f));
         }
-        return img;
-    }();
-
-    return grain;
+    }
+    return img;
 }
 
 // Machined steel plate: the vertical steel gradient, shaded purely with
@@ -76,7 +71,7 @@ const juce::Image& satinGrain()
 // the lower corner, rolled shading at the side edges, the fine satin grain
 // and the machined bevel lines. Shared by every plate in the editor so the
 // module boxes and the program bank are the same metal.
-void drawPanelPlate(juce::Graphics& g, juce::Rectangle<float> bounds, float cornerSize)
+void drawPanelPlate(juce::Graphics& g, juce::Rectangle<float> bounds, float cornerSize, const juce::Image& grain)
 {
     g.setGradientFill(makePanelMetal(bounds));
     g.fillRoundedRectangle(bounds, cornerSize);
@@ -119,7 +114,7 @@ void drawPanelPlate(juce::Graphics& g, juce::Rectangle<float> bounds, float corn
         g.fillRect(bounds);
     }
 
-    g.setTiledImageFill(satinGrain(), 0, 0, 1.0f);
+    g.setTiledImageFill(grain, 0, 0, 1.0f);
     g.fillRect(bounds);
     g.restoreState();
 
@@ -145,6 +140,8 @@ constexpr float kKbBlackHeightRatio = 0.62f;
 
 WelleLookAndFeel::WelleLookAndFeel()
 {
+    satinGrainImage = makeSatinGrain();
+
     logoImage = juce::ImageFileFormat::loadFrom(
         PluginUIAssets::AquaSlopperLogo_png,
         static_cast<size_t>(PluginUIAssets::AquaSlopperLogo_pngSize));
@@ -411,7 +408,7 @@ void WelleLookAndFeel::drawModuleBox(juce::Graphics& g, const juce::String& titl
 {
     // Machined steel plate (shared with the program bank), then the module's
     // own outline, corner screws and engraved title band.
-    drawPanelPlate(g, bounds, 5.0f);
+    drawPanelPlate(g, bounds, 5.0f, satinGrainImage);
 
     g.setColour(juce::Colour(Palette::inkDeep).withAlpha(0.9f));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
@@ -511,7 +508,7 @@ juce::Rectangle<int> WelleLookAndFeel::programPadBounds(juce::Rectangle<int> bou
 void WelleLookAndFeel::drawProgramBank(juce::Graphics& g, juce::Rectangle<int> bounds, int activeProgram,
                                        const juce::String& programName, int hoveredIndex) const
 {
-    drawPanelPlate(g, bounds.toFloat(), 5.0f);
+    drawPanelPlate(g, bounds.toFloat(), 5.0f, satinGrainImage);
     g.setColour(juce::Colour(Palette::tideDim).withAlpha(0.55f));
     g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 5.0f, 0.8f);
 
