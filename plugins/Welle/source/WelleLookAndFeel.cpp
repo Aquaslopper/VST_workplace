@@ -1,5 +1,6 @@
 #include "WelleLookAndFeel.h"
 #include "WelleAssets.h"
+#include "PluginUIAssets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -58,6 +59,10 @@ constexpr float kKbBlackHeightRatio = 0.62f;
 
 WelleLookAndFeel::WelleLookAndFeel()
 {
+    logoImage = juce::ImageFileFormat::loadFrom(
+        PluginUIAssets::AquaSlopperLogo_png,
+        static_cast<size_t>(PluginUIAssets::AquaSlopperLogo_pngSize));
+
     setColour(juce::ResizableWindow::backgroundColourId, juce::Colour(Palette::inkDeep));
     setColour(juce::Label::textColourId, juce::Colour(Palette::bone));
     setColour(juce::Slider::textBoxTextColourId, juce::Colour(Palette::bone));
@@ -227,9 +232,29 @@ void WelleLookAndFeel::drawHeader(juce::Graphics& g, juce::Rectangle<int> bounds
     g.drawText(spaced(title), bounds.withTrimmedLeft(88).withTrimmedRight(230),
                juce::Justification::centredLeft, true);
 
-    g.setColour(juce::Colour(Palette::tideMuted));
-    g.setFont(makeMediumFont(10.0f).withExtraKerningFactor(0.18f));
-    g.drawText("TIDAL POLYSYNTH", bounds.withTrimmedRight(18), juce::Justification::centredRight, true);
+    if (logoImage.isValid())
+    {
+        float logoH = static_cast<float>(bounds.getHeight()) - 8.0f;
+        float logoW = logoH * static_cast<float>(logoImage.getWidth())
+                    / static_cast<float>(logoImage.getHeight());
+        const float maxLogoW = static_cast<float>(bounds.getWidth()) * 0.25f;
+        if (logoW > maxLogoW)
+        {
+            logoW = maxLogoW;
+            logoH = logoW * static_cast<float>(logoImage.getHeight())
+                  / static_cast<float>(logoImage.getWidth());
+        }
+        const juce::Rectangle<float> logoBounds(static_cast<float>(bounds.getRight()) - 10.0f - logoW,
+                                                static_cast<float>(bounds.getCentreY()) - logoH * 0.5f,
+                                                logoW, logoH);
+        g.drawImage(logoImage, logoBounds);
+    }
+    else
+    {
+        g.setColour(juce::Colour(Palette::tideMuted));
+        g.setFont(makeMediumFont(10.0f).withExtraKerningFactor(0.18f));
+        g.drawText("TIDAL POLYSYNTH", bounds.withTrimmedRight(18), juce::Justification::centredRight, true);
+    }
 
     g.setColour(juce::Colour(Palette::tide).withAlpha(0.55f));
     g.drawHorizontalLine(bounds.getBottom() - 1, static_cast<float>(bounds.getX()), static_cast<float>(bounds.getRight()));
