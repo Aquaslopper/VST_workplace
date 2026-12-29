@@ -12,12 +12,12 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kButterworthQ = 0.7071067811865476;
 constexpr double kSubTrim = 1.0;
-constexpr double kChorusFeedback = 0.35;
+constexpr double kChorusFeedback = 0.50;
 constexpr double kChorusWetGain = 0.8;  
-constexpr double kReverbInputGain = 0.25;
-constexpr double kReverbWetGain = 2.00;
-constexpr double kReverbRoomScale = 1.15;
-constexpr double kLoopSoftClipCeiling = 0.5;
+constexpr double kReverbInputGain = 0.30;
+constexpr double kReverbWetGain = 4.00;
+constexpr double kReverbRoomScale = 1.60;
+constexpr double kLoopSoftClipCeiling = 0.4;
 constexpr double kMaxCutoffRatio = 0.44;
 
 bool finiteValue(double x) noexcept
