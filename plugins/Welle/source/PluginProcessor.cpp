@@ -2153,7 +2153,11 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
             auto& apLine = reverbAllpassLines[static_cast<size_t>(ch)][static_cast<size_t>(ap)];
             double apDelayed = apLine.popSample(0, static_cast<double>(apLength), true);
             apDelayed = finiteValue(apDelayed) ? apDelayed : 0.0;
-            const double buf = wet + allpassGain * apDelayed;
+            // Soft-clip the circulating feedback product, as in the comb
+            // loops above (docs/DSP_RULES.md section 2). Loop gain stays
+            // <= allpassGain (0.5); the input here is already DC-blocked
+            // by the master DC blocker and the comb-loop HP filters.
+            const double buf = wet + softClipProduct(allpassGain * apDelayed);
             apLine.pushSample(0, finiteValue(buf) ? buf : 0.0);
             wet = apDelayed - wet;
             wet = finiteValue(wet) ? wet : 0.0;
