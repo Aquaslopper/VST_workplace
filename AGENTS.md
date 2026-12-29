@@ -1,4 +1,5 @@
 # Agent Rules
+Arena.ai Agents abused the code commentary: Strictly output raw code only; do not write any inline comments, docstrings, or explanations inside the code.
 
 Strict behavioral and coding rules for all AI agents working in this repository.
 
