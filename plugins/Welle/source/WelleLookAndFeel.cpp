@@ -875,42 +875,34 @@ void WelleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
     g.setColour(juce::Colour(Palette::tide).withAlpha(0.35f));
     g.drawEllipse(dish.reduced(0.5f), 0.8f);
 
-    // 4. Engraved pointer: a milled slot cut into the dish. Its lit wall
-    // catches a fine white hairline the way a real engraving does, and the
-    // slot tapers to a point that carries the small coral buoy. Nothing is
-    // laid on top of the metal — the light does the work.
+    // 4. Engraved pointer: a milled slot cut radially into the dial, with a
+    // fine white line down its middle and a small coral buoy at the tip.
+    // The direction is taken from polarPoint's rotary convention (0 = twelve
+    // o'clock, clockwise), so the pointer always ends exactly where the lit
+    // ticks and the value arc end. The slot is symmetric about that radius,
+    // so nothing shifts sideways as the knob turns.
     {
-        const juce::Point<float> dir(std::cos(current), std::sin(current));
-        const juce::Point<float> perp(-dir.y, dir.x);
-        // The lit wall of a groove is the one facing the light (upper left).
-        const juce::Point<float> lit = (perp.x + perp.y < 0.0f) ? perp : -perp;
+        const auto dir = polarPoint(centre, 1.0f, current) - centre;   // rotary convention
+        const juce::Point<float> across(std::cos(current), std::sin(current));
 
         const auto root = centre + dir * (bodyR * 0.32f);
-        const auto tip = centre + dir * (bodyR * 0.90f);
+        const auto tip = centre + dir * (bodyR * 0.88f);
 
         juce::Path slot;
-        slot.startNewSubPath(root.x + lit.x * 1.35f, root.y + lit.y * 1.35f);
-        slot.lineTo(tip.x + lit.x * 0.55f, tip.y + lit.y * 0.55f);
-        slot.lineTo(tip.x - lit.x * 0.55f, tip.y - lit.y * 0.55f);
-        slot.lineTo(root.x - lit.x * 1.35f, root.y - lit.y * 1.35f);
+        slot.startNewSubPath(root.x + across.x * 1.4f, root.y + across.y * 1.4f);
+        slot.lineTo(tip.x + across.x * 0.9f, tip.y + across.y * 0.9f);
+        slot.lineTo(tip.x - across.x * 0.9f, tip.y - across.y * 0.9f);
+        slot.lineTo(root.x - across.x * 1.4f, root.y - across.y * 1.4f);
         slot.closeSubPath();
 
-        juce::ColourGradient groove(juce::Colour(Palette::inkDeep).withAlpha(0.30f),
-                                    centre.x + lit.x * 1.5f, centre.y + lit.y * 1.5f,
-                                    juce::Colour(Palette::inkDeep).withAlpha(0.60f),
-                                    centre.x - lit.x * 1.5f, centre.y - lit.y * 1.5f, false);
-        g.setGradientFill(groove);
+        g.setColour(juce::Colour(Palette::inkDeep).withAlpha(0.55f));
         g.fillPath(slot);
 
-        const auto lightA = root + lit * 1.15f;
-        const auto lightB = tip + lit * 0.42f;
-        g.setColour(juce::Colour(Palette::bone).withAlpha(0.8f));
-        g.drawLine(lightA.x, lightA.y, lightB.x, lightB.y, 0.7f);
+        g.setColour(juce::Colour(Palette::bone).withAlpha(0.9f));
+        g.drawLine(root.x, root.y, tip.x, tip.y, 1.2f);
 
-        const float markerR = juce::jmax(1.3f, bodyR * 0.055f);
+        const float markerR = juce::jmax(1.0f, bodyR * 0.045f);
         const auto marker = juce::Rectangle<float>(markerR * 2.0f, markerR * 2.0f).withCentre(tip);
-        g.setColour(juce::Colour(Palette::inkDeep).withAlpha(0.35f));
-        g.fillEllipse(marker.expanded(markerR * 0.45f));
         g.setColour(juce::Colour(Palette::coral));
         g.fillEllipse(marker);
     }
