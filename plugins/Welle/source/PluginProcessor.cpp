@@ -925,7 +925,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.ampDecay = 0.28f;
             p.ampSustain = 0.25f;
             p.ampRelease = 0.3f;
-            p.volume = 0.9f;
+            p.volume = 0.15848932f;
             result[3] = { "Deep Bass", p };
         }
 
@@ -1111,7 +1111,7 @@ const std::array<PluginProcessor::FactoryPreset, 12>& PluginProcessor::getFactor
             p.ampDecay = 0.18f;
             p.ampSustain = 0.15f;
             p.ampRelease = 0.2f;
-            p.volume = 0.95f;
+            p.volume = 0.15848932f;
             result[11] = { "Sub Pulse", p };
         }
 
