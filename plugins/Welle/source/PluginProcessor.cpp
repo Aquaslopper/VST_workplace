@@ -21,8 +21,7 @@ constexpr double kChorusFeedback = 0.35;
 constexpr double kChorusWetGain = 0.8;  
 constexpr double kReverbInputGain = 0.25;
 constexpr double kReverbWetGain = 2.0;  
-constexpr double kLoopSoftClipCeiling = 0.5; 
-constexpr double kResonancePeakGain = 2.0;   
+constexpr double kLoopSoftClipCeiling = 0.5;
 constexpr double kMaxCutoffRatio = 0.44;
 
 bool finiteValue(double x) noexcept
@@ -1384,7 +1383,6 @@ void PluginProcessor::resetEngineState() noexcept
     arpCurrentNote = -1;
     arpPhase = 0.0;
     arpStep = 0;
-    arpDir = 1;
     arpEnabled = false;
     chorusDelay.reset();
     chorusPhase = 0.0;
@@ -1482,7 +1480,13 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
         v.pressureTarget = 0.0;
         v.pressureSmooth = 0.0;
         v.decimator.reset();
-        v.phase1 = v.phase1a = v.phase1b = v.phase2 = v.phaseSub = 0.0;
+        v.phase1 = 0.0;
+        // Randomise the unison detune-oscillator start phases (deterministic
+        // per voice via noiseSeed) so the summed stack does not start every
+        // note with the same phase-cancellation sweep. phase2/phaseSub are
+        // deliberately left untouched.
+        v.phase1a = (nextNoise(v.noiseSeed) + 1.0) * 0.5;
+        v.phase1b = (nextNoise(v.noiseSeed) + 1.0) * 0.5;
     }
 
     v.note = note;
@@ -1590,7 +1594,6 @@ void PluginProcessor::syncArpMode(const welle::SoundParams& p) noexcept
     arpHeldSize = 0;
     arpPhase = 0.0;
     arpStep = 0;
-    arpDir = 1;
     arpEnabled = p.arpOn;
 }
 
@@ -1958,13 +1961,30 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
             ? std::clamp(voiceCutoff, 16.0, maxCutoffOs)
             : std::clamp(cutoffSm, 16.0, maxCutoffOs);
 
+        const double resoQ = std::clamp(resoSm, 0.5, 12.0);
         v.stage1.setCutoffFrequency(voiceCutoff);
-        v.stage1.setResonance(std::clamp(resoSm, 0.5, 12.0));
+        if (p.filterSlope == 1)
+        {
+            // -24 dB mode: distribute resonance across both stages
+            // (sqrt(Q) each) so the cascade peak matches -12 dB mode
+            // instead of losing the stage-1 peak (-3 dB at cutoff)
+            // through stage 2's fixed Butterworth Q.
+            const double stageQ = std::sqrt(resoQ);
+            v.stage1.setResonance(stageQ);
+            v.stage2.setResonance(stageQ);
+        }
+        else
+        {
+            v.stage1.setResonance(resoQ);
+            v.stage2.setResonance(kButterworthQ);
+        }
         v.stage2.setCutoffFrequency(voiceCutoff);
 
 
-        const double resoComp = std::min(1.0, kResonancePeakGain
-                                         / std::clamp(resoSm, 0.5, 12.0));
+        // Gentle passband compensation: 1/sqrt(Q/Q0) keeps bass solid
+        // (-12.3 dB at Q12) instead of the old 2/Q law (-15.6 dB),
+        // while still capping the resonant peak (PEAK ~ Q x comp).
+        const double resoComp = std::min(1.0, 1.0 / std::sqrt(resoQ / kButterworthQ));
         const double stage1Out = v.stage1.processSample(0, driven * resoComp);
         const double stage2Out = v.stage2.processSample(0, stage1Out);
         double y = (p.filterSlope == 0) ? stage1Out : stage2Out;
