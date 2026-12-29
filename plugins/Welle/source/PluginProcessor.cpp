@@ -2157,21 +2157,20 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
                            * std::clamp(finiteValue(chorusSm) ? chorusSm : 0.0, 0.0, 1.0);
     const double reverbWet = kReverbWetGain
                            * std::clamp(finiteValue(reverbSm) ? reverbSm : 0.0, 0.0, 1.0);
-    double fxL = dryL + chorusWet * tapL + reverbWet * revWetL;
-    double fxR = dryR + chorusWet * tapR + reverbWet * revWetR;
+    double fxL = dryL + chorusWet * tapL;
+    double fxR = dryR + chorusWet * tapR;
     fxL = finiteValue(fxL) ? fxL : 0.0;
     fxR = finiteValue(fxR) ? fxR : 0.0;
 
 
     const double widthScale = finiteValue(widthSm) ? std::clamp(widthSm, 0.0, 2.0) : 1.0;
-    const double spreadSideScale = std::clamp(spreadSm * 10.0, 0.0, 1.0);
     const double mid = 0.5 * (fxL + fxR);
-    const double side = 0.5 * (fxL - fxR) * widthScale * spreadSideScale;
+    const double side = 0.5 * (fxL - fxR) * widthScale;
     fxL = finiteValue(mid + side) ? mid + side : 0.0;
     fxR = finiteValue(mid - side) ? mid - side : 0.0;
 
-    outL = fxL * masterSm;
-    outR = fxR * masterSm;
+    outL = (fxL + reverbWet * revWetL) * masterSm;
+    outR = (fxR + reverbWet * revWetR) * masterSm;
 
   
     if ((scopeDecim++ & 3u) == 0u)
