@@ -11,7 +11,7 @@ namespace
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kButterworthQ = 0.7071067811865476;
-constexpr double kSubTrim = 1.5;        
+constexpr double kSubTrim = 1.0;
 constexpr double kChorusFeedback = 0.35;
 constexpr double kChorusWetGain = 0.8;  
 constexpr double kReverbInputGain = 0.25;
