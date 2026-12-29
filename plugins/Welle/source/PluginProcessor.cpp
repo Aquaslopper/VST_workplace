@@ -157,12 +157,12 @@ double besselI0(double x) noexcept
 }
 
 
-std::array<double, 63> makeDecimatorCoeffs()
+std::array<double, 31> makeDecimatorCoeffs()
 {
-    constexpr int kTaps = 63; 
+    constexpr int kTaps = 31; 
     constexpr int kCentre = kTaps / 2;
     constexpr double kCutoff = 0.21;
-    constexpr double kBeta = 8.6;
+    constexpr double kBeta = 7.0;
     std::array<double, kTaps> coeffs {};
     const double norm = besselI0(kBeta);
     double sum = 0.0;
@@ -1213,7 +1213,7 @@ void PluginProcessor::copyOscilloscope(std::array<float, welle::kScopeSize>& des
 void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     const double sr = finiteValue(sampleRate) && sampleRate > 0.0
-        ? juce::jlimit(8000.0, 384000.0, sampleRate) : 44100.0;
+        ? juce::jlimit(8000.0, 96000.0, sampleRate) : 44100.0;
     const auto maxBlock = static_cast<juce::uint32>(std::max(1, samplesPerBlock));
     currentSampleRate = sr;
     dt = 1.0 / sr;
