@@ -315,7 +315,6 @@ private:
     int arpCurrentNote = -1;
     double arpPhase = 0.0;
     int arpStep = 0;
-    int arpDir = 1;
     bool arpEnabled = false;
     uint32_t arpSeed = 0x51a7c3d9u;
 
