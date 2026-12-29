@@ -154,7 +154,7 @@ public:
 
 private:
     static constexpr int maxVoices = welle::kNumVoices;
-    using LinearDelay = juce::dsp::DelayLine<double, juce::dsp::DelayLineInterpolationTypes::Linear>;
+    using LinearDelay = juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear>;
     using TptFilter = juce::dsp::StateVariableTPTFilter<double>;
 
     enum class EnvStage { Idle, Attack, Decay, Sustain, Release };
@@ -206,7 +206,7 @@ private:
 
         struct HalfbandDecimator
         {
-            static constexpr int kTaps = 63;
+            static constexpr int kTaps = 31;
             std::array<double, kTaps> coeffs {};
             std::array<double, kTaps> history {};
             int writeIndex = 0;
