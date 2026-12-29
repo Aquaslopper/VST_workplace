@@ -87,10 +87,18 @@ double polyBlep(double t, double step) noexcept
 
 double sanitizeOsc(double x) noexcept
 {
-    return finiteValue(x) ? std::clamp(x, -1.5, 1.5) : 0.0;
+    // No magnitude clamp here: the waveforms in evalOsc are bounded by
+    // construction, and a range clamp would be a hidden limiter. Only
+    // non-finite values are sanitised (AGENTS.md section 7). The sole
+    // master-bus magnitude limit in this plugin is the mandatory final
+    // +/-2.0 safety guard in applyOutputGuard below.
+    return finiteValue(x) ? x : 0.0;
 }
 
 
+// Mandatory in-loop soft clipper (docs/DSP_RULES.md section 2): bounds the
+// chorus/reverb circulating feedback product only. Never applied to the
+// dry/master path.
 double softClipProduct(double x) noexcept
 {
     if (!finiteValue(x))
@@ -207,7 +215,7 @@ double evalLfo(int wave, double phase) noexcept
             out = std::sin(kTwoPi * t);
             break;
     }
-    return finiteValue(out) ? std::clamp(out, -1.0, 1.0) : 0.0;
+    return finiteValue(out) ? out : 0.0;
 }
 
 double midiToHz(double semi) noexcept
@@ -240,6 +248,9 @@ double ditherOut(double x, uint32_t& seed) noexcept
 }
 
 
+// Mandatory AGENTS.md section 7 final safety guard: the ONLY magnitude
+// clamp on the master bus. +/-2.0 (+6 dBFS) preserves floating-point DAW
+// headroom; there is deliberately no tanh/limiter here.
 template <typename T>
 T applyOutputGuard(double sample) noexcept
 {
@@ -1912,7 +1923,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
                    + subOut * p.subLevel * kSubTrim + noiseOut * p.noiseLevel;
         mix = finiteValue(mix) ? mix : 0.0;
 
-        v.hpState = finiteValue(v.hpState) ? std::clamp(v.hpState, -8.0, 8.0) : 0.0;
+        v.hpState = finiteValue(v.hpState) ? v.hpState : 0.0;
         const double hpOut = mix - v.hpState;
         v.hpState += acCoeffOs * (mix - v.hpState);
 
@@ -1925,9 +1936,12 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         }
         else
         {
+            // Explicit Drive control shaper (the requested effect, not a
+            // hidden limiter): normalised so small-signal gain stays unity
+            // and drive raises RMS instead of acting as a master limiter.
             const double shape = 5.0 * driveAmt;
             driven = std::tanh(shape * hpOut) / std::tanh(shape);
-            driven = finiteValue(driven) ? std::clamp(driven, -3.0, 3.0) : 0.0;
+            driven = finiteValue(driven) ? driven : 0.0;
         }
 
 
@@ -1954,8 +1968,11 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         const double stage1Out = v.stage1.processSample(0, driven * resoComp);
         const double stage2Out = v.stage2.processSample(0, stage1Out);
         double y = (p.filterSlope == 0) ? stage1Out : stage2Out;
+        // Section 7 blow-up sanitisation only (reset recursive state on
+        // non-finite or >100 magnitude): not a signal limiter, it never
+        // shapes a normal sample.
         if (!finiteValue(stage1Out) || !finiteValue(stage2Out)
-            || std::abs(stage1Out) > 16.0 || std::abs(stage2Out) > 16.0)
+            || std::abs(stage1Out) > 100.0 || std::abs(stage2Out) > 100.0)
         {
 
             v.stage1.reset();
@@ -1964,13 +1981,13 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
         }
 
         const double voiceMono = y * ampEnvOut * velGain * tremoloGain * kVoiceGain;
-        const double monoGuarded = finiteValue(voiceMono) ? std::clamp(voiceMono, -8.0, 8.0) : 0.0;
-        const double decimated = v.decimator.push(monoGuarded);
+        const double monoSanitised = finiteValue(voiceMono) ? voiceMono : 0.0;
+        const double decimated = v.decimator.push(monoSanitised);
         if (sub == 1)
             hostOut = decimated;
     }
 
-    if (!finiteValue(hostOut) || std::abs(hostOut) > 4.0)
+    if (!finiteValue(hostOut) || std::abs(hostOut) > 100.0)
     {
         v.stage1.reset();
         v.stage2.reset();
@@ -2050,8 +2067,8 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     }
 
 
-    dcStateL = finiteValue(dcStateL) ? std::clamp(dcStateL, -8.0, 8.0) : 0.0;
-    dcStateR = finiteValue(dcStateR) ? std::clamp(dcStateR, -8.0, 8.0) : 0.0;
+    dcStateL = finiteValue(dcStateL) ? dcStateL : 0.0;
+    dcStateR = finiteValue(dcStateR) ? dcStateR : 0.0;
     const double dryL = sumL - dcStateL;
     const double dryR = sumR - dcStateR;
     dcStateL += dcCoeff * (sumL - dcStateL);
@@ -2070,8 +2087,8 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     tapL = finiteValue(tapL) ? tapL : 0.0;
     tapR = finiteValue(tapR) ? tapR : 0.0;
 
-    const double inL = finiteValue(dryL) ? std::clamp(dryL, -8.0, 8.0) : 0.0;
-    const double inR = finiteValue(dryR) ? std::clamp(dryR, -8.0, 8.0) : 0.0;
+    const double inL = finiteValue(dryL) ? dryL : 0.0;
+    const double inR = finiteValue(dryR) ? dryR : 0.0;
 
     chorusLoopHpL = finiteValue(chorusLoopHpL) ? chorusLoopHpL : 0.0;
     chorusLoopHpR = finiteValue(chorusLoopHpR) ? chorusLoopHpR : 0.0;
@@ -2139,7 +2156,7 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
             const double buf = wet + allpassGain * apDelayed;
             apLine.pushSample(0, finiteValue(buf) ? buf : 0.0);
             wet = apDelayed - wet;
-            wet = finiteValue(wet) ? std::clamp(wet, -16.0, 16.0) : 0.0;
+            wet = finiteValue(wet) ? wet : 0.0;
         }
 
         if (ch == 0)
@@ -2155,8 +2172,8 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
                            * std::clamp(finiteValue(reverbSm) ? reverbSm : 0.0, 0.0, 1.0);
     double fxL = dryL + chorusWet * tapL + reverbWet * revWetL;
     double fxR = dryR + chorusWet * tapR + reverbWet * revWetR;
-    fxL = finiteValue(fxL) ? std::clamp(fxL, -8.0, 8.0) : 0.0;
-    fxR = finiteValue(fxR) ? std::clamp(fxR, -8.0, 8.0) : 0.0;
+    fxL = finiteValue(fxL) ? fxL : 0.0;
+    fxR = finiteValue(fxR) ? fxR : 0.0;
 
 
     const double widthScale = finiteValue(widthSm) ? std::clamp(widthSm, 0.0, 2.0) : 1.0;
@@ -2166,8 +2183,8 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     const double spreadSideScale = std::clamp(spreadSm * 10.0, 0.0, 1.0);
     const double mid = 0.5 * (fxL + fxR);
     const double side = 0.5 * (fxL - fxR) * widthScale * spreadSideScale;
-    fxL = finiteValue(mid + side) ? std::clamp(mid + side, -8.0, 8.0) : 0.0;
-    fxR = finiteValue(mid - side) ? std::clamp(mid - side, -8.0, 8.0) : 0.0;
+    fxL = finiteValue(mid + side) ? mid + side : 0.0;
+    fxR = finiteValue(mid - side) ? mid - side : 0.0;
 
     outL = fxL * masterSm;
     outR = fxR * masterSm;
