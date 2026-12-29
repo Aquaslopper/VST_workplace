@@ -17,7 +17,6 @@ constexpr double kChorusWetGain = 0.8;
 constexpr double kReverbInputGain = 0.25;
 constexpr double kReverbWetGain = 2.0;
 constexpr double kReverbRoomScale = 2.0;
-constexpr double kLoopSoftClipCeiling = 0.5;
 constexpr double kMaxCutoffRatio = 0.44;
 
 bool finiteValue(double x) noexcept
@@ -86,13 +85,6 @@ double sanitizeOsc(double x) noexcept
     return finiteValue(x) ? x : 0.0;
 }
 
-
-double softClipProduct(double x) noexcept
-{
-    if (!finiteValue(x))
-        return 0.0;
-    return kLoopSoftClipCeiling * std::tanh(x / kLoopSoftClipCeiling);
-}
 
 uint32_t xorshift32(uint32_t& seed) noexcept
 {
@@ -2097,8 +2089,10 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
     chorusDampR += 0.35 * (tapHpR - chorusDampR);
     if (!finiteValue(chorusDampL)) chorusDampL = tapHpL;
     if (!finiteValue(chorusDampR)) chorusDampR = tapHpR;
-    chorusDelay.pushSample(0, inL + softClipProduct(kChorusFeedback * chorusDampL));
-    chorusDelay.pushSample(1, inR + softClipProduct(kChorusFeedback * chorusDampR));
+    const double chorusFeedL = inL + kChorusFeedback * chorusDampL;
+    const double chorusFeedR = inR + kChorusFeedback * chorusDampR;
+    chorusDelay.pushSample(0, finiteValue(chorusFeedL) ? std::clamp(chorusFeedL, -2.0, 2.0) : 0.0);
+    chorusDelay.pushSample(1, finiteValue(chorusFeedR) ? std::clamp(chorusFeedR, -2.0, 2.0) : 0.0);
 
 
     constexpr double dampingAlpha = 0.3;
@@ -2133,8 +2127,8 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
                 damp = delayedHp;
 
             const double fb = std::clamp(std::pow(0.001, (static_cast<double>(length) * dt) / rt60), 0.0, 0.985);
-            const double write = input * kReverbInputGain + softClipProduct(fb * damp);
-            line.pushSample(0, finiteValue(write) ? write : 0.0);
+            const double write = input * kReverbInputGain + fb * damp;
+            line.pushSample(0, finiteValue(write) ? std::clamp(write, -2.0, 2.0) : 0.0);
         }
 
         double wet = reverbSum * (1.0 / static_cast<double>(kNumReverbCombs));
@@ -2148,8 +2142,8 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
             auto& apLine = reverbAllpassLines[static_cast<size_t>(ch)][static_cast<size_t>(ap)];
             double apDelayed = apLine.popSample(0, static_cast<double>(apLength), true);
             apDelayed = finiteValue(apDelayed) ? apDelayed : 0.0;
-            const double buf = wet + softClipProduct(allpassGain * apDelayed);
-            apLine.pushSample(0, finiteValue(buf) ? buf : 0.0);
+            const double buf = wet + allpassGain * apDelayed;
+            apLine.pushSample(0, finiteValue(buf) ? std::clamp(buf, -2.0, 2.0) : 0.0);
             wet = apDelayed - wet;
             wet = finiteValue(wet) ? wet : 0.0;
         }
@@ -2165,20 +2159,20 @@ void PluginProcessor::renderSample(const welle::SoundParams& p, double& outL, do
                            * std::clamp(finiteValue(chorusSm) ? chorusSm : 0.0, 0.0, 1.0);
     const double reverbWet = kReverbWetGain
                            * std::clamp(finiteValue(reverbSm) ? reverbSm : 0.0, 0.0, 1.0);
-    double fxL = dryL + chorusWet * tapL;
-    double fxR = dryR + chorusWet * tapR;
-    fxL = finiteValue(fxL) ? fxL : 0.0;
-    fxR = finiteValue(fxR) ? fxR : 0.0;
+    double wetL = chorusWet * tapL + reverbWet * revWetL;
+    double wetR = chorusWet * tapR + reverbWet * revWetR;
+    wetL = finiteValue(wetL) ? wetL : 0.0;
+    wetR = finiteValue(wetR) ? wetR : 0.0;
 
 
     const double widthScale = finiteValue(widthSm) ? std::clamp(widthSm, 0.0, 2.0) : 1.0;
-    const double mid = 0.5 * (fxL + fxR);
-    const double side = 0.5 * (fxL - fxR) * widthScale;
-    fxL = finiteValue(mid + side) ? mid + side : 0.0;
-    fxR = finiteValue(mid - side) ? mid - side : 0.0;
+    const double wetMid = 0.5 * (wetL + wetR);
+    const double wetSide = 0.5 * (wetL - wetR) * widthScale;
+    wetL = finiteValue(wetMid + wetSide) ? wetMid + wetSide : 0.0;
+    wetR = finiteValue(wetMid - wetSide) ? wetMid - wetSide : 0.0;
 
-    outL = (fxL + reverbWet * revWetL) * masterSm;
-    outR = (fxR + reverbWet * revWetR) * masterSm;
+    outL = (dryL + wetL) * masterSm;
+    outR = (dryR + wetR) * masterSm;
 
   
     if ((scopeDecim++ & 3u) == 0u)
