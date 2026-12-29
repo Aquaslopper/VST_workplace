@@ -20,6 +20,13 @@ file(GLOB_RECURSE SourceFiles CONFIGURE_DEPENDS
 )
 target_sources(Welle PRIVATE ${SourceFiles})
 
+# Faceplate background artwork (drawn stretched under the panels).
+juce_add_binary_data(WelleAssets
+    NAMESPACE WelleAssets
+    HEADER_NAME WelleAssets.h
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/assets/welle_background.png"
+)
+
 target_compile_definitions(Welle
     PUBLIC
         JUCE_WEB_BROWSER=0
@@ -35,6 +42,7 @@ endif()
 
 target_link_libraries(Welle
     PRIVATE
+        WelleAssets
         PluginUI
         juce::juce_audio_processors
         juce::juce_audio_utils

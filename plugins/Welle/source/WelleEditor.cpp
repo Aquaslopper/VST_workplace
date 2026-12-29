@@ -273,75 +273,75 @@ void WelleEditor::placeAllControls()
     };
 
     // 1. OSC 1 (x=30, w=196): wave/oct/detune/sync, pw/level/cross/pw-env
-    knob("osc1_wave",   "WAVE",   { 36, 76, 42, 82 });
-    knob("osc1_oct",    "OCT",    { 84, 76, 42, 82 });
-    knob("osc1_detune", "DETUNE", { 132, 76, 42, 82 });
-    knob("osc2_sync",   "SYNC",   { 180, 76, 42, 82 });
-    knob("osc1_pw",     "PW",     { 36, 164, 42, 82 });
-    knob("osc1_level",  "LEVEL",  { 84, 164, 42, 82 });
-    knob("cross_mod",   "CROSS",  { 132, 164, 42, 82 });
-    knob("pw_env_amt",  "PW ENV", { 180, 164, 42, 82 });
+    knob("osc1_wave",   "WAVE",   { 36, 88, 42, 76 });
+    knob("osc1_oct",    "OCT",    { 84, 88, 42, 76 });
+    knob("osc1_detune", "DETUNE", { 132, 88, 42, 76 });
+    knob("osc2_sync",   "SYNC",   { 180, 88, 42, 76 });
+    knob("osc1_pw",     "PW",     { 36, 176, 42, 76 });
+    knob("osc1_level",  "LEVEL",  { 84, 176, 42, 76 });
+    knob("cross_mod",   "CROSS",  { 132, 176, 42, 76 });
+    knob("pw_env_amt",  "PW ENV", { 180, 176, 42, 76 });
 
     // 2. OSC 2 (x=236, w=196)
-    knob("osc2_wave",  "WAVE",  { 242, 76, 42, 82 });
-    knob("osc2_semi",  "SEMI",  { 290, 76, 42, 82 });
-    knob("osc2_fine",  "FINE",  { 338, 76, 42, 82 });
-    knob("osc2_pw",    "PW",    { 386, 76, 42, 82 });
-    knob("osc2_level", "LEVEL", { 313, 164, 42, 82 }); // centred under its module
+    knob("osc2_wave",  "WAVE",  { 242, 88, 42, 76 });
+    knob("osc2_semi",  "SEMI",  { 290, 88, 42, 76 });
+    knob("osc2_fine",  "FINE",  { 338, 88, 42, 76 });
+    knob("osc2_pw",    "PW",    { 386, 88, 42, 76 });
+    knob("osc2_level", "LEVEL", { 313, 176, 42, 76 }); // centred under its module
 
     // 3. SUB + NOISE (x=442, w=140)
-    knob("sub_level",   "SUB",   { 480, 76, 64, 82 });
-    knob("noise_level", "NOISE", { 480, 164, 64, 82 });
+    knob("sub_level",   "SUB",   { 480, 88, 64, 76 });
+    knob("noise_level", "NOISE", { 480, 176, 64, 76 });
 
     // 4. LFO (x=592, w=198)
-    knob("lfo_rate",       "RATE",   { 598, 76, 42, 82 });
-    knob("lfo_wave",       "WAVE",   { 646, 76, 42, 82 });
-    knob("lfo_amt",        "AMT",    { 694, 76, 42, 82 });
-    knob("lfo_dest",       "DEST",   { 742, 76, 42, 82 });
-    knob("mod_amt",        "WHEEL",  { 619, 164, 42, 82 });
-    knob("mod_dest",       "MW DEST", { 667, 164, 42, 82 });
-    knob("aftertouch_amt", "PRESS",  { 715, 164, 42, 82 });
+    knob("lfo_rate",       "RATE",   { 598, 88, 42, 76 });
+    knob("lfo_wave",       "WAVE",   { 646, 88, 42, 76 });
+    knob("lfo_amt",        "AMT",    { 694, 88, 42, 76 });
+    knob("lfo_dest",       "DEST",   { 742, 88, 42, 76 });
+    knob("mod_amt",        "WHEEL",  { 619, 176, 42, 76 });
+    knob("mod_dest",       "MW DEST", { 667, 176, 42, 76 });
+    knob("aftertouch_amt", "PRESS",  { 715, 176, 42, 76 });
 
     // 5. MASTER (x=800, w=190)
-    knob("volume",        "VOLUME",   { 806, 76, 42, 82 });
-    knob("chorus",        "CHORUS",   { 854, 76, 42, 82 });
-    knob("reverb",        "REVERB",   { 902, 76, 42, 82 });
-    knob("width",         "WIDTH",    { 946, 76, 42, 82 });
-    knob("unison",        "UNISON",   { 827, 164, 42, 82 });
-    knob("unison_detune", "U.DET",    { 875, 164, 42, 82 });
-    knob("reverb_time",   "RTIME",    { 923, 164, 42, 82 });
+    knob("volume",        "VOLUME",   { 806, 88, 42, 76 });
+    knob("chorus",        "CHORUS",   { 854, 88, 42, 76 });
+    knob("reverb",        "REVERB",   { 902, 88, 42, 76 });
+    knob("width",         "WIDTH",    { 946, 88, 42, 76 });
+    knob("unison",        "UNISON",   { 827, 176, 42, 76 });
+    knob("unison_detune", "U.DET",    { 875, 176, 42, 76 });
+    knob("reverb_time",   "RTIME",    { 923, 176, 42, 76 });
 
     // 6. FILTER (x=30, w=288)
-    knob("cutoff",         "CUTOFF",  { 36, 280, 42, 82 });
-    knob("resonance",      "RES",     { 84, 280, 42, 82 });
-    knob("drive",          "DRIVE",   { 132, 280, 42, 82 });
-    knob("key_track",      "KEYTRK",  { 180, 280, 42, 82 });
-    knob("filter_env_amt", "ENV AMT", { 228, 280, 42, 82 });
-    knob("filter_slope",   "SLOPE",   { 274, 280, 42, 82 });
+    knob("cutoff",         "CUTOFF",  { 36, 292, 42, 76 });
+    knob("resonance",      "RES",     { 84, 292, 42, 76 });
+    knob("drive",          "DRIVE",   { 132, 292, 42, 76 });
+    knob("key_track",      "KEYTRK",  { 180, 292, 42, 76 });
+    knob("filter_env_amt", "ENV AMT", { 228, 292, 42, 76 });
+    knob("filter_slope",   "SLOPE",   { 274, 292, 42, 76 });
 
     // 7. AMP ENV (x=328, w=196)
-    knob("amp_attack",  "ATTACK",  { 334, 280, 42, 82 });
-    knob("amp_decay",   "DECAY",   { 382, 280, 42, 82 });
-    knob("amp_sustain", "SUSTAIN", { 430, 280, 42, 82 });
-    knob("amp_release", "RELEASE", { 478, 280, 42, 82 });
+    knob("amp_attack",  "ATTACK",  { 334, 292, 42, 76 });
+    knob("amp_decay",   "DECAY",   { 382, 292, 42, 76 });
+    knob("amp_sustain", "SUSTAIN", { 430, 292, 42, 76 });
+    knob("amp_release", "RELEASE", { 478, 292, 42, 76 });
 
     // 8. FILTER ENV (x=534, w=196)
-    knob("filter_attack",  "ATTACK",  { 540, 280, 42, 82 });
-    knob("filter_decay",   "DECAY",   { 588, 280, 42, 82 });
-    knob("filter_sustain", "SUSTAIN", { 636, 280, 42, 82 });
-    knob("filter_release", "RELEASE", { 684, 280, 42, 82 });
+    knob("filter_attack",  "ATTACK",  { 540, 292, 42, 76 });
+    knob("filter_decay",   "DECAY",   { 588, 292, 42, 76 });
+    knob("filter_sustain", "SUSTAIN", { 636, 292, 42, 76 });
+    knob("filter_release", "RELEASE", { 684, 292, 42, 76 });
 
     // 9. PERF + ARP (x=740, w=250)
-    knob("glide",      "GLIDE",  { 746, 280, 42, 82 });
-    knob("vel_sens",   "VEL",    { 794, 280, 42, 82 });
-    knob("bend_range", "BEND",   { 842, 280, 42, 82 });
-    knob("transpose",  "TRANS",  { 890, 280, 42, 82 });
-    knob("tune",       "TUNE",   { 938, 280, 42, 82 });
-    knob("spread",     "SPREAD", { 746, 374, 42, 82 });
-    knob("arp_on",     "ARP ON", { 794, 374, 42, 82 });
-    knob("arp_rate",   "RATE",   { 842, 374, 42, 82 });
-    knob("arp_range",  "RANGE",  { 890, 374, 42, 82 });
-    knob("arp_mode",   "MODE",   { 938, 374, 42, 82 });
+    knob("glide",      "GLIDE",  { 746, 292, 42, 76 });
+    knob("vel_sens",   "VEL",    { 794, 292, 42, 76 });
+    knob("bend_range", "BEND",   { 842, 292, 42, 76 });
+    knob("transpose",  "TRANS",  { 890, 292, 42, 76 });
+    knob("tune",       "TUNE",   { 938, 292, 42, 76 });
+    knob("spread",     "SPREAD", { 746, 386, 42, 76 });
+    knob("arp_on",     "ARP ON", { 794, 386, 42, 76 });
+    knob("arp_rate",   "RATE",   { 842, 386, 42, 76 });
+    knob("arp_range",  "RANGE",  { 890, 386, 42, 76 });
+    knob("arp_mode",   "MODE",   { 938, 386, 42, 76 });
 }
 
 void WelleEditor::paint(juce::Graphics& g)

@@ -1,4 +1,5 @@
 #include "WelleLookAndFeel.h"
+#include "WelleAssets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,19 @@ bool isBlackKeyNote(int midiNote) noexcept
 {
     const int n = midiNote % 12;
     return n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
+}
+
+// Vertical brushed-metal panel gradient: bright top edge, quick fall to
+// mid steel, long body, deep base. Shared by module boxes and frames so
+// every plate reads as the same machined metal.
+juce::ColourGradient makePanelMetal(juce::Rectangle<float> bounds)
+{
+    juce::ColourGradient grad(juce::Colour(Palette::metalTop), bounds.getX(), bounds.getY(),
+                              juce::Colour(Palette::metalDeep), bounds.getX(), bounds.getBottom(), false);
+    grad.addColour(0.08, juce::Colour(Palette::metalMid));
+    grad.addColour(0.45, juce::Colour(Palette::metalLow));
+    grad.addColour(0.82, juce::Colour(Palette::metalMid).withMultipliedBrightness(0.82f));
+    return grad;
 }
 
 // Shared mini-keyboard geometry (see header comment). The editor's hit-test
@@ -114,14 +128,39 @@ void WelleLookAndFeel::strokeSine(juce::Graphics& g, juce::Rectangle<float> boun
 //==============================================================================
 void WelleLookAndFeel::drawMainPanel(juce::Graphics& g, juce::Rectangle<int> bounds) const
 {
-    juce::ColourGradient grad(juce::Colour(Palette::inkPanelTop), 0.0f, static_cast<float>(bounds.getY()),
-                              juce::Colour(Palette::inkDeep), 0.0f, static_cast<float>(bounds.getBottom()), false);
-    g.setGradientFill(grad);
-    g.fillRect(bounds);
+    // Faceplate artwork: the supplied dark tidal-grid texture, drawn
+    // cover-fit (no distortion), then deepened with a translucent ink
+    // gradient so the panels sit on a calm, dark chassis.
+    const juce::Image bg = juce::ImageCache::getFromMemory(WelleAssets::welle_background_png,
+                                                          static_cast<size_t>(WelleAssets::welle_background_pngSize));
+    if (bg.isValid())
+    {
+        const float scale = juce::jmax(static_cast<float>(bounds.getWidth()) / static_cast<float>(bg.getWidth()),
+                                       static_cast<float>(bounds.getHeight()) / static_cast<float>(bg.getHeight()));
+        const int w = juce::roundToInt(static_cast<float>(bg.getWidth()) * scale);
+        const int h = juce::roundToInt(static_cast<float>(bg.getHeight()) * scale);
+        const int x = bounds.getX() + (bounds.getWidth() - w) / 2;
+        const int y = bounds.getY() + (bounds.getHeight() - h) / 2;
+        g.drawImage(bg, x, y, w, h, 0, 0, bg.getWidth(), bg.getHeight(), false);
+
+        juce::ColourGradient veil(juce::Colour(Palette::inkPanelTop).withAlpha(0.38f),
+                                  0.0f, static_cast<float>(bounds.getY()),
+                                  juce::Colour(Palette::inkDeep).withAlpha(0.62f),
+                                  0.0f, static_cast<float>(bounds.getBottom()), false);
+        g.setGradientFill(veil);
+        g.fillRect(bounds);
+    }
+    else
+    {
+        juce::ColourGradient grad(juce::Colour(Palette::inkPanelTop), 0.0f, static_cast<float>(bounds.getY()),
+                                  juce::Colour(Palette::inkDeep), 0.0f, static_cast<float>(bounds.getBottom()), false);
+        g.setGradientFill(grad);
+        g.fillRect(bounds);
+    }
 
     // Faint drawn contour waves drifting across the faceplate — the panel's
     // only ornament, and the literal reading of the name "Welle".
-    g.setColour(juce::Colour(Palette::tide).withAlpha(0.05f));
+    g.setColour(juce::Colour(Palette::tide).withAlpha(0.028f));
     for (int row = 0; row < 12; ++row)
     {
         const float y = static_cast<float>(bounds.getY() + 58 + row * 44);
@@ -259,19 +298,58 @@ void WelleLookAndFeel::drawRivet(juce::Graphics& g, float centreX, float centreY
 
 void WelleLookAndFeel::drawModuleBox(juce::Graphics& g, const juce::String& title, juce::Rectangle<float> bounds) const
 {
-    juce::ColourGradient grad(juce::Colour(Palette::moduleTop), bounds.getX(), bounds.getY(),
-                              juce::Colour(Palette::moduleBottom), bounds.getX(), bounds.getBottom(), false);
-    g.setGradientFill(grad);
+    // Brushed-metal plate: multi-stop steel gradient, a soft diagonal
+    // light falloff from the top-left, then machined bevel edges
+    // (highlight top/left, shadow bottom/right) inside a dark outline.
+    g.setGradientFill(makePanelMetal(bounds));
     g.fillRoundedRectangle(bounds, 5.0f);
 
-    g.setColour(juce::Colour(Palette::bone).withAlpha(0.10f));
+    g.saveState();
+    juce::Path clip;
+    clip.addRoundedRectangle(bounds, 5.0f);
+    g.reduceClipRegion(clip);
+    juce::ColourGradient sheen(juce::Colours::white.withAlpha(0.07f), bounds.getX(), bounds.getY(),
+                               juce::Colours::transparentBlack,
+                               bounds.getX() + bounds.getWidth() * 0.55f, bounds.getBottom(), false);
+    g.setGradientFill(sheen);
+    g.fillRect(bounds);
+
+    // Brushed-metal grain: deterministic horizontal streaks (seeded by
+    // panel position so the texture is identical on every repaint).
+    const float seedBase = bounds.getX() * 0.371f + bounds.getY() * 0.913f;
+    const auto frac01 = [](float v) noexcept { return v - std::floor(v); };
+    for (int i = 0; i < 46; ++i)
+    {
+        const float s1 = frac01(std::sin(seedBase + static_cast<float>(i) * 12.9898f) * 43758.5453f);
+        const float s2 = frac01(std::sin(seedBase + static_cast<float>(i) * 78.233f) * 12543.1234f);
+        const float s3 = frac01(std::sin(seedBase + static_cast<float>(i) * 37.719f) * 9876.5432f);
+        const float sy = bounds.getY() + 2.0f + s1 * (bounds.getHeight() - 4.0f);
+        const float sx = bounds.getX() + s2 * bounds.getWidth() * 0.7f;
+        const float len = 18.0f + s3 * 80.0f;
+        g.setColour(s3 < 0.5f ? juce::Colours::white.withAlpha(0.028f + s1 * 0.035f)
+                              : juce::Colours::black.withAlpha(0.05f + s2 * 0.05f));
+        g.drawHorizontalLine(static_cast<int>(sy), sx, juce::jmin(sx + len, bounds.getRight() - 2.0f));
+    }
+    g.restoreState();
+
+    // Bevel: bright top edge, dark bottom edge.
+    g.setColour(juce::Colour(Palette::bone).withAlpha(0.20f));
     g.drawHorizontalLine(static_cast<int>(bounds.getY()) + 1,
-                         bounds.getX() + 6.0f, bounds.getRight() - 6.0f);
+                         bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
+    g.setColour(juce::Colours::black.withAlpha(0.45f));
+    g.drawHorizontalLine(static_cast<int>(bounds.getBottom()) - 2,
+                         bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
 
     g.setColour(juce::Colour(Palette::inkDeep).withAlpha(0.9f));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
-    g.setColour(juce::Colour(Palette::tideDim).withAlpha(0.55f));
+    g.setColour(juce::Colour(Palette::tideDim).withAlpha(0.35f));
     g.drawRoundedRectangle(bounds.reduced(1.5f), 4.0f, 0.7f);
+
+    // Corner screws (machined plate fixing).
+    drawRivet(g, bounds.getX() + 6.5f, bounds.getY() + 6.5f, 2.4f);
+    drawRivet(g, bounds.getRight() - 6.5f, bounds.getY() + 6.5f, 2.4f);
+    drawRivet(g, bounds.getX() + 6.5f, bounds.getBottom() - 6.5f, 2.4f);
+    drawRivet(g, bounds.getRight() - 6.5f, bounds.getBottom() - 6.5f, 2.4f);
 
     if (title.isNotEmpty())
     {
@@ -285,10 +363,14 @@ void WelleLookAndFeel::drawModuleBox(juce::Graphics& g, const juce::String& titl
                    bounds.withTrimmedTop(4.0f).withTrimmedLeft(40.0f).withHeight(16.0f),
                    juce::Justification::centredLeft, true);
 
-        g.setColour(juce::Colour(Palette::tide).withAlpha(0.75f));
-        g.drawLine(bounds.getX() + 10.0f, bounds.getY() + 22.0f,
-                   bounds.getX() + 10.0f + juce::jmin(56.0f, bounds.getWidth() * 0.35f),
-                   bounds.getY() + 22.0f, 2.0f);
+        // Engraved title rule. It must stay in the title band (above
+        // module-Y + 24): the knob rows begin at module-Y + 26 or lower,
+        // and the old +22 px rule with knobs at +16 struck through the
+        // first knob label of every panel.
+        g.setColour(juce::Colour(Palette::tide).withAlpha(0.8f));
+        g.drawLine(bounds.getX() + 10.0f, bounds.getY() + 23.0f,
+                   bounds.getX() + 10.0f + bounds.getWidth() * 0.55f,
+                   bounds.getY() + 23.0f, 1.6f);
     }
 }
 
@@ -356,9 +438,7 @@ juce::Rectangle<int> WelleLookAndFeel::programPadBounds(juce::Rectangle<int> bou
 void WelleLookAndFeel::drawProgramBank(juce::Graphics& g, juce::Rectangle<int> bounds, int activeProgram,
                                        const juce::String& programName, int hoveredIndex) const
 {
-    juce::ColourGradient grad(juce::Colour(Palette::moduleTop), 0.0f, static_cast<float>(bounds.getY()),
-                              juce::Colour(Palette::moduleBottom), 0.0f, static_cast<float>(bounds.getBottom()), false);
-    g.setGradientFill(grad);
+    g.setGradientFill(makePanelMetal(bounds.toFloat()));
     g.fillRoundedRectangle(bounds.toFloat(), 5.0f);
     g.setColour(juce::Colour(Palette::tideDim).withAlpha(0.55f));
     g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 5.0f, 0.8f);
@@ -415,9 +495,7 @@ void WelleLookAndFeel::drawProgramBank(juce::Graphics& g, juce::Rectangle<int> b
 void WelleLookAndFeel::drawMiniKeyboard(juce::Graphics& g, juce::Rectangle<int> bounds,
                                         const juce::MidiKeyboardState& keyState) const
 {
-    juce::ColourGradient frame(juce::Colour(Palette::moduleTop), 0.0f, static_cast<float>(bounds.getY()),
-                               juce::Colour(Palette::moduleBottom), 0.0f, static_cast<float>(bounds.getBottom()), false);
-    g.setGradientFill(frame);
+    g.setGradientFill(makePanelMetal(bounds.toFloat()));
     g.fillRoundedRectangle(bounds.toFloat(), 5.0f);
     g.setColour(juce::Colour(Palette::tideDim).withAlpha(0.55f));
     g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 5.0f, 0.8f);
