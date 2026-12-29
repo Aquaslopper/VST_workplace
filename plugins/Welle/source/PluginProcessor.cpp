@@ -12,12 +12,12 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kTwoPi = 2.0 * kPi;
 constexpr double kButterworthQ = 0.7071067811865476;
 constexpr double kSubTrim = 1.0;
-constexpr double kChorusFeedback = 0.35;
+constexpr double kChorusFeedback = 0.50;
 constexpr double kChorusWetGain = 0.8;  
-constexpr double kReverbInputGain = 0.25;
-constexpr double kReverbWetGain = 2.00;
-constexpr double kReverbRoomScale = 1.15;
-constexpr double kLoopSoftClipCeiling = 0.5;
+constexpr double kReverbInputGain = 0.30;
+constexpr double kReverbWetGain = 4.00;
+constexpr double kReverbRoomScale = 1.60;
+constexpr double kLoopSoftClipCeiling = 0.4;
 constexpr double kMaxCutoffRatio = 0.44;
 
 bool finiteValue(double x) noexcept
@@ -1250,9 +1250,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     chorusDelay.prepare(stereoSpec);
 
 
-    constexpr std::array<double, kNumReverbCombs> combMs {
-        1116.0 / 44.1, 1188.0 / 44.1, 1277.0 / 44.1, 1356.0 / 44.1,
-        1422.0 / 44.1, 1491.0 / 44.1, 1557.0 / 44.1, 1617.0 / 44.1
+   constexpr std::array<double, kNumReverbCombs> combMs {
+       1116.0 / 44.1, 1277.0 / 44.1, 1422.0 / 44.1, 1557.0 / 44.1
     };
     constexpr std::array<double, 2> allpassMs { 556.0 / 44.1, 441.0 / 44.1 };
     for (int ch = 0; ch < 2; ++ch)
