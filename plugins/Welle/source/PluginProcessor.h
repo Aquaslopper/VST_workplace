@@ -178,6 +178,7 @@ private:
         bool sustained = false;
         int note = -1;
         double velocity = 1.0;
+        double panNorm = 0.0;
         uint64_t age = 0;
 
         double glideSemi = 60.0; 
@@ -242,6 +243,7 @@ private:
             active = held = sustained = false;
             note = -1;
             velocity = 1.0;
+            panNorm = 0.0;
             glideSemi = 60.0;
             phase1 = phase1a = phase1b = phase2 = phaseSub = 0.0;
             osc1Wave = osc1PrevWave = welle::kWaveSaw;

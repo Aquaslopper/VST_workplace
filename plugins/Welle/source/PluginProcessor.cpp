@@ -1461,6 +1461,7 @@ void PluginProcessor::triggerNoteOn(int note, double velocity, const welle::Soun
     }
 
     v.note = note;
+    v.panNorm = std::clamp((static_cast<double>(note) - 60.0) / 24.0, -1.0, 1.0);
     v.held = true;
     v.sustained = false;
     v.active = true;
@@ -1582,7 +1583,7 @@ void PluginProcessor::runArpeggiator(const welle::SoundParams& p) noexcept
 
     const int range = std::clamp(p.arpRange, 1, 4);
     const int total = arpHeldSize * range;
-    auto selectStep = [this, p, total](int& outNote, double& outVelocity)
+    auto selectStep = [this, p, total](int& outNote, double& outVelocity, double& outPanNorm)
     {
         int idx = 0;
         if (p.arpMode == welle::kArpRandom)
@@ -1613,14 +1614,19 @@ void PluginProcessor::runArpeggiator(const welle::SoundParams& p) noexcept
             note -= 12;
         outNote = std::clamp(note, 0, 127);
         outVelocity = arpVelocities[static_cast<size_t>(baseIdx)];
+        outPanNorm = total > 1 ? (2.0 * static_cast<double>(idx) / static_cast<double>(total - 1) - 1.0) : 0.0;
     };
 
     if (arpCurrentNote < 0)
     {
         int note = -1;
         double velocity = 1.0;
-        selectStep(note, velocity);
+        double panNorm = 0.0;
+        selectStep(note, velocity, panNorm);
         triggerNoteOn(note, velocity, p);
+        for (auto& voice : voices)
+            if (voice.active && voice.note == note)
+                voice.panNorm = panNorm;
         arpCurrentNote = note;
     }
 
@@ -1633,12 +1639,16 @@ void PluginProcessor::runArpeggiator(const welle::SoundParams& p) noexcept
         ++arpStep;
         int note = -1;
         double velocity = 1.0;
-        selectStep(note, velocity);
+        double panNorm = 0.0;
+        selectStep(note, velocity, panNorm);
         if (note != arpCurrentNote)
         {
             if (arpCurrentNote >= 0)
                 triggerNoteOff(arpCurrentNote);
             triggerNoteOn(note, velocity, p);
+            for (auto& voice : voices)
+                if (voice.active && voice.note == note)
+                    voice.panNorm = panNorm;
             arpCurrentNote = note;
         }
     }
@@ -1745,8 +1755,7 @@ void PluginProcessor::renderVoice(Voice& v, const welle::SoundParams& p, const V
     const double blend2 = v.osc2Blend;
 
 
-    double pan = std::clamp((static_cast<double>(v.note) - 60.0) / 24.0, -1.0, 1.0)
-               * static_cast<double>(p.spread);
+    double pan = v.panNorm * static_cast<double>(p.spread);
     if (p.lfoDest == welle::kLfoDestPan)
         pan += lfoOut * lfoDepth * 0.5;
     if (p.modDest == welle::kModDestPan)
