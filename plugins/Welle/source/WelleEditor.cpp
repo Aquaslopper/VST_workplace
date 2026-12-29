@@ -307,9 +307,10 @@ void WelleEditor::placeAllControls()
     knob("chorus",        "CHORUS",   { 854, 88, 42, 76 });
     knob("reverb",        "REVERB",   { 902, 88, 42, 76 });
     knob("width",         "WIDTH",    { 946, 88, 42, 76 });
-    knob("unison",        "UNISON",   { 827, 176, 42, 76 });
-    knob("unison_detune", "U.DET",    { 875, 176, 42, 76 });
-    knob("reverb_time",   "RTIME",    { 923, 176, 42, 76 });
+    knob("unison",        "UNISON",   { 806, 176, 42, 76 });
+    knob("unison_detune", "U.DET",    { 854, 176, 42, 76 });
+    knob("reverb_time",   "RTIME",    { 902, 176, 42, 76 });
+    knob("spread",        "SPREAD",   { 946, 176, 42, 76 });
 
     // 6. FILTER (x=30, w=288)
     knob("cutoff",         "CUTOFF",  { 36, 292, 42, 76 });
@@ -337,11 +338,10 @@ void WelleEditor::placeAllControls()
     knob("bend_range", "BEND",   { 842, 292, 42, 76 });
     knob("transpose",  "TRANS",  { 890, 292, 42, 76 });
     knob("tune",       "TUNE",   { 938, 292, 42, 76 });
-    knob("spread",     "SPREAD", { 746, 386, 42, 76 });
-    knob("arp_on",     "ARP ON", { 794, 386, 42, 76 });
-    knob("arp_rate",   "RATE",   { 842, 386, 42, 76 });
-    knob("arp_range",  "RANGE",  { 890, 386, 42, 76 });
-    knob("arp_mode",   "MODE",   { 938, 386, 42, 76 });
+    knob("arp_on",     "ARP ON", { 770, 386, 42, 76 });
+    knob("arp_rate",   "RATE",   { 818, 386, 42, 76 });
+    knob("arp_range",  "RANGE",  { 866, 386, 42, 76 });
+    knob("arp_mode",   "MODE",   { 914, 386, 42, 76 });
 }
 
 void WelleEditor::paint(juce::Graphics& g)

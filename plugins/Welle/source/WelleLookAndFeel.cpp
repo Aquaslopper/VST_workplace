@@ -33,17 +33,42 @@ bool isBlackKeyNote(int midiNote) noexcept
     return n == 1 || n == 3 || n == 6 || n == 8 || n == 10;
 }
 
-// Vertical brushed-metal panel gradient: bright top edge, quick fall to
-// mid steel, long body, deep base. Shared by module boxes and frames so
-// every plate reads as the same machined metal.
+// Vertical brushed-metal panel gradient: lit top edge, mid steel body,
+// deep base. Four smooth stops only — a metal plate is shaded by light,
+// not by drawn texture. Shared by module boxes and frames so every plate
+// reads as the same machined metal.
 juce::ColourGradient makePanelMetal(juce::Rectangle<float> bounds)
 {
-    juce::ColourGradient grad(juce::Colour(Palette::metalTop), bounds.getX(), bounds.getY(),
-                              juce::Colour(Palette::metalDeep), bounds.getX(), bounds.getBottom(), false);
-    grad.addColour(0.08, juce::Colour(Palette::metalMid));
-    grad.addColour(0.45, juce::Colour(Palette::metalLow));
-    grad.addColour(0.82, juce::Colour(Palette::metalMid).withMultipliedBrightness(0.82f));
+    juce::ColourGradient grad(juce::Colour(Palette::metalTop).withAlpha(0.8f), bounds.getX(), bounds.getY(),
+                              juce::Colour(Palette::metalDeep).withAlpha(0.8f), bounds.getX(), bounds.getBottom(), false);
+    grad.addColour(0.28, juce::Colour(Palette::metalMid).withAlpha(0.8f));
+    grad.addColour(0.62, juce::Colour(Palette::metalLow).withAlpha(0.8f));
     return grad;
+}
+
+// Fine, non-directional surface grain for the metal plates. Built once and
+// drawn tiled, so the plates have a real material surface without a single
+// drawn line — this is the texture an anodised plate has under the light.
+const juce::Image& satinGrain()
+{
+    static const juce::Image grain = []
+    {
+        constexpr int size = 96;
+        juce::Image img(juce::Image::ARGB, size, size, true);
+        juce::Random rng(0x5A71C0);
+        for (int y = 0; y < size; ++y)
+        {
+            for (int x = 0; x < size; ++x)
+            {
+                const float n = rng.nextFloat() * 2.0f - 1.0f;
+                img.setPixelAt(x, y, n > 0.0f ? juce::Colours::white.withAlpha(n * 0.045f)
+                                              : juce::Colours::black.withAlpha(-n * 0.055f));
+            }
+        }
+        return img;
+    }();
+
+    return grain;
 }
 
 // Shared mini-keyboard geometry (see header comment). The editor's hit-test
@@ -323,9 +348,10 @@ void WelleLookAndFeel::drawRivet(juce::Graphics& g, float centreX, float centreY
 
 void WelleLookAndFeel::drawModuleBox(juce::Graphics& g, const juce::String& title, juce::Rectangle<float> bounds) const
 {
-    // Brushed-metal plate: multi-stop steel gradient, a soft diagonal
-    // light falloff from the top-left, then machined bevel edges
-    // (highlight top/left, shadow bottom/right) inside a dark outline.
+    // Machined steel plate: vertical steel gradient shaded by a soft
+    // specular from the lit top edge, a faint bounce light, rolled side
+    // edges, then machined bevel edges (highlight top, shadow bottom)
+    // inside a dark outline.
     g.setGradientFill(makePanelMetal(bounds));
     g.fillRoundedRectangle(bounds, 5.0f);
 
@@ -333,28 +359,47 @@ void WelleLookAndFeel::drawModuleBox(juce::Graphics& g, const juce::String& titl
     juce::Path clip;
     clip.addRoundedRectangle(bounds, 5.0f);
     g.reduceClipRegion(clip);
-    juce::ColourGradient sheen(juce::Colours::white.withAlpha(0.07f), bounds.getX(), bounds.getY(),
-                               juce::Colours::transparentBlack,
-                               bounds.getX() + bounds.getWidth() * 0.55f, bounds.getBottom(), false);
-    g.setGradientFill(sheen);
-    g.fillRect(bounds);
 
-    // Brushed-metal grain: deterministic horizontal streaks (seeded by
-    // panel position so the texture is identical on every repaint).
-    const float seedBase = bounds.getX() * 0.371f + bounds.getY() * 0.913f;
-    const auto frac01 = [](float v) noexcept { return v - std::floor(v); };
-    for (int i = 0; i < 46; ++i)
+    // Machined finish, shaded purely with light: a broad specular sheen
+    // along the lit top edge, a faint bounce light in the lower corner and
+    // rolled edges shading at the sides. No drawn hatching — a metal plate
+    // is smooth at any size, it only looks like metal because of how the
+    // light falls off across it.
     {
-        const float s1 = frac01(std::sin(seedBase + static_cast<float>(i) * 12.9898f) * 43758.5453f);
-        const float s2 = frac01(std::sin(seedBase + static_cast<float>(i) * 78.233f) * 12543.1234f);
-        const float s3 = frac01(std::sin(seedBase + static_cast<float>(i) * 37.719f) * 9876.5432f);
-        const float sy = bounds.getY() + 2.0f + s1 * (bounds.getHeight() - 4.0f);
-        const float sx = bounds.getX() + s2 * bounds.getWidth() * 0.7f;
-        const float len = 18.0f + s3 * 80.0f;
-        g.setColour(s3 < 0.5f ? juce::Colours::white.withAlpha(0.028f + s1 * 0.035f)
-                              : juce::Colours::black.withAlpha(0.05f + s2 * 0.05f));
-        g.drawHorizontalLine(static_cast<int>(sy), sx, juce::jmin(sx + len, bounds.getRight() - 2.0f));
+        const juce::Point<float> specCentre(bounds.getX() + bounds.getWidth() * 0.40f,
+                                            bounds.getY() + bounds.getHeight() * 0.10f);
+        const float specRadius = bounds.getWidth() * 0.85f;
+        juce::ColourGradient spec(juce::Colours::white.withAlpha(0.16f),
+                                  specCentre.x, specCentre.y,
+                                  juce::Colours::transparentBlack,
+                                  specCentre.x + specRadius, specCentre.y, true);
+        g.setGradientFill(spec);
+        g.fillRect(bounds);
     }
+
+    {
+        const juce::Point<float> bounceCentre(bounds.getX() + bounds.getWidth() * 0.85f,
+                                              bounds.getBottom() - bounds.getHeight() * 0.02f);
+        const float bounceRadius = bounds.getWidth() * 0.62f;
+        juce::ColourGradient bounce(juce::Colours::white.withAlpha(0.06f),
+                                    bounceCentre.x, bounceCentre.y,
+                                    juce::Colours::transparentBlack,
+                                    bounceCentre.x - bounceRadius, bounceCentre.y, true);
+        g.setGradientFill(bounce);
+        g.fillRect(bounds);
+    }
+
+    {
+        juce::ColourGradient rolled(juce::Colours::black.withAlpha(0.20f), bounds.getX(), bounds.getY(),
+                                    juce::Colours::black.withAlpha(0.22f), bounds.getRight(), bounds.getY(), false);
+        rolled.addColour(0.09, juce::Colours::transparentBlack);
+        rolled.addColour(0.91, juce::Colours::transparentBlack);
+        g.setGradientFill(rolled);
+        g.fillRect(bounds);
+    }
+
+    g.setTiledImageFill(satinGrain(), 0, 0, 1.0f);
+    g.fillRect(bounds);
     g.restoreState();
 
     // Bevel: bright top edge, dark bottom edge.
@@ -821,9 +866,8 @@ void WelleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
         g.drawLine(p0.x, p0.y, p1.x, p1.y, 1.3f);
     }
 
-    // Dished face with a fixed light catch.
-    const auto dish = juce::Rectangle<float>(bodyR * 1.34f, bodyR * 1.34f)
-                          .withCentre(centre + juce::Point<float>(-bodyR * 0.05f, -bodyR * 0.08f));
+    // Dished face, concentric with the dial so the knob sits perfectly centred.
+    const auto dish = juce::Rectangle<float>(bodyR * 1.34f, bodyR * 1.34f).withCentre(centre);
     juce::ColourGradient dishGrad(juce::Colour(Palette::knobDish), dish.getX(), dish.getY(),
                                   juce::Colour(Palette::knobBottom), dish.getX(), dish.getBottom(), false);
     g.setGradientFill(dishGrad);
@@ -831,18 +875,37 @@ void WelleLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int wid
     g.setColour(juce::Colour(Palette::tide).withAlpha(0.35f));
     g.drawEllipse(dish.reduced(0.5f), 0.8f);
 
-    // 4. Spoke and coral buoy marker on the rim.
-    const auto spokeEnd = polarPoint(centre, bodyR * 0.86f, current);
-    const auto spokeStart = polarPoint(centre, bodyR * 0.30f, current);
-    g.setColour(juce::Colour(Palette::bone));
-    g.drawLine(spokeStart.x, spokeStart.y, spokeEnd.x, spokeEnd.y, 2.0f);
+    // 4. Engraved pointer: a milled slot cut radially into the dial, with a
+    // fine white line down its middle and a small coral buoy at the tip.
+    // The direction is taken from polarPoint's rotary convention (0 = twelve
+    // o'clock, clockwise), so the pointer always ends exactly where the lit
+    // ticks and the value arc end. The slot is symmetric about that radius,
+    // so nothing shifts sideways as the knob turns.
+    {
+        const auto dir = polarPoint(centre, 1.0f, current) - centre;   // rotary convention
+        const juce::Point<float> across(std::cos(current), std::sin(current));
 
-    const float markerR = juce::jmax(2.2f, bodyR * 0.11f);
-    const auto marker = juce::Rectangle<float>(markerR * 2.0f, markerR * 2.0f).withCentre(spokeEnd);
-    g.setColour(juce::Colour(Palette::coral));
-    g.fillEllipse(marker);
-    g.setColour(juce::Colour(Palette::inkDeep));
-    g.drawEllipse(marker, 0.8f);
+        const auto root = centre + dir * (bodyR * 0.32f);
+        const auto tip = centre + dir * (bodyR * 0.88f);
+
+        juce::Path slot;
+        slot.startNewSubPath(root.x + across.x * 1.4f, root.y + across.y * 1.4f);
+        slot.lineTo(tip.x + across.x * 0.9f, tip.y + across.y * 0.9f);
+        slot.lineTo(tip.x - across.x * 0.9f, tip.y - across.y * 0.9f);
+        slot.lineTo(root.x - across.x * 1.4f, root.y - across.y * 1.4f);
+        slot.closeSubPath();
+
+        g.setColour(juce::Colour(Palette::inkDeep).withAlpha(0.55f));
+        g.fillPath(slot);
+
+        g.setColour(juce::Colour(Palette::bone).withAlpha(0.9f));
+        g.drawLine(root.x, root.y, tip.x, tip.y, 1.2f);
+
+        const float markerR = juce::jmax(1.0f, bodyR * 0.045f);
+        const auto marker = juce::Rectangle<float>(markerR * 2.0f, markerR * 2.0f).withCentre(tip);
+        g.setColour(juce::Colour(Palette::coral));
+        g.fillEllipse(marker);
+    }
 
     // 5. Centre cap carrying the sigil's sine.
     const float capR = bodyR * 0.30f;
