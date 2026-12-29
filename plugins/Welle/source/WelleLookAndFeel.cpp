@@ -71,6 +71,67 @@ const juce::Image& satinGrain()
     return grain;
 }
 
+// Machined steel plate: the vertical steel gradient, shaded purely with
+// light — a broad specular along the lit top edge, a faint bounce light in
+// the lower corner, rolled shading at the side edges, the fine satin grain
+// and the machined bevel lines. Shared by every plate in the editor so the
+// module boxes and the program bank are the same metal.
+void drawPanelPlate(juce::Graphics& g, juce::Rectangle<float> bounds, float cornerSize)
+{
+    g.setGradientFill(makePanelMetal(bounds));
+    g.fillRoundedRectangle(bounds, cornerSize);
+
+    g.saveState();
+    juce::Path clip;
+    clip.addRoundedRectangle(bounds, cornerSize);
+    g.reduceClipRegion(clip);
+
+    {
+        const juce::Point<float> specCentre(bounds.getX() + bounds.getWidth() * 0.40f,
+                                            bounds.getY() + bounds.getHeight() * 0.10f);
+        const float specRadius = bounds.getWidth() * 0.85f;
+        juce::ColourGradient spec(juce::Colours::white.withAlpha(0.16f),
+                                  specCentre.x, specCentre.y,
+                                  juce::Colours::transparentBlack,
+                                  specCentre.x + specRadius, specCentre.y, true);
+        g.setGradientFill(spec);
+        g.fillRect(bounds);
+    }
+
+    {
+        const juce::Point<float> bounceCentre(bounds.getX() + bounds.getWidth() * 0.85f,
+                                              bounds.getBottom() - bounds.getHeight() * 0.02f);
+        const float bounceRadius = bounds.getWidth() * 0.62f;
+        juce::ColourGradient bounce(juce::Colours::white.withAlpha(0.06f),
+                                    bounceCentre.x, bounceCentre.y,
+                                    juce::Colours::transparentBlack,
+                                    bounceCentre.x - bounceRadius, bounceCentre.y, true);
+        g.setGradientFill(bounce);
+        g.fillRect(bounds);
+    }
+
+    {
+        juce::ColourGradient rolled(juce::Colours::black.withAlpha(0.20f), bounds.getX(), bounds.getY(),
+                                    juce::Colours::black.withAlpha(0.22f), bounds.getRight(), bounds.getY(), false);
+        rolled.addColour(0.09, juce::Colours::transparentBlack);
+        rolled.addColour(0.91, juce::Colours::transparentBlack);
+        g.setGradientFill(rolled);
+        g.fillRect(bounds);
+    }
+
+    g.setTiledImageFill(satinGrain(), 0, 0, 1.0f);
+    g.fillRect(bounds);
+    g.restoreState();
+
+    // Bevel: bright top edge, dark bottom edge.
+    g.setColour(juce::Colour(Palette::bone).withAlpha(0.20f));
+    g.drawHorizontalLine(static_cast<int>(bounds.getY()) + 1,
+                         bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
+    g.setColour(juce::Colours::black.withAlpha(0.45f));
+    g.drawHorizontalLine(static_cast<int>(bounds.getBottom()) - 2,
+                         bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
+}
+
 // Shared mini-keyboard geometry (see header comment). The editor's hit-test
 // reproduces exactly these numbers; keep them together.
 constexpr int kKbStartNote = 48;  // C3
@@ -348,67 +409,9 @@ void WelleLookAndFeel::drawRivet(juce::Graphics& g, float centreX, float centreY
 
 void WelleLookAndFeel::drawModuleBox(juce::Graphics& g, const juce::String& title, juce::Rectangle<float> bounds) const
 {
-    // Machined steel plate: vertical steel gradient shaded by a soft
-    // specular from the lit top edge, a faint bounce light, rolled side
-    // edges, then machined bevel edges (highlight top, shadow bottom)
-    // inside a dark outline.
-    g.setGradientFill(makePanelMetal(bounds));
-    g.fillRoundedRectangle(bounds, 5.0f);
-
-    g.saveState();
-    juce::Path clip;
-    clip.addRoundedRectangle(bounds, 5.0f);
-    g.reduceClipRegion(clip);
-
-    // Machined finish, shaded purely with light: a broad specular sheen
-    // along the lit top edge, a faint bounce light in the lower corner and
-    // rolled edges shading at the sides. No drawn hatching — a metal plate
-    // is smooth at any size, it only looks like metal because of how the
-    // light falls off across it.
-    {
-        const juce::Point<float> specCentre(bounds.getX() + bounds.getWidth() * 0.40f,
-                                            bounds.getY() + bounds.getHeight() * 0.10f);
-        const float specRadius = bounds.getWidth() * 0.85f;
-        juce::ColourGradient spec(juce::Colours::white.withAlpha(0.16f),
-                                  specCentre.x, specCentre.y,
-                                  juce::Colours::transparentBlack,
-                                  specCentre.x + specRadius, specCentre.y, true);
-        g.setGradientFill(spec);
-        g.fillRect(bounds);
-    }
-
-    {
-        const juce::Point<float> bounceCentre(bounds.getX() + bounds.getWidth() * 0.85f,
-                                              bounds.getBottom() - bounds.getHeight() * 0.02f);
-        const float bounceRadius = bounds.getWidth() * 0.62f;
-        juce::ColourGradient bounce(juce::Colours::white.withAlpha(0.06f),
-                                    bounceCentre.x, bounceCentre.y,
-                                    juce::Colours::transparentBlack,
-                                    bounceCentre.x - bounceRadius, bounceCentre.y, true);
-        g.setGradientFill(bounce);
-        g.fillRect(bounds);
-    }
-
-    {
-        juce::ColourGradient rolled(juce::Colours::black.withAlpha(0.20f), bounds.getX(), bounds.getY(),
-                                    juce::Colours::black.withAlpha(0.22f), bounds.getRight(), bounds.getY(), false);
-        rolled.addColour(0.09, juce::Colours::transparentBlack);
-        rolled.addColour(0.91, juce::Colours::transparentBlack);
-        g.setGradientFill(rolled);
-        g.fillRect(bounds);
-    }
-
-    g.setTiledImageFill(satinGrain(), 0, 0, 1.0f);
-    g.fillRect(bounds);
-    g.restoreState();
-
-    // Bevel: bright top edge, dark bottom edge.
-    g.setColour(juce::Colour(Palette::bone).withAlpha(0.20f));
-    g.drawHorizontalLine(static_cast<int>(bounds.getY()) + 1,
-                         bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
-    g.setColour(juce::Colours::black.withAlpha(0.45f));
-    g.drawHorizontalLine(static_cast<int>(bounds.getBottom()) - 2,
-                         bounds.getX() + 7.0f, bounds.getRight() - 7.0f);
+    // Machined steel plate (shared with the program bank), then the module's
+    // own outline, corner screws and engraved title band.
+    drawPanelPlate(g, bounds, 5.0f);
 
     g.setColour(juce::Colour(Palette::inkDeep).withAlpha(0.9f));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
@@ -508,8 +511,7 @@ juce::Rectangle<int> WelleLookAndFeel::programPadBounds(juce::Rectangle<int> bou
 void WelleLookAndFeel::drawProgramBank(juce::Graphics& g, juce::Rectangle<int> bounds, int activeProgram,
                                        const juce::String& programName, int hoveredIndex) const
 {
-    g.setGradientFill(makePanelMetal(bounds.toFloat()));
-    g.fillRoundedRectangle(bounds.toFloat(), 5.0f);
+    drawPanelPlate(g, bounds.toFloat(), 5.0f);
     g.setColour(juce::Colour(Palette::tideDim).withAlpha(0.55f));
     g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 5.0f, 0.8f);
 
@@ -732,26 +734,44 @@ void WelleLookAndFeel::drawIndicatorLamp(juce::Graphics& g, juce::Rectangle<floa
         return;
 
     const auto disc = juce::Rectangle<float>(r * 2.0f, r * 2.0f).withCentre(bounds.getCentre());
-    g.setColour(juce::Colours::black.withAlpha(0.8f));
+
+    if (lit)
+    {
+        // Red bloom: a real glow that fades outwards, not a flat halo.
+        const auto glowArea = disc.expanded(r * 0.7f);
+        juce::ColourGradient bloom(colour.withAlpha(0.38f), disc.getCentreX(), disc.getCentreY(),
+                                   juce::Colours::transparentBlack,
+                                   disc.getCentreX() + r * 1.55f, disc.getCentreY(), true);
+        g.setGradientFill(bloom);
+        g.fillEllipse(glowArea);
+    }
+
+    g.setColour(juce::Colours::black.withAlpha(0.85f));
     g.fillEllipse(disc);
 
     if (lit)
     {
-        g.setColour(colour.withAlpha(0.22f));
-        g.fillEllipse(disc.expanded(r * 0.55f));
-        juce::ColourGradient grad(colour, disc.getCentreX(), disc.getY(),
-                                  colour.darker(0.45f), disc.getCentreX(), disc.getBottom(), false);
+        // Glossy lens: saturated red above, deep red at the rim, plus a small
+        // crisp specular — the shine of a lit LED rather than a flat disc.
+        const auto lens = disc.reduced(1.0f);
+        juce::ColourGradient grad(colour.interpolatedWith(juce::Colours::white, 0.25f),
+                                  lens.getCentreX(), lens.getY() + r * 0.35f,
+                                  colour.darker(0.62f), lens.getCentreX(), lens.getBottom(), true);
         g.setGradientFill(grad);
-        g.fillEllipse(disc.reduced(1.0f));
+        g.fillEllipse(lens);
+
+        g.setColour(juce::Colours::white.withAlpha(0.6f));
+        g.fillEllipse(juce::Rectangle<float>(r * 0.42f, r * 0.3f)
+                          .withCentre({ lens.getCentreX() - r * 0.22f, lens.getY() + r * 0.42f }));
     }
     else
     {
-        g.setColour(colour.darker(0.65f).withAlpha(0.55f));
+        g.setColour(colour.darker(0.6f).withAlpha(0.55f));
         g.fillEllipse(disc.reduced(1.0f));
+        g.setColour(juce::Colours::white.withAlpha(0.14f));
+        g.fillEllipse(juce::Rectangle<float>(r * 0.42f, r * 0.3f)
+                          .withCentre({ disc.getCentreX() - r * 0.22f, disc.getY() + r * 0.4f }));
     }
-
-    g.setColour(juce::Colours::white.withAlpha(lit ? 0.5f : 0.18f));
-    g.fillEllipse(juce::Rectangle<float>(disc.getX() + r * 0.55f, disc.getY() + r * 0.4f, r * 0.5f, r * 0.34f));
 }
 
 void WelleLookAndFeel::drawLevelCell(juce::Graphics& g, juce::Rectangle<float> bounds, float level,
