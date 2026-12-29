@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Auto-sync the website catalogue with the GitHub releases page.
 
-Run by .github/workflows/update-website.yml whenever a release is published
-(and on demand via workflow_dispatch / pushes to website/catalogue.json).
+Run by .github/workflows/pages.yml at deploy time (so the deployed page
+always matches the live releases; no CI commit to main is needed — the
+main branch ruleset rejects bot pushes, see update-website.yml), and by
+.github/workflows/update-website.yml whenever a release is published
+(validation there, then it dispatches the Pages deploy).
 
 How it works
 ------------
@@ -51,7 +54,9 @@ HEADER = """/*
  * Built by website/tools/sync_releases.py from website/catalogue.json
  * (deep content) merged with the live GitHub releases (tag/date/download/
  * manual). Edit catalogue.json for wording/parameter tables; publish a
- * GitHub release and this file updates itself (see website/README.md).
+ * GitHub release and the deployed copy is regenerated at Pages deploy
+ * time (this committed copy is the local-preview snapshot; refresh it by
+ * running the sync script locally — see website/README.md).
  */
 """
 

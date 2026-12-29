@@ -1,31 +1,35 @@
 name: Sync website catalogue from releases
 
-# Keeps website/assets/js/plugins-data.js permanently in step with the
-# GitHub releases page. Publishing a release (with a .vst3.7z asset, an
-# optional manual PDF and a screenshot in the body) automatically:
-#   1. regenerates the catalogue (website/tools/sync_releases.py),
-#   2. commits the result to main (only if something changed),
-#   3. dispatches the Pages deploy (GITHUB_TOKEN commits cannot trigger
-#      workflows by themselves, hence the explicit dispatch).
-# A new plug-in with no deep-content entry yet gets a complete stub card
-# (download/manual/screenshot/facts from the release); enrich it afterwards
-# in website/catalogue.json and re-run this workflow manually
-# (Actions -> "Sync website catalogue from releases" -> Run workflow),
-# or just push a catalogue.json change — that also triggers a sync.
+# Keeps the deployed website in step with the GitHub releases page.
+# Publishing a release (with a .vst3.7z asset, an optional manual PDF and
+# a screenshot in the body) automatically:
+#   1. validates/regenerates the catalogue here (sync_releases.py) — the
+#      output in this runner is discarded; it fails this run early and
+#      logs the released-plugin count if the live releases cannot be
+#      merged with website/catalogue.json,
+#   2. dispatches the Pages deploy, which regenerates the catalogue again
+#      in its own runner right before uploading the site (see pages.yml),
+#      so the live page picks the new release up with no code change.
+#
+# History: this workflow used to commit the regenerated catalogue straight
+# to main. That push is rejected by the branch ruleset on main
+# (pull_request rule: 1 approving review, code-owner review; the only
+# bypass actor is the repository-admin role, and the github-actions[bot]
+# GITHUB_TOKEN is not a bypass actor — a personal-account repository
+# cannot add the GitHub Actions integration as one either). That is why
+# the v12/Hefring release run (52636419171) failed at "Commit catalogue
+# update" and the site never deployed. Generating at deploy time avoids
+# the push entirely: no admin PAT secret and no weakening of the ruleset
+# are needed. Pushes to main touching website/** are handled directly by
+# pages.yml (which also regenerates), so they need no dispatch from here.
 on:
   release:
     types: [published]
-  push:
-    branches: [main]
-    paths:
-      - "website/catalogue.json"
-      - "website/tools/sync_releases.py"
-      - ".github/workflows/update-website.yml"
   workflow_dispatch:
 
 permissions:
-  contents: write   # commit the regenerated catalogue to main
-  actions: write    # dispatch the Pages deploy after the commit
+  contents: read  # checkout main for the validation sync
+  actions: write  # dispatch the Pages deploy
 
 concurrency:
   group: website-sync
@@ -36,7 +40,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # On `release` events the default checkout ref is the tag, not main —
-      # always work on main so the regenerated catalogue lands there.
+      # always work on main so the catalogue is validated against the
+      # current curated content.
       - uses: actions/checkout@v4
         with:
           ref: main
@@ -44,20 +49,11 @@ jobs:
         with:
           python-version: "3.12"
       - id: sync
-        name: Regenerate catalogue from live releases
+        name: Regenerate catalogue from live releases (validation)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 website/tools/sync_releases.py
-      - name: Commit catalogue update
-        if: steps.sync.outputs.changed == 'true'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add website/assets/js/plugins-data.js website/assets/img/art
-          git commit -m "chore(website): auto-sync catalogue from GitHub releases"
-          git push origin HEAD:main
       - name: Deploy website (Pages)
-        if: steps.sync.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh workflow run pages.yml --ref main

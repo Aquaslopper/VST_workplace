@@ -1,8 +1,20 @@
 name: Deploy website to GitHub Pages
 
-# Static site in website/ — no build step. Enable once under
+# Static site in website/ — no framework build step. Enable once under
 # Repo Settings -> Pages -> Source: "GitHub Actions", then every push to
 # main that touches website/ (or this workflow) redeploys automatically.
+#
+# The catalogue served by the page is regenerated in the deploy runner
+# (website/tools/sync_releases.py, stdlib only) right before the artifact
+# is uploaded, so the deployed site always reflects the live GitHub
+# releases at deploy time. Generation at deploy time is deliberate: the
+# branch ruleset on main requires a pull request + approval and only
+# repository admins bypass it, so the previous flow — a CI bot committing
+# the regenerated catalogue straight to main — was rejected (first seen
+# on the v12/Hefring release, run 52636419171). No bot commit to main is
+# needed any more; the committed plugins-data.js remains as the snapshot
+# used for local previews. If regeneration fails here (API/validation),
+# this deploy fails and the previously deployed site stays live.
 on:
   push:
     branches: [main]
@@ -28,6 +40,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Regenerate catalogue from live releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 website/tools/sync_releases.py
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
