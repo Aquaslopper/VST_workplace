@@ -15,8 +15,8 @@ constexpr double kSubTrim = 1.0;
 constexpr double kChorusFeedback = 0.35;
 constexpr double kChorusWetGain = 0.8;  
 constexpr double kReverbInputGain = 0.25;
-constexpr double kReverbWetGain = 1.15;
-constexpr double kReverbRoomScale = 2.0;
+constexpr double kReverbWetGain = 2.00;
+constexpr double kReverbRoomScale = 1.15;
 constexpr double kLoopSoftClipCeiling = 0.5;
 constexpr double kMaxCutoffRatio = 0.44;
 
