@@ -15,6 +15,12 @@ public:
         static constexpr uint32_t inkPanelLow  = 0xFF0B1F27;
         static constexpr uint32_t moduleTop    = 0xFF1A3946;
         static constexpr uint32_t moduleBottom = 0xFF10262F;
+        // Brushed-metal panel stops (same teal hue family, steelier value
+        // range): light top edge falling through mid/low to a deep base.
+        static constexpr uint32_t metalTop     = 0xFF3A5F73;
+        static constexpr uint32_t metalMid     = 0xFF214354;
+        static constexpr uint32_t metalLow     = 0xFF132B38;
+        static constexpr uint32_t metalDeep    = 0xFF0A1C26;
         static constexpr uint32_t glassTop     = 0xFF0A1E26; // scope / ADSR glass
         static constexpr uint32_t glassBottom  = 0xFF061318;
         static constexpr uint32_t knobTop      = 0xFF2C4A58;
