@@ -1250,9 +1250,8 @@ void PluginProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     chorusDelay.prepare(stereoSpec);
 
 
-    constexpr std::array<double, kNumReverbCombs> combMs {
-        1116.0 / 44.1, 1188.0 / 44.1, 1277.0 / 44.1, 1356.0 / 44.1,
-        1422.0 / 44.1, 1491.0 / 44.1, 1557.0 / 44.1, 1617.0 / 44.1
+   constexpr std::array<double, kNumReverbCombs> combMs {
+       1116.0 / 44.1, 1277.0 / 44.1, 1422.0 / 44.1, 1557.0 / 44.1
     };
     constexpr std::array<double, 2> allpassMs { 556.0 / 44.1, 441.0 / 44.1 };
     for (int ch = 0; ch < 2; ++ch)
