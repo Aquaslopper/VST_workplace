@@ -330,7 +330,7 @@ private:
     double chorusLoopHpL = 0.0;
     double chorusLoopHpR = 0.0;
 
-    static constexpr int kNumReverbCombs = 8;
+    static constexpr int kNumReverbCombs = 4;
     std::array<std::array<LinearDelay, kNumReverbCombs>, 2> reverbLines;
     std::array<std::array<int, kNumReverbCombs>, 2> reverbLineLengths {};
     std::array<std::array<double, kNumReverbCombs>, 2> reverbDampState {};
