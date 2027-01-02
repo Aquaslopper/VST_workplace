@@ -183,6 +183,7 @@ PluginProcessor::PluginProcessor()
         .withOutput("Output", juce::AudioChannelSet::stereo(), true))
 {
     const auto pctAttrs = juce::AudioParameterFloatAttributes()
+        .withLabel(" %")
         .withStringFromValueFunction([](float v, int)
         {
             return juce::String(juce::roundToInt(v * 100.0f)) + "%";
@@ -195,6 +196,7 @@ PluginProcessor::PluginProcessor()
         });
 
     const auto widthAttrs = juce::AudioParameterFloatAttributes()
+        .withLabel(" %")
         .withStringFromValueFunction([](float v, int)
         {
             return juce::String(juce::roundToInt(v * 100.0f)) + "%";
@@ -207,6 +209,7 @@ PluginProcessor::PluginProcessor()
         });
 
     const auto dbAttrs = juce::AudioParameterFloatAttributes()
+        .withLabel(" dB")
         .withStringFromValueFunction([](float v, int)
         {
             return (v > 0.05f ? "+" : "") + juce::String(v, 1) + " dB";
@@ -217,6 +220,7 @@ PluginProcessor::PluginProcessor()
         });
 
     const auto freqAttrs = juce::AudioParameterFloatAttributes()
+        .withLabel(" Hz")
         .withStringFromValueFunction([](float v, int) { return formatFreq(v); })
         .withValueFromStringFunction([](const juce::String& text)
         {
@@ -226,6 +230,7 @@ PluginProcessor::PluginProcessor()
         });
 
     const auto decayAttrs = juce::AudioParameterFloatAttributes()
+        .withLabel(" s")
         .withStringFromValueFunction([](float v, int)
         {
             if (v < 1.0f)
@@ -240,6 +245,7 @@ PluginProcessor::PluginProcessor()
         });
 
     const auto centsAttrs = juce::AudioParameterFloatAttributes()
+        .withLabel(" ct")
         .withStringFromValueFunction([](float v, int)
         {
             return juce::String(v, 1) + " ct";
@@ -250,6 +256,7 @@ PluginProcessor::PluginProcessor()
         });
 
     const auto rateAttrs = juce::AudioParameterFloatAttributes()
+        .withLabel(" Hz")
         .withStringFromValueFunction([](float v, int)
         {
             return juce::String(v, 2) + " Hz";
@@ -260,6 +267,7 @@ PluginProcessor::PluginProcessor()
         });
 
     const auto pitchAttrs = juce::AudioParameterFloatAttributes()
+        .withLabel(" Hz")
         .withStringFromValueFunction([](float v, int)
         {
             const int note = juce::roundToInt(v);
@@ -270,7 +278,49 @@ PluginProcessor::PluginProcessor()
         })
         .withValueFromStringFunction([](const juce::String& text)
         {
-            return text.trim().getFloatValue();
+            const auto t = text.trim();
+            const auto s = t.toStdString();
+
+            // If the text starts with a note name (e.g. "D#2", "C3", "F#4"),
+            // parse it as a MIDI note number.
+            if (! s.empty() && std::isalpha(static_cast<unsigned char>(s[0])))
+            {
+                // Order: accidentals before naturals so we match "D#" before "D"
+                const char* noteNames[] { "C#", "D#", "F#", "G#", "A#", "C", "D", "E", "F", "G", "A", "B" };
+                const int noteIdxMap[] { 1, 3, 6, 8, 10, 0, 2, 4, 5, 7, 9, 11 };
+                int noteIdx = -1;
+                int octave = 0;
+                size_t i = 0;
+
+                // Find note name (longest match first)
+                for (int n = 0; n < 12; ++n)
+                {
+                    const std::string& name = noteNames[n];
+                    if (s.compare(0, name.size(), name) == 0)
+                    {
+                        noteIdx = noteIdxMap[n];
+                        i = name.size();
+                        break;
+                    }
+                }
+
+                if (noteIdx >= 0 && i < s.size())
+                {
+                    // Parse octave - only grab the leading digits (octave number),
+                    // stopping at the first non-digit (e.g. space before "78 Hz")
+                    if (std::isdigit(static_cast<unsigned char>(s[i])))
+                    {
+                        size_t j = i;
+                        while (j < s.size() && std::isdigit(static_cast<unsigned char>(s[j])))
+                            ++j;
+                        octave = std::stoi(s.substr(i, j - i));
+                        return static_cast<float>((octave + 1) * 12 + noteIdx);
+                    }
+                }
+            }
+
+            // Fallback: parse as plain float
+            return t.getFloatValue();
         });
 
     // Skewed power-law ranges (strictly interior centres verified per parameter-rules.md §3)
@@ -380,7 +430,7 @@ PluginProcessor::PluginProcessor()
             juce::NormalisableRange<float>(0.0f, 30.0f, 0.0f), 3.0f, centsAttrs);
         auto width = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("width", 1), "Width",
-            juce::NormalisableRange<float>(0.0f, 2.0f, 0.0f), 1.20f, widthAttrs);
+            juce::NormalisableRange<float>(0.0f, 2.0f, 0.0f), 1.00f, widthAttrs);
 
         detuneParam = detune.get();
         modRateParam = modRate.get();
@@ -402,7 +452,7 @@ PluginProcessor::PluginProcessor()
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.35f, pctAttrs);
         auto wet = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("wet", 1), "Wet",
-            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 0.85f, pctAttrs);
+            juce::NormalisableRange<float>(0.0f, 1.0f, 0.0f), 1.00f, pctAttrs);
         auto output = std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID("output", 1), "Output",
             juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f, dbAttrs);
